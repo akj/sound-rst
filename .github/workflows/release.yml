@@ -78,12 +78,9 @@ jobs:
       - uses: actions/checkout@v6
       - name: Fetch NVDA's controller client
         run: ./scripts/fetch-nvda-controller.ps1
+      # With them, the program that fetches the data for the check below.
       - name: Build the game and the server
-        run: cargo build --release --locked -p soundrts -p soundrts-server
-      # The other tests run on debug builds, which always have line numbers.
-      # Players get this profile: a crash in their log must name its place.
-      - name: Check that a crash names its file and line in a release build
-        run: cargo test --release --locked -p soundrts --test panic_log
+        run: cargo build --release --locked -p soundrts -p soundrts-server -p soundrts-import
       - name: Gather the files of the download
         run: ./scripts/stage-release.ps1 -Name $env:NAME
       - name: Make the zip
@@ -96,7 +93,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
       # The check compares the data the game fetches with this checkout.
       - name: Fetch the original game
-        run: cargo fetch-upstream
+        env:
+          CARGO_MANIFEST_DIR: ${{ github.workspace }}/crates/import
+        run: target/release/fetch-upstream
       - name: Check the download as a player gets it
         run: ./scripts/check-release.ps1 -Folder "dist/${env:NAME}" -Installer "dist/${env:NAME}-setup.exe" -Work (Join-Path $env:RUNNER_TEMP check)
       - uses: actions/upload-artifact@v7
@@ -106,6 +105,19 @@ jobs:
             dist/${{ env.NAME }}.zip
             dist/${{ env.NAME }}-setup.exe
           if-no-files-found: error
+
+  # The other tests run on debug builds, which always have line numbers.
+  # Players get this profile: a crash in their log must name its place. The
+  # test compiles the game with other features than the download has, so it
+  # shares no work with the job above.
+  crash-log:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check that a crash names its file and line in a release build
+        run: cargo test --release --locked -p soundrts --test panic_log
 
   # The server for a computer that stays on. Built on the oldest Ubuntu the
   # runners have, so that it also starts on systems older than the newest:
@@ -141,7 +153,7 @@ jobs:
   draft:
     name: draft release
     if: github.ref_type == 'tag'
-    needs: [plan, windows, linux]
+    needs: [plan, windows, crash-log, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
