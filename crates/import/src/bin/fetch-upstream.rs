@@ -15,7 +15,7 @@
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use soundrts_import::{import_game, is_original_game};
 
@@ -35,11 +35,14 @@ fn main() -> ExitCode {
 }
 
 fn fetch_and_import() -> Result<(), String> {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .ok_or("the importer is not in a checkout")?;
-    let vendor = repo.join("vendor");
+    // Asked when it runs: checkouts that share a build folder may share this
+    // program.
+    let krate =
+        std::env::var_os("CARGO_MANIFEST_DIR").ok_or("run this as `cargo fetch-upstream`")?;
+    let repo = Path::new(&krate).ancestors().nth(2);
+    let vendor = repo
+        .ok_or("the importer is not in a checkout")?
+        .join("vendor");
     let cannot = |e| format!("cannot use {}: {e}", vendor.display());
     fs::create_dir_all(&vendor).map_err(cannot)?;
     // A second run waits for the first: the setup of a new worktree and the
@@ -66,48 +69,69 @@ fn fetch_and_import() -> Result<(), String> {
 
 /// Puts the files of `commit` of the repository `url` in
 /// `<vendor>/soundrts-upstream`, unless they are there. They are fetched
-/// into another folder and moved, and the commit is written down last, so a
-/// run that stops halfway is made good by the next.
+/// into another folder and moved, and the commit is written down only while
+/// its files are whole, so a run that stops halfway is made good by the next.
 fn fetch(vendor: &Path, url: &str, commit: &str) -> Result<(), String> {
     let target = vendor.join("soundrts-upstream");
     let stamp = vendor.join("soundrts-upstream.commit");
+    let write_stamp =
+        || fs::write(&stamp, commit).map_err(|e| format!("cannot write {}: {e}", stamp.display()));
+
+    // T3 Code links a checkout into each new worktree while the main checkout
+    // has a clone. It is used, and never replaced: it may hold someone's work.
+    if target.join(".git").exists() {
+        let is_commit = git(&target, &["rev-parse", "HEAD"]).is_ok_and(|head| head == commit);
+        if is_commit && git(&target, &["status", "--porcelain"])?.is_empty() {
+            return write_stamp();
+        }
+        return Err(format!(
+            "{} is a Git checkout that has changes, is broken, or is not at {commit}. This command \
+             does not replace it. If you need nothing in it, delete the folder and run this again.",
+            target.display()
+        ));
+    }
     let held = fs::read_to_string(&stamp).unwrap_or_default();
     if held.trim() == commit && is_original_game(&target) {
         return Ok(());
     }
-    // In a linked worktree `.git` is a file. A folder is a whole repository,
-    // which other worktrees may need.
-    if target.join(".git").is_dir() {
-        return Err(format!(
-            "{} is a Git clone, which this command does not replace. If `git worktree list` \
-             there shows no other worktree that you need, delete the folder and run this again.",
-            target.display()
-        ));
-    }
 
     let partial = vendor.join("soundrts-upstream.partial");
     remove(&partial)?;
-    fs::create_dir(&partial).map_err(|e| format!("cannot make {}: {e}", partial.display()))?;
-    git(&partial, &["init", "--quiet"])?;
+    if let Err(e) = download(&partial, url, commit) {
+        let _ = remove(&partial);
+        return Err(e);
+    }
+    match fs::remove_file(&stamp) {
+        Err(e) if e.kind() != ErrorKind::NotFound => {
+            return Err(format!("cannot remove {}: {e}", stamp.display()));
+        }
+        _ => {}
+    }
+    remove(&target)?;
+    fs::rename(&partial, &target).map_err(|e| format!("cannot make {}: {e}", target.display()))?;
+    write_stamp()
+}
+
+/// Makes the folder `to` with the files of `commit`, without a `.git` folder.
+fn download(to: &Path, url: &str, commit: &str) -> Result<(), String> {
+    fs::create_dir(to).map_err(|e| format!("cannot make {}: {e}", to.display()))?;
+    git(to, &["init", "--quiet"])?;
     // The files must be the same bytes on every machine, whatever Git's
     // line-end setting is there: tests compare against recorded hashes of
     // what the game computes from them.
-    git(&partial, &["config", "core.autocrlf", "false"])?;
-    git(&partial, &["fetch", "--quiet", "--depth", "1", url, commit])?;
-    git(&partial, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
-    remove(&partial.join(".git"))?;
-    if !is_original_game(&partial) {
+    git(to, &["config", "core.autocrlf", "false"])?;
+    git(to, &["fetch", "--quiet", "--depth", "1", url, commit])?;
+    git(to, &["checkout", "--quiet", "--detach", "FETCH_HEAD"])?;
+    remove(&to.join(".git"))?;
+    if !is_original_game(to) {
         return Err(format!("commit {commit} of {url} is not the original game"));
     }
-
-    remove(&target)?;
-    fs::rename(&partial, &target).map_err(|e| format!("cannot make {}: {e}", target.display()))?;
-    fs::write(&stamp, commit).map_err(|e| format!("cannot write {}: {e}", stamp.display()))
+    Ok(())
 }
 
-/// Runs Git in `dir`.
-fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let status = Command::new("git")
+/// Runs Git in `dir` and returns what it prints, trimmed.
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("git")
         .args(args)
         .current_dir(dir)
         // Git sets these for its hooks. They would send the command to the
@@ -115,12 +139,13 @@ fn git(dir: &Path, args: &[&str]) -> Result<(), String> {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .status()
+        .stderr(Stdio::inherit())
+        .output()
         .map_err(|e| format!("cannot run git: {e}"))?;
-    if !status.success() {
-        return Err(format!("git {} failed: {status}", args.join(" ")));
+    if !output.status.success() {
+        return Err(format!("git {} failed: {}", args.join(" "), output.status));
     }
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 /// Removes a folder if it is there.
@@ -148,12 +173,7 @@ mod tests {
         git(dir, &["add", "."]).unwrap();
         let commit = "-c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm t";
         git(dir, &commit.split(' ').collect::<Vec<_>>()).unwrap();
-        let head = Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        String::from_utf8(head.stdout).unwrap().trim().to_owned()
+        git(dir, &["rev-parse", "HEAD"]).unwrap()
     }
 
     #[test]
@@ -167,21 +187,18 @@ mod tests {
         let first = upstream(&one, "first\r\nrules\n");
         let second = upstream(&two, "second");
 
-        // What a run that stopped halfway, and the checkout that T3 Code
-        // makes in a new worktree, leave behind.
+        // What a run that stopped halfway leaves behind.
         fs::create_dir_all(vendor.join("soundrts-upstream.partial/.git")).unwrap();
-        fs::create_dir_all(&target).unwrap();
-        fs::write(target.join(".git"), "gitdir: elsewhere").unwrap();
 
         fetch(&vendor, one.to_str().unwrap(), &first).unwrap();
         assert_eq!(rules(), "first\r\nrules\n");
         assert!(!target.join(".git").exists());
-        assert!(!vendor.join("soundrts-upstream.partial").exists());
 
         // Nothing is fetched again: there is no such repository.
         fetch(&vendor, "nowhere", &first).unwrap();
-        // A fetch that fails keeps what is there.
+        // A fetch that fails keeps what is there, and leaves no repository.
         assert!(fetch(&vendor, "nowhere", &second).is_err());
+        assert!(!vendor.join("soundrts-upstream.partial").exists());
         assert_eq!(rules(), "first\r\nrules\n");
         // Another pin replaces the files.
         fetch(&vendor, two.to_str().unwrap(), &second).unwrap();
@@ -189,12 +206,20 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_clone_is_not_deleted() {
+    fn a_git_checkout_is_used_or_refused_and_never_replaced() {
         let vendor = tempfile::tempdir().unwrap();
-        let clone = vendor.path().join("soundrts-upstream");
-        let head = upstream(&clone, "rules");
-        let error = fetch(vendor.path(), "nowhere", &head).unwrap_err();
-        assert!(error.contains("is a Git clone"), "{error}");
-        assert!(clone.join(".git/HEAD").exists());
+        let checkout = vendor.path().join("soundrts-upstream");
+        let head = upstream(&checkout, "rules");
+        let stamp = vendor.path().join("soundrts-upstream.commit");
+
+        fetch(vendor.path(), "nowhere", &head).unwrap();
+        assert_eq!(fs::read_to_string(stamp).unwrap(), head);
+
+        let other = "0".repeat(40);
+        assert!(fetch(vendor.path(), "nowhere", &other).is_err());
+        fs::write(checkout.join("res/rules.txt"), "my work").unwrap();
+        assert!(fetch(vendor.path(), "nowhere", &head).is_err());
+        let rules = fs::read_to_string(checkout.join("res/rules.txt")).unwrap();
+        assert_eq!(rules, "my work");
     }
 }
