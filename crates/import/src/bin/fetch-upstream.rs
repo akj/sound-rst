@@ -21,9 +21,6 @@ use soundrts_import::{import_game, is_original_game};
 
 const URL: &str = "https://github.com/soundmud/soundrts.git";
 
-/// The game also downloads the data of this commit when it has none.
-const COMMIT: &str = include_str!("../../../../scripts/upstream-commit.txt").trim_ascii();
-
 fn main() -> ExitCode {
     match fetch_and_import() {
         Ok(()) => ExitCode::SUCCESS,
@@ -40,9 +37,13 @@ fn fetch_and_import() -> Result<(), String> {
     let krate =
         std::env::var_os("CARGO_MANIFEST_DIR").ok_or("run this as `cargo fetch-upstream`")?;
     let repo = Path::new(&krate).ancestors().nth(2);
-    let vendor = repo
-        .ok_or("the importer is not in a checkout")?
-        .join("vendor");
+    let repo = repo.ok_or("the importer is not in a checkout")?;
+    // The game also downloads the data of this commit when it has none.
+    let pin = repo.join("scripts/upstream-commit.txt");
+    let commit =
+        fs::read_to_string(&pin).map_err(|e| format!("cannot read {}: {e}", pin.display()))?;
+    let commit = commit.trim();
+    let vendor = repo.join("vendor");
     let cannot = |e| format!("cannot use {}: {e}", vendor.display());
     fs::create_dir_all(&vendor).map_err(cannot)?;
     // A second run waits for the first: the setup of a new worktree and the
@@ -50,10 +51,10 @@ fn fetch_and_import() -> Result<(), String> {
     let lock = File::create(vendor.join("fetch-upstream.lock")).map_err(cannot)?;
     lock.lock().map_err(cannot)?;
 
-    fetch(&vendor, URL, COMMIT)?;
+    fetch(&vendor, URL, commit)?;
     let original = vendor.join("soundrts-upstream");
     println!(
-        "SoundRTS upstream is ready at {} ({COMMIT}).",
+        "SoundRTS upstream is ready at {} ({commit}).",
         original.display()
     );
 
@@ -69,8 +70,8 @@ fn fetch_and_import() -> Result<(), String> {
 
 /// Puts the files of `commit` of the repository `url` in
 /// `<vendor>/soundrts-upstream`, unless they are there. They are fetched
-/// into another folder and moved, and the commit is written down only while
-/// its files are whole, so a run that stops halfway is made good by the next.
+/// into another folder and moved, and no commit is written down while they
+/// are replaced, so a run that stops halfway is made good by the next.
 fn fetch(vendor: &Path, url: &str, commit: &str) -> Result<(), String> {
     let target = vendor.join("soundrts-upstream");
     let stamp = vendor.join("soundrts-upstream.commit");
@@ -80,23 +81,26 @@ fn fetch(vendor: &Path, url: &str, commit: &str) -> Result<(), String> {
     // T3 Code links a checkout into each new worktree while the main checkout
     // has a clone. It is used, and never replaced: it may hold someone's work.
     if target.join(".git").exists() {
-        let is_commit = git(&target, &["rev-parse", "HEAD"]).is_ok_and(|head| head == commit);
-        if is_commit && git(&target, &["status", "--porcelain"])?.is_empty() {
+        if git(&target, &["rev-parse", "HEAD"]).is_ok_and(|head| head == commit)
+            && git(&target, &["status", "--porcelain"]).is_ok_and(|changes| changes.is_empty())
+        {
             return write_stamp();
         }
         return Err(format!(
             "{} is a Git checkout that has changes, is broken, or is not at {commit}. This command \
-             does not replace it. If you need nothing in it, delete the folder and run this again.",
+             does not replace it. Fetch and check out that commit there. Or, if you need nothing \
+             in it and `git worktree list` there shows no other worktree, delete the folder. \
+             Then run this again.",
             target.display()
         ));
     }
+    let partial = vendor.join("soundrts-upstream.partial");
+    remove(&partial)?;
     let held = fs::read_to_string(&stamp).unwrap_or_default();
     if held.trim() == commit && is_original_game(&target) {
         return Ok(());
     }
 
-    let partial = vendor.join("soundrts-upstream.partial");
-    remove(&partial)?;
     if let Err(e) = download(&partial, url, commit) {
         let _ = remove(&partial);
         return Err(e);

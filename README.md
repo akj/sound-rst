@@ -28,7 +28,7 @@ The following parts of the original are not ported:
 
 You need Windows with the MSVC build tools, [rustup](https://rustup.rs), and Git. The scripts in `scripts/`, which are for the Windows download, NVDA's controller client and the table of names, also need PowerShell 7. The simulation, the importer, the protocol and the server also build on Linux, with rustup, Git and a C compiler. `rust-toolchain.toml` pins the Rust version, and rustup installs that version on the first build.
 
-1. Fetch the original game and import it. The command puts the files of a pinned commit into `vendor/soundrts-upstream`, and imports their data into `vendor/game-data`, which is what the game reads. Each checkout and each Git worktree downloads its own copy, about 10 megabytes. The copy has no `.git` folder, so `git worktree remove` has no nested repository to delete.
+1. Fetch the original game and import it. The command puts the files of a pinned commit into `vendor/soundrts-upstream`, and imports their data into `vendor/game-data`, which is what the game reads. Each checkout and each Git worktree downloads its own copy, about 10 megabytes. The copy has no `.git` folder, so `git worktree remove` has no nested repository to delete. A Git checkout of the pinned commit that is already there is used as it is.
 
    ```powershell
    cargo fetch-upstream
