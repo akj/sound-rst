@@ -123,8 +123,9 @@ jobs:
   # The other tests run on debug builds, which always have line numbers.
   # Players get this profile: a crash in their log must name its place. The
   # test compiles the game with other features than the download has, so it
-  # runs beside the job above. The place comes from this repository's crates,
-  # so the dependencies are not optimized: that takes longer than the rest.
+  # runs beside the build of the download. The place comes from this
+  # repository's crates, so the dependencies are not optimized: that takes
+  # longer than the rest.
   crash-log:
     needs: plan
     runs-on: windows-latest

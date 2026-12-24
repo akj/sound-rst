@@ -8,9 +8,9 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let vendor = manifest.join("../../vendor");
     let nvda = vendor.join("nvda-controller");
-    // Until the folder exists, the one it will be made in, so a fetch made
-    // after a build is noticed. Not longer: the game's data is there too,
-    // and a new copy of it is no reason to build the client again.
+    // Until the folder exists, watch the one it will be made in, so a fetch
+    // made after a build is noticed. That one also holds the game's data, and
+    // a new copy of the data is no reason to build the client again.
     let watched = if nvda.is_dir() { &nvda } else { &vendor };
     println!("cargo:rerun-if-changed={}", watched.display());
     println!("cargo:rerun-if-changed=build.rs");
