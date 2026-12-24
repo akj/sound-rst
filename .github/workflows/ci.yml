@@ -21,9 +21,8 @@ env:
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
 
 # The jobs run side by side, so a run takes as long as the slowest of them.
-# Each keeps its compiled dependencies between runs: a run compiles this
-# repository's own crates and nothing else, unless Cargo.lock or the
-# toolchain changed.
+# Each keeps its compiled dependencies between runs, so most runs compile
+# this repository's own crates and nothing else.
 jobs:
   lint:
     runs-on: windows-latest

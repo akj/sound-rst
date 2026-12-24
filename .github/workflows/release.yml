@@ -65,22 +65,6 @@ jobs:
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "This build is $name."
 
-  # The data that the game in the download must fetch and import, byte for
-  # byte. A debug build of the importer makes it, so a fault of the release
-  # build does not show on both sides of the check.
-  reference-data:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v6
-      - name: Fetch the original game and import it
-        run: cargo fetch-upstream
-      - uses: actions/upload-artifact@v7
-        with:
-          name: reference-data
-          path: vendor/game-data
-          if-no-files-found: error
-
   windows:
     needs: plan
     runs-on: windows-latest
@@ -115,7 +99,7 @@ jobs:
           if-no-files-found: error
 
   check-windows:
-    needs: [plan, windows, reference-data]
+    needs: [plan, windows]
     runs-on: windows-latest
     timeout-minutes: 10
     env:
@@ -126,10 +110,11 @@ jobs:
         with:
           name: windows
           path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: reference-data
-          path: vendor/game-data
+      # The check compares the data the game fetches with this checkout's. A
+      # debug build of the importer makes that, so a fault of the release build
+      # does not show on both sides.
+      - name: Fetch the original game
+        run: cargo fetch-upstream
       - name: Check the download as a player gets it
         run: |
           Expand-Archive "dist/${env:NAME}.zip" dist
@@ -194,15 +179,10 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
     steps:
-      # By name: the reference data is not part of a release.
       - uses: actions/download-artifact@v8
         with:
-          name: windows
           path: dist
-      - uses: actions/download-artifact@v8
-        with:
-          name: linux
-          path: dist
+          merge-multiple: true
       - name: Write the checksums
         working-directory: dist
         run: |

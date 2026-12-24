@@ -33,9 +33,9 @@ soundrts-protocol = { opt-level = 1 }
 soundrts-server = { opt-level = 1 }
 listening-room = { opt-level = 1 }
 # CI sets the level above to 0, since it compiles the dependencies more than
-# it runs them. It still optimizes what the simulation is built on, because
-# the simulation uses the generic code compiled there: its tests take twice
-# as long without. `cargo tree -p soundrts-world -e normal` lists these.
+# it runs them. These stay optimized: they are what the simulation is built
+# on, and its tests take up to twice as long without. To list them:
+# cargo tree -p soundrts-world --features serde -e normal,no-proc-macro
 itoa = { opt-level = 3 }
 memchr = { opt-level = 3 }
 regex = { opt-level = 3 }
