@@ -66,10 +66,10 @@ jobs:
           echo "This build is $name."
 
   # The data that the game in the download must fetch and import, byte for
-  # byte. A debug build of the importer makes it, on another system, so a
-  # fault of the release build does not show on both sides of the check.
+  # byte. A debug build of the importer makes it, so a fault of the release
+  # build does not show on both sides of the check.
   reference-data:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -123,7 +123,8 @@ jobs:
   # The other tests run on debug builds, which always have line numbers.
   # Players get this profile: a crash in their log must name its place. The
   # test compiles the game with other features than the download has, so it
-  # runs beside the job above.
+  # runs beside the job above. The place comes from this repository's crates,
+  # so the dependencies are not optimized: that takes longer than the rest.
   crash-log:
     needs: plan
     runs-on: windows-latest
@@ -131,7 +132,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Check that a crash names its file and line in a release build
-        run: cargo test --release --locked -p soundrts --test panic_log
+        shell: bash
+        run: cargo test --release --locked -p soundrts --test panic_log --config 'profile.release.package."*".opt-level=0'
 
   # The server for a computer that stays on. Built on the oldest Ubuntu the
   # runners have, so that it also starts on systems older than the newest:

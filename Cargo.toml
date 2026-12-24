@@ -33,9 +33,19 @@ soundrts-protocol = { opt-level = 1 }
 soundrts-server = { opt-level = 1 }
 listening-room = { opt-level = 1 }
 # CI sets the level above to 0, since it compiles the dependencies more than
-# it runs them. These four, which read maps and decode sounds, are worth it.
+# it runs them. It still optimizes what the simulation is built on, because
+# the simulation uses the generic code compiled there: its tests take twice
+# as long without. `cargo tree -p soundrts-world -e normal` lists these.
+itoa = { opt-level = 3 }
+memchr = { opt-level = 3 }
+regex = { opt-level = 3 }
 regex-automata = { opt-level = 3 }
 regex-syntax = { opt-level = 3 }
+serde = { opt-level = 3 }
+serde_core = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+zmij = { opt-level = 3 }
+# And what decodes the sounds.
 symphonia-codec-vorbis = { opt-level = 3 }
 symphonia-core = { opt-level = 3 }
 
