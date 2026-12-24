@@ -51,7 +51,7 @@ Most features reach several of the places below. Before you call a change to the
 
 ## Verifying
 
-- A new worktree has no `vendor/`. Run `pwsh scripts/fetch-upstream.ps1` once. It fetches the original into `vendor/soundrts-upstream` and imports it into `vendor/game-data`, which the tests read. Run it again after a change to `crates/import/src/original_names.txt`: the game reads only data that its own table imported. In a worktree the script copies the original's files from the main checkout's clone, so the worktree holds no nested Git repository. Do not clone the original into a worktree by hand.
+- A new worktree has no `vendor/`. Run `cargo fetch-upstream` once. It fetches the original into `vendor/soundrts-upstream` and imports it into `vendor/game-data`, which the tests read. Run it again after a change to `crates/import/src/original_names.txt`: the game reads only data that its own table imported. The folder of the original holds no `.git` folder, because tools that clean up worktrees refuse to delete a nested Git repository. Do not clone the original into a checkout by hand.
 - Before you push, run what CI checks:
 
   ```powershell
@@ -64,7 +64,7 @@ Most features reach several of the places below. Before you call a change to the
   The third command builds the interface without the simulation's `truth` feature. It fails when the interface reads the whole world.
 - While you iterate, run one test, for example `cargo test -p soundrts --test transcripts menus_main`. The package of `crates/client` is `soundrts`. The other packages are `soundrts-world`, `soundrts-import`, `soundrts-protocol`, `soundrts-server`, and `listening-room`.
 - No test speaks, plays a sound, or opens a window. The client tests run on a recorded speech device, a recorded audio device, scripted keys, and a manual clock. The multiplayer tests run real servers on 127.0.0.1 only.
-- CI runs every test in its own process, several at a time. A test must pass alone and beside any other test. CI also runs the tests of `soundrts-world`, `soundrts-import`, `soundrts-protocol`, and `soundrts-server` on Linux. The client needs Windows.
+- CI runs every test in its own process, several at a time. A test must pass alone and beside any other test. CI also runs the tests of `soundrts-world`, `soundrts-import`, `soundrts-protocol`, and `soundrts-server` on Linux. The client needs Windows. PowerShell is for the Windows client and its release: what Linux runs must not need it.
 - A change to what the game says ships with a test that expects the literal words and fails without the change.
 - A change that is meant to keep the behaviour leaves `expected/` as it is. If only the way the simulation stores its state changed, only the `*.digest.txt` files may change.
 - The recordings name a sound, and a map's title, by the original's number. The tests write each name back as its number through the table, so the recordings still compare with what the original said and played.
@@ -86,7 +86,7 @@ The tests show what the game said: each message that the voice started, in order
 
 ## How it works
 
-The _simulation_ (`crates/world`) runs the game in _turns_. A _host_ owns one game. It takes each seat's _commands_, runs one turn, and gives each seat a _message_ of what that seat's player knows. In single-player the client runs the host. In a game on a server, the server (`crates/server`) runs the host and sends each seat its message in the binary form of `crates/protocol`. The _importer_ (`crates/import`) converts the original's files once, before the game reads anything: the fetch script and the game's first-start download both run it, and so does `soundrts --import` for a mod or a map of the original. The _interface_ (`crates/client`) answers every key from those messages. What the interface says goes through the _voice_, which queues news by category, to the speech device. On Windows the speech device is Tolk by default. Tolk reaches NVDA and JAWS, and falls back to the system voice. With the `nvda_direct` setting, speech goes to NVDA's own controller client first.
+The _simulation_ (`crates/world`) runs the game in _turns_. A _host_ owns one game. It takes each seat's _commands_, runs one turn, and gives each seat a _message_ of what that seat's player knows. In single-player the client runs the host. In a game on a server, the server (`crates/server`) runs the host and sends each seat its message in the binary form of `crates/protocol`. The _importer_ (`crates/import`) converts the original's files once, before the game reads anything: `cargo fetch-upstream` and the game's first-start download both run it, and so does `soundrts --import` for a mod or a map of the original. The _interface_ (`crates/client`) answers every key from those messages. What the interface says goes through the _voice_, which queues news by category, to the speech device. On Windows the speech device is Tolk by default. Tolk reaches NVDA and JAWS, and falls back to the system voice. With the `nvda_direct` setting, speech goes to NVDA's own controller client first.
 
 ## Where to read more
 

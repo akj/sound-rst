@@ -10,7 +10,7 @@ fn game_root() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/game-data");
     assert!(
         root.join("res/rules.txt").is_file(),
-        "the game data is missing: run scripts/fetch-upstream.ps1"
+        "the game data is missing: run cargo fetch-upstream"
     );
     root
 }

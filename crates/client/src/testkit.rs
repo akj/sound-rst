@@ -40,7 +40,7 @@ pub fn game_root() -> PathBuf {
     assert!(
         crate::paths::is_root(&root),
         "The imported game data is missing at {}, or is not this checkout's. Run \
-         scripts/fetch-upstream.ps1.",
+         cargo fetch-upstream.",
         root.display()
     );
     root
@@ -52,7 +52,7 @@ pub fn upstream_root() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/soundrts-upstream");
     assert!(
         root.join("res/rules.txt").is_file(),
-        "The original game is missing at {}. Run scripts/fetch-upstream.ps1 first.",
+        "The original game is missing at {}. Run cargo fetch-upstream first.",
         root.display()
     );
     root

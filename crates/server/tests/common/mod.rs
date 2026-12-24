@@ -428,7 +428,7 @@ pub fn read(relative: &str) -> String {
         .join("../../vendor/game-data")
         .join(relative);
     let bytes = std::fs::read(&path)
-        .unwrap_or_else(|e| panic!("{relative}: {e}: run scripts/fetch-upstream.ps1"));
+        .unwrap_or_else(|e| panic!("{relative}: {e}: run cargo fetch-upstream"));
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

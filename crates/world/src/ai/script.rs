@@ -273,7 +273,7 @@ mod tests {
         };
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(dir);
         let bytes = std::fs::read(dir.join(f))
-            .unwrap_or_else(|e| panic!("{f}: {e}: run scripts/fetch-upstream.ps1"));
+            .unwrap_or_else(|e| panic!("{f}: {e}: run cargo fetch-upstream"));
         String::from_utf8_lossy(&bytes).replace("\r\n", "\n")
     }
 

@@ -1505,7 +1505,7 @@ mod tests {
 
     fn read(path: &std::path::Path) -> String {
         let bytes = std::fs::read(path)
-            .unwrap_or_else(|e| panic!("{}: {e}: run scripts/fetch-upstream.ps1", path.display()));
+            .unwrap_or_else(|e| panic!("{}: {e}: run cargo fetch-upstream", path.display()));
         String::from_utf8_lossy(&bytes).into_owned()
     }
 

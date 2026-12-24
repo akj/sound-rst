@@ -1,0 +1,2 @@
+[alias]
+fetch-upstream = "run --quiet --package soundrts-import --bin fetch-upstream"

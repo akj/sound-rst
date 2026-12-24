@@ -137,7 +137,7 @@ function Get-ProbeValue([string] $Report, [string] $Name) {
 }
 
 function Invoke-Launch {
-    Assert-Ran 'pwsh' @('-NoProfile', '-File', 'scripts/fetch-upstream.ps1')
+    Assert-Ran 'cargo' @('fetch-upstream')
     Assert-Ran 'cargo' @('build', '--locked', '-p', 'soundrts')
     Assert-Ran 'cargo' @('test', '--locked', '-p', 'soundrts', '--no-run')
     Invoke-Doctor
@@ -151,7 +151,7 @@ function Invoke-Doctor {
     if ($have -notlike "rustc $want *") { throw "rust-toolchain.toml pins Rust $want, and rustc answers '$have'." }
     Write-Result "ok: Rust $want"
 
-    # The fetch script names the commit it put there, clone or worktree copy.
+    # `cargo fetch-upstream` names the commit it put there.
     $stamp = "$Upstream.commit"
     $head = if (Test-Path $stamp) { (Get-Content -Raw $stamp).Trim() } else { 'nothing' }
     if ($head -ne $Pin -or -not (Test-Path (Join-Path $Data 'import.txt'))) {

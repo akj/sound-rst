@@ -57,7 +57,7 @@ impl fmt::Display for RootError {
             "To download it, run: soundrts --fetch-data\n\
              Or pass --root <folder>, or set the SOUNDRTS_ROOT environment variable, or put the \
              res, mods and single folders and import.txt next to the program. In a development \
-             checkout, run scripts/fetch-upstream.ps1, then use --root vendor/game-data."
+             checkout, run `cargo fetch-upstream`, then use --root vendor/game-data."
         )
     }
 }
@@ -394,7 +394,7 @@ mod tests {
     fn a_missing_root_error_says_how_to_get_the_data() {
         let empty = tempfile::tempdir().unwrap();
         let error = find_root(None, None, None, empty.path(), None).unwrap_err();
-        assert!(error.to_string().contains("scripts/fetch-upstream.ps1"));
+        assert!(error.to_string().contains("cargo fetch-upstream"));
         assert!(error.to_string().contains("soundrts --fetch-data"));
     }
 

@@ -96,7 +96,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
       # The check compares the data the game fetches with this checkout.
       - name: Fetch the original game
-        run: ./scripts/fetch-upstream.ps1
+        run: cargo fetch-upstream
       - name: Check the download as a player gets it
         run: ./scripts/check-release.ps1 -Folder "dist/${env:NAME}" -Installer "dist/${env:NAME}-setup.exe" -Work (Join-Path $env:RUNNER_TEMP check)
       - uses: actions/upload-artifact@v7
