@@ -82,7 +82,7 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: [plan, reference-data]
+    needs: plan
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -106,12 +106,6 @@ jobs:
           $dist = (Resolve-Path dist).Path
           iscc "/DVersion=${{ needs.plan.outputs.name }}" "/DSource=$dist\${env:NAME}" "/DOutputDir=$dist" "/DOutputName=${env:NAME}-setup" packaging/soundrts.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
-      - uses: actions/download-artifact@v8
-        with:
-          name: reference-data
-          path: vendor/game-data
-      - name: Check the download as a player gets it
-        run: ./scripts/check-release.ps1 -Folder "dist/${env:NAME}" -Installer "dist/${env:NAME}-setup.exe" -Work (Join-Path $env:RUNNER_TEMP check)
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -119,6 +113,27 @@ jobs:
             dist/${{ env.NAME }}.zip
             dist/${{ env.NAME }}-setup.exe
           if-no-files-found: error
+
+  check-windows:
+    needs: [plan, windows, reference-data]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      NAME: soundrts-${{ needs.plan.outputs.name }}-windows-x64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: reference-data
+          path: vendor/game-data
+      - name: Check the download as a player gets it
+        run: |
+          Expand-Archive "dist/${env:NAME}.zip" dist
+          ./scripts/check-release.ps1 -Folder "dist/${env:NAME}" -Installer "dist/${env:NAME}-setup.exe" -Work (Join-Path $env:RUNNER_TEMP check)
 
   # The other tests run on debug builds, which always have line numbers.
   # Players get this profile: a crash in their log must name its place. The
@@ -169,7 +184,7 @@ jobs:
   draft:
     name: draft release
     if: github.ref_type == 'tag'
-    needs: [plan, windows, crash-log, linux]
+    needs: [plan, check-windows, crash-log, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
