@@ -78,15 +78,20 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      # `cargo fetch-upstream` would compile the simulation once more, with
-      # other features, so the program that this build makes is run instead.
       # The client watches vendor/ until vendor/nvda-controller exists: made
       # first, the data that arrives does not build the client again.
       - name: Build
         run: |
           mkdir -p vendor/nvda-controller
           cargo nextest run ${{ matrix.packages }} --no-run
+      # The command that sets up a checkout is tested on Linux. It compiles
+      # the simulation once more, with other features, which takes a minute
+      # on Windows, so there the program that the build made is run.
       - name: Fetch the original game and import it
+        if: runner.os == 'Linux'
+        run: cargo fetch-upstream
+      - name: Fetch the original game and import it with the program built above
+        if: runner.os == 'Windows'
         run: CARGO_MANIFEST_DIR="$PWD/crates/import" target/debug/fetch-upstream
       # nextest runs every test in its own process, several at a time across
       # the test programs. `cargo test` runs the programs one after another.
