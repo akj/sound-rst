@@ -15,7 +15,7 @@ fn upstream() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/soundrts-upstream");
     assert!(
         dir.join("res/rules.txt").is_file(),
-        "the original game is missing from {}: run scripts/fetch-upstream.ps1",
+        "the original game is missing from {}: run cargo fetch-upstream",
         dir.display()
     );
     dir

@@ -30,8 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Fetch the original game
-        shell: pwsh
-        run: ./scripts/fetch-upstream.ps1
+        run: cargo fetch-upstream
       # The compiled dependencies, kept as in the CI workflow.
       - uses: Swatinem/rust-cache@v2
         with:

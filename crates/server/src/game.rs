@@ -1623,7 +1623,7 @@ mod tests {
             .join("../../vendor/game-data")
             .join(relative);
         std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("{relative}: {e}: run scripts/fetch-upstream.ps1"))
+            .unwrap_or_else(|e| panic!("{relative}: {e}: run cargo fetch-upstream"))
     }
 
     /// Andrew and Bob on jl2, with an easy computer.

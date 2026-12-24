@@ -26,7 +26,7 @@ $Repo = Split-Path -Parent $PSScriptRoot
 if (-not $Upstream) { $Upstream = Join-Path $Repo 'vendor/soundrts-upstream' }
 if (-not $Table) { $Table = Join-Path $Repo 'crates/import/src/original_names.txt' }
 if (-not (Test-Path (Join-Path $Upstream 'res/ui/tts.txt'))) {
-    throw "No original at $Upstream. Run scripts/fetch-upstream.ps1 first."
+    throw "No original at $Upstream. Run cargo fetch-upstream first."
 }
 
 Add-Type -AssemblyName System.IO.Compression.FileSystem

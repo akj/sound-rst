@@ -1,4 +1,4 @@
-//! The import of the original game, as `scripts/fetch-upstream.ps1`
+//! The import of the original game, as `cargo fetch-upstream`
 //! fetched it into `vendor/soundrts-upstream`, and the table of names
 //! against it.
 
@@ -13,7 +13,7 @@ fn original() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/soundrts-upstream");
     assert!(
         soundrts_import::is_original_game(&root),
-        "The original game is missing at {}. Run scripts/fetch-upstream.ps1 first.",
+        "The original game is missing at {}. Run cargo fetch-upstream first.",
         root.display()
     );
     root

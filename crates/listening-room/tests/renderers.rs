@@ -237,7 +237,7 @@ mod binaural {
         let sounds = Sounds::load(Some(&root));
         assert!(
             matches!(sounds.origin, Origin::Game(_)),
-            "the game data is missing: run scripts/fetch-upstream.ps1"
+            "the game data is missing: run cargo fetch-upstream"
         );
         sounds
     }

@@ -11,12 +11,12 @@ use soundrts_world::rules::EntityClass;
 use soundrts_world::{AiScripts, Controller, EntityId, PlayerId, Rules, SquareId, Target, World};
 
 /// The pinned original game, fetched and imported by
-/// `scripts/fetch-upstream.ps1`.
+/// `cargo fetch-upstream`.
 pub fn upstream() -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vendor/game-data");
     assert!(
         dir.join("res/rules.txt").is_file(),
-        "the imported game data is missing from {}: run scripts/fetch-upstream.ps1",
+        "the imported game data is missing from {}: run cargo fetch-upstream",
         dir.display()
     );
     dir

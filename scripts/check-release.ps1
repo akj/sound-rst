@@ -3,7 +3,7 @@
 #
 # 1. The game in the folder that scripts/stage-release.ps1 made fetches the
 #    original game's data, imports it, finds it, and the data has the same
-#    bytes as the imported data that scripts/fetch-upstream.ps1 makes. The
+#    bytes as the imported data that `cargo fetch-upstream` makes. The
 #    game finds its own data folder next to it, with the checkout's files.
 # 2. With -Installer: the installer installs without a question, the
 #    installed game finds the same data, and the uninstaller removes the
@@ -30,7 +30,7 @@ $Commit = (Get-Content (Join-Path $PSScriptRoot 'upstream-commit.txt') -Raw).Tri
 $DataFolders = 'res', 'mods', 'single'
 
 if (-not (Test-Path (Join-Path $Upstream 'res/rules.txt'))) {
-    throw "$Upstream is missing: run scripts/fetch-upstream.ps1 first."
+    throw "$Upstream is missing: run cargo fetch-upstream first."
 }
 $Folder = (Resolve-Path $Folder).Path
 if (Test-Path $Work) { Remove-Item -Recurse -Force $Work }

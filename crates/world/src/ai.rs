@@ -1956,7 +1956,7 @@ mod tests {
     fn read(f: &str) -> String {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/game-data");
         let bytes = std::fs::read(dir.join(f))
-            .unwrap_or_else(|e| panic!("{f}: {e}: run scripts/fetch-upstream.ps1"));
+            .unwrap_or_else(|e| panic!("{f}: {e}: run cargo fetch-upstream"));
         String::from_utf8_lossy(&bytes).into_owned()
     }
 

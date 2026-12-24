@@ -26,12 +26,12 @@ The following parts of the original are not ported:
 
 ## Set up
 
-You need Windows with the MSVC build tools, [rustup](https://rustup.rs), Git, and PowerShell 7. `rust-toolchain.toml` pins the Rust version, and rustup installs that version on the first build.
+You need Windows with the MSVC build tools, [rustup](https://rustup.rs), and Git. The scripts in `scripts/`, which are for the Windows download, NVDA's controller client and the table of names, also need PowerShell 7. The simulation, the importer, the protocol and the server also build on Linux, with rustup, Git and a C compiler. `rust-toolchain.toml` pins the Rust version, and rustup installs that version on the first build.
 
-1. Fetch the original game and import it. The script checks out a pinned commit into `vendor/soundrts-upstream`, and imports its data into `vendor/game-data`, which is what the game reads. In a Git worktree, the script keeps its one clone in the main checkout's `vendor/soundrts-upstream` and puts only the files of the commit, without a `.git` folder, into the worktree's `vendor/soundrts-upstream`. Then `git worktree remove` has no nested repository to delete.
+1. Fetch the original game and import it. The command puts the files of a pinned commit into `vendor/soundrts-upstream`, and imports their data into `vendor/game-data`, which is what the game reads. Each checkout and each Git worktree downloads its own copy, about 10 megabytes. The copy has no `.git` folder, so `git worktree remove` has no nested repository to delete.
 
    ```powershell
-   pwsh scripts/fetch-upstream.ps1
+   cargo fetch-upstream
    ```
 
 2. Build and run the game.
@@ -447,7 +447,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-The tests need the original game in `vendor/soundrts-upstream` and its imported data in `vendor/game-data`. The fetch script makes both. The tests fail with a pointer to the fetch script when one is missing, or when the imported data was made with another table of names: run the script again after a change to `crates/import/src/original_names.txt`. No test speaks, plays sound, or opens a window. The client tests run on a recorded speech device, a recorded audio device, scripted keys, and a manual clock. The multiplayer tests in `crates/client/tests/net_play.rs`, `crates/client/tests/multiplayer.rs`, `crates/client/tests/returning.rs` and `crates/client/tests/watching.rs` also run real servers, on 127.0.0.1 only; `returning.rs` pulls a player's connection out through a proxy on 127.0.0.1 and plugs it back in. One of them plays the same game twice, on the client and through a server, and checks that the player hears and plays the same. No test asks a router to forward a port.
+The tests need the original game in `vendor/soundrts-upstream` and its imported data in `vendor/game-data`. `cargo fetch-upstream` makes both. The tests fail with a pointer to that command when one is missing, or when the imported data was made with another table of names: run it again after a change to `crates/import/src/original_names.txt`. No test speaks, plays sound, or opens a window. The client tests run on a recorded speech device, a recorded audio device, scripted keys, and a manual clock. The multiplayer tests in `crates/client/tests/net_play.rs`, `crates/client/tests/multiplayer.rs`, `crates/client/tests/returning.rs` and `crates/client/tests/watching.rs` also run real servers, on 127.0.0.1 only; `returning.rs` pulls a player's connection out through a proxy on 127.0.0.1 and plugs it back in. One of them plays the same game twice, on the client and through a server, and checks that the player hears and plays the same. No test asks a router to forward a port.
 
 The checks on GitHub run the same tests with [cargo-nextest](https://nexte.st): every test in its own process, several at a time. A test must therefore pass alone and next to any other test. To run them that way yourself, install cargo-nextest and run `cargo nextest run --workspace`.
 
@@ -513,11 +513,11 @@ The check speaks nothing and opens no window. It fetches the data into a tempora
 - `crates/client` is the program: resources, sounds, speech, the voice queue, key bindings, menus, and the in-game interface.
 - `data/` is the game's own package, with the mods that come with the game. The download puts it next to `soundrts.exe`. When the program has no `data` folder beside it, as under `cargo run` and in the tests, it reads the checkout's.
 - `text/` holds the words of the port's own phrases in each language but English, one file a language, which the program carries inside it. Their English and the notes for translators are in `crates/world/src/phrases.rs`. The original's phrases come from its translations, through the import. A test fails on a line of `text/` that is not a phrase of the port.
-- `crates/import` is the importer: it converts the original's files into the files the game reads, as a library that the game runs at its first start and for `--import`, and as the `soundrts-import` program that the fetch script runs. `crates/import/src/original_names.txt` is its table: the name of each numbered phrase and sound of the original. Only the importer knows the numbers.
+- `crates/import` is the importer: it converts the original's files into the files the game reads, as a library that the game runs at its first start and for `--import`, and that `cargo fetch-upstream` runs. `crates/import/src/original_names.txt` is its table: the name of each numbered phrase and sound of the original. Only the importer knows the numbers.
 - `crates/protocol` is the messages between a client and a server. Its `game` module encodes what a game run by a server sends each player and what a player sends it, in a compact binary form, and checks a player's frames in order before the interface reads them.
 - `crates/server` is the multiplayer server, as a library that the game can start and as the `soundrts-server` program.
 - `crates/listening-room` is the listening room.
-- `scripts/fetch-upstream.ps1` fetches the original game and imports it. `scripts/upstream-commit.txt` names its pinned commit, which the game also downloads and imports when it has no data.
+- `cargo fetch-upstream`, a program of `crates/import` with a short name in `.cargo/config.toml`, fetches the original game and imports it. `scripts/upstream-commit.txt` names its pinned commit, which the game also downloads and imports when it has no data.
 - `scripts/name-numbers.ps1` keeps `crates/import/src/original_names.txt`, which gives a name to each numbered phrase and sound of the original. It adds a row for a number that has none and keeps every name that the table has.
 - `scripts/fetch-nvda-controller.ps1` fetches NVDA's controller client, for the `nvda_direct` setting.
 - `scripts/stage-release.ps1` gathers the files of the Windows download, `scripts/check-release.ps1` checks them, and `packaging/` holds the installer's script and the download's README.

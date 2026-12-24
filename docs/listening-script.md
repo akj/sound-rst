@@ -18,7 +18,7 @@ Build and start the game from the base repository:
 cd C:\Users\andrew\.t3\projects\sound-rst
 git fetch origin
 git switch --detach origin/main
-pwsh scripts/fetch-upstream.ps1
+cargo fetch-upstream
 cargo run --release -p soundrts -- --root vendor/game-data
 ```
 
@@ -304,7 +304,7 @@ For a name that is wrong, report the name and a better one: "11.4 fail: combat/a
 
 The game no longer reads the original's files. It reads files that an import made from them, in which every recording has a new path and every phrase a name. Nothing you hear should change. This part checks that the words and the sounds still arrive. For a sound that is missing or wrong, report the step and what you heard: "12.6 fail: the peasant walks without footsteps".
 
-12.1. In the repository, run `pwsh scripts/fetch-upstream.ps1`. Expected: the last line starts with "The imported game data is ready at".
+12.1. In the repository, run `cargo fetch-upstream`. Expected: the last line starts with "The imported game data is ready at".
 
 12.2. Run `cargo run --release -p soundrts -- --root vendor/game-data`. Expected: "SoundRTS 1.3.8.1, please make a selection".
 
