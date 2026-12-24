@@ -114,6 +114,9 @@ jobs:
       # debug build of the importer makes that, so a fault of the release build
       # does not show on both sides.
       - name: Fetch the original game
+        env:
+          # As in the CI workflow.
+          CARGO_PROFILE_DEV_OPT_LEVEL: 0
         run: cargo fetch-upstream
       - name: Check the download as a player gets it
         run: |

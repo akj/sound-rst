@@ -21,8 +21,10 @@ env:
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
 
 # The jobs run side by side, so a run takes as long as the slowest of them.
-# Each keeps its compiled dependencies between runs, so most runs compile
-# this repository's own crates and nothing else.
+# Each starts from the compiled dependencies that the last run on main kept,
+# so most runs compile this repository's own crates and nothing else. A pull
+# request keeps nothing: that takes up to a minute, and pushes the copies of
+# main out of the space that GitHub gives.
 jobs:
   lint:
     runs-on: windows-latest
@@ -37,6 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The tests turn on `soundrts-world/truth`, which gives the whole world
@@ -87,6 +90,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.name }}-${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
