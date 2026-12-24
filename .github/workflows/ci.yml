@@ -78,8 +78,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      # The client watches vendor/ until vendor/nvda-controller exists: made
-      # first, the data that arrives does not build the client again.
+      # This also builds the programs of each crate that has a tests/ folder,
+      # and steps below run two of them. The client watches vendor/ until
+      # vendor/nvda-controller exists: made first, the data that arrives does
+      # not build the client again.
       - name: Build
         run: |
           mkdir -p vendor/nvda-controller

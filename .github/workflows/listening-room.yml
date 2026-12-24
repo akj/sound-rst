@@ -65,4 +65,4 @@ jobs:
         run: CARGO_MANIFEST_DIR="$PWD/crates/import" target/debug/fetch-upstream
       - name: Test with the binaural renderer
         if: matrix.check == 'test'
-        run: cargo test -p listening-room -p soundrts-import --features binaural
+        run: cargo test -p listening-room --features binaural
