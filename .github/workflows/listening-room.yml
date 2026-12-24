@@ -24,7 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # As in the CI workflow.
+  # Both as in the CI workflow.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 0
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
 
 # Clippy and the tests share almost no compiled code, so they run side by side.

@@ -12,9 +12,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# LLVM's linker comes with Rust and links the many test programs faster than
-# Microsoft's. What players download is linked with Microsoft's.
 env:
+  # For the dependencies only: Cargo.toml gives this repository's crates, and
+  # the few dependencies that the tests keep busy, a level of their own.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 0
+  # LLVM's linker comes with Rust and links the many test programs faster than
+  # Microsoft's. What players download is linked with Microsoft's.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
 
 # The jobs run side by side, so a run takes as long as the slowest of them.
@@ -44,24 +47,26 @@ jobs:
       - name: Build the interface without the whole world
         run: cargo check -p soundrts --lib --bins
 
-  # The tests of the interface and those of everything under it are two
-  # jobs: together they take longer than any other job. The simulation and
-  # the server must also build and pass on Linux, where a server is likely
-  # to run. The client needs Windows.
+  # On Windows the tests are three jobs, because together they take longer
+  # than any other job. Everything under the interface must also build and
+  # pass on Linux, where a server is likely to run. The client needs Windows.
   test:
     name: test (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          # soundrts-import is here for its program, which fetches the data.
+          # soundrts-import is in each for its program, which fetches the data.
           - name: interface
             os: windows-latest
             packages: -p soundrts -p listening-room -p soundrts-import
-          # Named by what it leaves out, so a new crate is tested.
-          - name: simulation and server
+          - name: simulation
             os: windows-latest
-            packages: --workspace --exclude soundrts --exclude listening-room
+            packages: -p soundrts-world -p soundrts-import
+          # These two are named by what they leave out, so a new crate is tested.
+          - name: server
+            os: windows-latest
+            packages: --workspace --exclude soundrts --exclude listening-room --exclude soundrts-world
           - name: simulation and server on Linux
             os: ubuntu-latest
             packages: --workspace --exclude soundrts --exclude listening-room
