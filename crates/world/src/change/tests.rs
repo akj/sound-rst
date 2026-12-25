@@ -86,7 +86,7 @@ fn a_remembered_entity_seen_again_is_named_with_the_time() {
     assert_eq!(
         change.seen_again,
         vec![SeenAgain {
-            time: now.time,
+            time: Step(0),
             ids: [e.id].into_iter().collect()
         }]
     );
@@ -106,6 +106,30 @@ fn a_remembered_entity_seen_again_is_named_with_the_time() {
     let change = TurnChange::between(&last, &now);
     assert!(change.seen_again.is_empty());
     assert_eq!(change.apply(&last).as_ref(), Ok(&now));
+}
+
+#[test]
+fn a_unit_that_walks_is_sent_as_its_step() {
+    let (_, last) = two_messages();
+    let mut now = last.clone();
+    now.perceived[0].x += 250;
+    now.perceived[0].y -= 7;
+    let change = TurnChange::between(&last, &now);
+    let (id, fields) = change.known.changed.iter().next().unwrap();
+    assert_eq!(*id, last.perceived[0].id);
+    let walked = EntityFields {
+        x: Some(Step(250)),
+        y: Some(Step(-7)),
+        ..Default::default()
+    };
+    assert_eq!(*fields, walked);
+
+    // There is a step between any two numbers.
+    let mut far = last.clone();
+    far.perceived[0].x = i64::MIN;
+    now.perceived[0].x = i64::MAX;
+    let change = TurnChange::between(&far, &now);
+    assert_eq!(change.apply(&far).as_ref(), Ok(&now));
 }
 
 #[test]
@@ -145,7 +169,7 @@ fn a_change_that_names_what_is_not_there_is_refused() {
         ("seen again, perceived", {
             let mut c = TurnChange::between(&first, &first);
             c.seen_again = vec![SeenAgain {
-                time: 3,
+                time: Step(3),
                 ids: [perceived].into_iter().collect(),
             }];
             c
@@ -153,7 +177,7 @@ fn a_change_that_names_what_is_not_there_is_refused() {
         ("seen again, not there", {
             let mut c = TurnChange::between(&first, &first);
             c.seen_again = vec![SeenAgain {
-                time: 3,
+                time: Step(3),
                 ids: [absent].into_iter().collect(),
             }];
             c
@@ -174,7 +198,7 @@ fn a_change_that_names_what_is_not_there_is_refused() {
         ("times left for orders it does not have", {
             let mut c = TurnChange::between(&first, &first);
             let own = OwnFields {
-                times_left: Some(vec![Some(300); 40]),
+                times_left: Some(vec![Some(Step(300)); 40]),
                 ..Default::default()
             };
             let with_own = entities(&first).find(|e| e.own.is_some()).unwrap().id;
