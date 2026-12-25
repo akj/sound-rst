@@ -29,8 +29,8 @@
 //! megabits a second of JSON at the 99th percentile, and 0.8 of postcard;
 //! compressed, 0.37 against 0.23.
 //!
-//! Decoding takes bytes from a stranger. It refuses more than
-//! [`MAX_GAME_MESSAGE_BYTES`], bytes left over, and anything the encoder
+//! Decoding takes bytes from a stranger. It refuses more bytes than a
+//! message of its kind may have, bytes left over, and anything the encoder
 //! could not have written; it never panics. A list states its length
 //! first, and postcard allocates for no more items than the bytes left
 //! could hold. A seat's frames are checked against the game, in order,

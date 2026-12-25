@@ -10,7 +10,10 @@
 //! sent, so the size of a frame tells nothing of another player's game. The
 //! lobby's messages, which hold what other people typed, stay out of it.
 
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use std::io::Write;
+
+use flate2::write::DeflateEncoder;
+use flate2::{Compression, Decompress, FlushDecompress, Status};
 
 use super::MAX_FRAME_BYTES;
 use crate::Invalid;
@@ -18,15 +21,15 @@ use crate::Invalid;
 /// What a flush ends with: an empty block.
 const FLUSH_END: [u8; 4] = [0, 0, 0xff, 0xff];
 
-/// Room made for what comes out, and made again when it is full.
+/// Room made for what is decompressed, and made again when it is full.
 const CHUNK: usize = 4096;
 
-/// The server's end of a connection's stream. It takes about 380 KB.
-pub struct Deflater(Compress);
+/// The server's end of a connection's stream. It takes about 400 KB.
+pub struct Deflater(DeflateEncoder<Vec<u8>>);
 
 impl Default for Deflater {
     fn default() -> Deflater {
-        Deflater(Compress::new(Compression::default(), false))
+        Deflater(DeflateEncoder::new(Vec::new(), Compression::default()))
     }
 }
 
@@ -34,22 +37,16 @@ impl Deflater {
     /// An encoded frame ([`encode_frame`](super::encode_frame)) as it is
     /// sent. Every frame made must be sent, in order.
     pub fn deflate(&mut self, frame: &[u8]) -> Result<Vec<u8>, Invalid> {
-        let mut out = Vec::new();
-        let mut rest = frame;
-        // Done when there is room left: all of the flush is out.
-        while out.len() == out.capacity() {
-            out.reserve(CHUNK);
-            let before = self.0.total_in();
-            self.0
-                .compress_vec(rest, &mut out, FlushCompress::Sync)
-                .map_err(|e| Invalid(format!("cannot compress: {e}")))?;
-            rest = after(rest, self.0.total_in(), before);
-        }
-        if !out.ends_with(&FLUSH_END) {
+        self.0
+            .write_all(frame)
+            .and_then(|()| self.0.flush())
+            .map_err(|e| Invalid(format!("cannot compress: {e}")))?;
+        let mut sent = std::mem::take(self.0.get_mut());
+        if !sent.ends_with(&FLUSH_END) {
             return Err(Invalid("the compressed frame has no end".into()));
         }
-        out.truncate(out.len().saturating_sub(FLUSH_END.len()));
-        Ok(out)
+        sent.truncate(sent.len().saturating_sub(FLUSH_END.len()));
+        Ok(sent)
     }
 }
 
