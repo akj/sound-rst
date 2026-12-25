@@ -250,13 +250,8 @@ pub(crate) async fn serve(
         tokio::select! {
             incoming = ws.next() => {
                 heard = Instant::now();
-                let (bytes, incoming) = match incoming {
-                    Some(Ok(Message::Text(text))) => {
-                        (text.len(), ClientMsg::from_json(&text).ok().map(Incoming::Msg))
-                    }
-                    Some(Ok(Message::Binary(bytes))) => {
-                        (bytes.len(), decode_command(&bytes).ok().map(Incoming::Command))
-                    }
+                let received = match incoming {
+                    Some(Ok(received @ (Message::Text(_) | Message::Binary(_)))) => received,
                     Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(e)) => {
@@ -264,11 +259,18 @@ pub(crate) async fn serve(
                         break;
                     }
                 };
+                // Before the message is decoded, which can cost far more than
+                // to send it.
                 let now = Instant::now();
                 if !limits.message(now) {
                     outbox.send(&ServerMsg::Refused { reason: Refusal::SlowDown });
                     continue;
                 }
+                let bytes = received.len();
+                let incoming = match received {
+                    Message::Text(text) => ClientMsg::from_json(&text).ok().map(Incoming::Msg),
+                    command => decode_command(&command.into_data()).ok().map(Incoming::Command),
+                };
                 match incoming {
                     Some(incoming) => {
                         invalid_in_a_row = 0;
