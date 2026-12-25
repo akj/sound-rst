@@ -125,7 +125,7 @@ pub mod world;
 pub use ai::{Handicap, Skill, computer_name};
 pub use change::{
     ById, EntitiesChange, EntityFields, Ids, Malformed, OwnFields, SeenAgain, SquaresChange,
-    StateChange, TurnChange,
+    StateChange, Step, TurnChange,
 };
 pub use command::{Cheat, Command, KeywordOrder, Order, OrderTarget, Queue, Refused};
 #[cfg(feature = "truth")]
