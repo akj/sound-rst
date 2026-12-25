@@ -1,8 +1,8 @@
 //! The data of the original game (rules, maps, sounds, translations),
 //! downloaded at the pinned commit when the game finds none, and imported.
 //!
-//! It is not part of this program, so the game fetches GitHub's zip of the
-//! commit into the player's folder. The zip comes from outside: every read
+//! It is not part of this program, so the game fetches GitHub's archive of
+//! the commit into the player's folder. It comes from outside: every read
 //! is bounded, and only the three folders the game imports are extracted.
 //! The importer (`soundrts-import`) then converts them into the files the
 //! game reads.
@@ -15,22 +15,23 @@
 )]
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use zip::ZipArchive;
+use flate2::read::GzDecoder;
+use tar::Archive;
 
 use crate::log::Log;
 use crate::notice;
-use crate::package::{confined, too_many_entries};
+use crate::package::confined;
 use crate::paths::{self, Paths};
 use crate::tts::{SpeechBackend, screen_reader_speech};
 
 /// The commit of the original game whose data the port reads.
 pub const COMMIT: &str = include_str!("../../../scripts/upstream-commit.txt").trim_ascii();
 
-/// The folders of the zip that the game imports. The zip also has a
+/// The folders of the archive that the game imports. The archive also has a
 /// `user` folder, which would become the settings folder inside the game
 /// root.
 const FOLDERS: [&str; 3] = ["res", "mods", "single"];
@@ -55,24 +56,24 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 /// The question asked when the game starts without its data.
 const QUESTION: &str = "SoundRTS needs the data of the original game: its rules, maps and \
                         sounds. They are not part of this program.\n\nDownload them now from \
-                        the original game's repository on GitHub? The download is about 10 \
+                        the original game's repository on GitHub? The download is about 8 \
                         megabytes.";
 
 /// The most a download may hold and expand to.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// Bytes of the zip file.
+    /// Bytes of the archive.
     pub download: u64,
-    /// Entries of the zip file, all folders included.
+    /// Entries of the archive, all folders included.
     pub entries: usize,
     /// Bytes of one extracted file.
     pub file: u64,
-    /// Bytes of all extracted files.
+    /// Bytes of the whole archive, unpacked.
     pub total: u64,
 }
 
 /// The limits of a real download, several times what the pinned commit
-/// needs (10 MB zipped, 876 files, 10 MB extracted).
+/// needs (8 MB packed, 1,216 entries, 13 MB unpacked).
 pub const LIMITS: Limits = Limits {
     download: 64 * 1024 * 1024,
     entries: 10_000,
@@ -85,9 +86,11 @@ pub fn data_dir(player: &Path) -> PathBuf {
     player.join("data").join(COMMIT)
 }
 
-/// GitHub's zip of the pinned commit.
+/// GitHub's archive of the pinned commit. The files are mostly small and
+/// begin alike, so it is a fifth smaller than the zip, which compresses
+/// each file alone.
 pub fn archive_url() -> String {
-    format!("https://github.com/soundmud/soundrts/archive/{COMMIT}.zip")
+    format!("https://github.com/soundmud/soundrts/archive/{COMMIT}.tar.gz")
 }
 
 /// Downloads the data into the player's folder and returns the new game
@@ -118,8 +121,8 @@ pub fn fetch(player: &Path, progress: &mut dyn FnMut(u64)) -> Result<PathBuf, St
     )
 }
 
-/// Installs the zip that `reader` gives as `<data>/<commit>` and returns
-/// that folder. The zip is extracted into `<data>/<commit>.original`, and
+/// Installs the archive that `reader` gives as `<data>/<commit>` and
+/// returns that folder. It is extracted into `<data>/<commit>.original`, and
 /// imported from there into `<data>/<commit>.partial`, which becomes the
 /// data folder. Both are removed on any failure, so the data folder is
 /// complete or absent. Safe to rerun, also after a run that stopped
@@ -146,7 +149,7 @@ pub fn install(
     }
     remove_dir(&original)?;
     let result = read_limited(reader, limits.download, progress)
-        .and_then(|bytes| extract(bytes, &original, limits))
+        .and_then(|bytes| extract(&bytes, &original, limits))
         .and_then(|()| {
             if !soundrts_import::is_original_game(&original) {
                 return Err("the download holds no res/rules.txt and res/ui/tts.txt".to_owned());
@@ -253,35 +256,61 @@ fn top_of(name: &str) -> Option<&str> {
 
 /// Extracts the entries under `<top folder>/{res,mods,single}/` into
 /// `dest`, without the top folder. The limits hold for what is actually
-/// extracted, whatever sizes the zip states.
-fn extract(bytes: Vec<u8>, dest: &Path, limits: &Limits) -> Result<(), String> {
-    let too_many = || format!("the download has more than {} entries", limits.entries);
-    if too_many_entries(&bytes) {
-        return Err(too_many());
+/// extracted, whatever sizes the archive states.
+fn extract(bytes: &[u8], dest: &Path, limits: &Limits) -> Result<(), String> {
+    // Everything read counts, the entries skipped included. One byte more
+    // than the limit tells an archive that is too large from one that ends.
+    let mut unpacked = GzDecoder::new(bytes).take(limits.total.saturating_add(1));
+    let result = extract_entries(&mut Archive::new(&mut unpacked), dest, limits)
+        // The checksum of the whole comes after the last entry.
+        .and_then(|()| std::io::copy(&mut unpacked, &mut std::io::sink()).map_err(unreadable));
+    if unpacked.limit() == 0 {
+        return Err(format!(
+            "the download expands to more than {} bytes",
+            limits.total
+        ));
     }
-    let mut archive = ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| format!("the download is not a zip file that can be read: {e}"))?;
-    if archive.len() > limits.entries {
-        return Err(too_many());
-    }
-    let mut names = Vec::with_capacity(archive.len());
-    for i in 0..archive.len() {
-        let entry = archive.by_index_raw(i).map_err(|e| e.to_string())?;
-        names.push(entry.name().map_err(|e| e.to_string())?.into_owned());
-    }
+    result.map(|_| ())
+}
+
+fn unreadable(e: std::io::Error) -> String {
+    format!("the download is not an archive that can be read: {e}")
+}
+
+fn extract_entries(
+    archive: &mut Archive<impl Read>,
+    dest: &Path,
+    limits: &Limits,
+) -> Result<(), String> {
+    let make = |dir: &Path| {
+        fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))
+    };
+    make(dest)?;
     let mut top = None;
-    for name in &names {
-        let this = top_of(name).ok_or_else(|| format!("unsafe path in the download: {name}"))?;
-        if *top.get_or_insert(this) != this {
+    for (i, entry) in archive.entries().map_err(unreadable)?.enumerate() {
+        if i >= limits.entries {
+            return Err(format!(
+                "the download has more than {} entries",
+                limits.entries
+            ));
+        }
+        let mut entry = entry.map_err(unreadable)?;
+        let kind = entry.header().entry_type();
+        // Git writes the commit's id before the files.
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        let name = String::from_utf8(entry.path_bytes().into_owned())
+            .map_err(|_| "a name in the download is not UTF-8".to_owned())?;
+        let this = top_of(&name).ok_or_else(|| format!("unsafe path in the download: {name}"))?;
+        if top.get_or_insert_with(|| this.to_owned()) != this {
             return Err("the download has more than one top folder".to_owned());
         }
-    }
-    let top = top.ok_or("the download is empty")?;
-    fs::create_dir_all(dest).map_err(|e| format!("cannot make {}: {e}", dest.display()))?;
-    let mut total: u64 = 0;
-    for (i, name) in names.iter().enumerate() {
+        if !(kind.is_file() || kind.is_dir()) {
+            return Err(format!("{name} in the download is not a file or a folder"));
+        }
         let Some(rest) = name
-            .strip_prefix(top)
+            .strip_prefix(this)
             .and_then(|r| r.strip_prefix('/'))
             .filter(|r| r.split('/').next().is_some_and(|f| FOLDERS.contains(&f)))
         else {
@@ -289,56 +318,24 @@ fn extract(bytes: Vec<u8>, dest: &Path, limits: &Limits) -> Result<(), String> {
         };
         let path =
             confined(dest, rest).ok_or_else(|| format!("unsafe path in the download: {name}"))?;
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let make = |dir: &Path| {
-            fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))
-        };
-        if entry.is_dir() {
+        if kind.is_dir() {
             make(&path)?;
             continue;
+        }
+        if entry.size() > limits.file {
+            return Err(format!("{name} is larger than {} bytes", limits.file));
         }
         if let Some(parent) = path.parent() {
             make(parent)?;
         }
         let mut file =
             File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        copy_limited(&mut entry, &mut file, name, limits, &mut total)?;
+        std::io::copy(&mut entry, &mut file).map_err(|e| format!("cannot extract {name}: {e}"))?;
+    }
+    if top.is_none() {
+        return Err("the download is empty".to_owned());
     }
     Ok(())
-}
-
-/// Copies one entry, within the limit of a file and of the whole download.
-fn copy_limited(
-    entry: &mut impl Read,
-    file: &mut File,
-    name: &str,
-    limits: &Limits,
-    total: &mut u64,
-) -> Result<(), String> {
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut written: u64 = 0;
-    loop {
-        let n = match entry.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("cannot extract {name}: {e}")),
-        };
-        let n64 = u64::try_from(n).unwrap_or(u64::MAX);
-        written = written.saturating_add(n64);
-        *total = total.saturating_add(n64);
-        if written > limits.file {
-            return Err(format!("{name} is larger than {} bytes", limits.file));
-        }
-        if *total > limits.total {
-            return Err(format!(
-                "the download expands to more than {} bytes",
-                limits.total
-            ));
-        }
-        file.write_all(buffer.get(..n).unwrap_or_default())
-            .map_err(|e| format!("cannot write {name}: {e}"))?;
-    }
 }
 
 /// What a normal start does when it finds no data.
@@ -462,32 +459,47 @@ pub fn fetch_data(cli_root: Option<&Path>) -> bool {
     clippy::arithmetic_side_effects
 )]
 mod tests {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use tar::EntryType;
+
     use super::*;
 
     const SMALL: Limits = Limits {
         download: 1024 * 1024,
         entries: 100,
         file: 1024,
-        total: 4096,
+        total: 32 * 1024,
     };
 
-    /// A zip of these entries; a name ending in `/` is a folder.
-    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default();
-        for (name, content) in entries {
-            if name.ends_with('/') {
-                w.add_directory(*name, options).unwrap();
-            } else {
-                w.start_file(*name, options).unwrap();
-                w.write_all(content).unwrap();
-            }
-        }
-        w.finish().unwrap().into_inner()
+    /// An archive of these entries; a name ending in `/` is a folder.
+    fn archive_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let entries = entries.iter().map(|&(name, content)| {
+            let folder = name.ends_with('/');
+            let kind = [EntryType::Regular, EntryType::Directory][usize::from(folder)];
+            (kind, name, content)
+        });
+        archive_of_kinds(entries)
     }
 
-    fn game_zip() -> Vec<u8> {
-        zip_of(&[
+    /// The names go in as they are: the crate's own way refuses unsafe ones.
+    fn archive_of_kinds<'a>(
+        entries: impl IntoIterator<Item = (EntryType, &'a str, &'a [u8])>,
+    ) -> Vec<u8> {
+        let mut w = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+        for (kind, name, content) in entries {
+            let mut header = tar::Header::new_ustar();
+            header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
+            header.set_entry_type(kind);
+            header.set_size(content.len() as u64);
+            header.set_cksum();
+            w.append(&header, content).unwrap();
+        }
+        w.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn game_archive() -> Vec<u8> {
+        archive_of(&[
             ("soundrts-c0ffee/", b""),
             ("soundrts-c0ffee/README.md", b"readme"),
             ("soundrts-c0ffee/res/", b""),
@@ -549,7 +561,7 @@ mod tests {
     fn only_the_three_folders_are_imported_without_the_top_folder() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let bytes = game_zip();
+        let bytes = game_archive();
         let mut received = Vec::new();
         let root = install(&bytes[..], &data, "c0ffee", &SMALL, &mut |n| {
             received.push(n)
@@ -592,7 +604,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
-            let bytes = zip_of(&[
+            let bytes = archive_of(&[
                 ("soundrts-c0ffee/res/rules.txt", b"rules"),
                 ("soundrts-c0ffee/res/ui/tts.txt", b"5 hello\n"),
                 (name, b"evil"),
@@ -608,7 +620,7 @@ mod tests {
     fn a_download_past_its_limit_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let bytes = game_zip();
+        let bytes = game_archive();
         let limits = Limits {
             download: bytes.len() as u64 - 1,
             ..SMALL
@@ -619,10 +631,10 @@ mod tests {
     }
 
     #[test]
-    fn what_is_extracted_is_held_to_the_limits_whatever_the_zip_states() {
-        // Zeros compress well: each file is small in the zip.
+    fn what_is_extracted_is_held_to_the_limits_whatever_the_archive_states() {
+        // Zeros compress well: each file is small in the archive.
         let zeros = vec![0_u8; 3000];
-        let one_big = zip_of(&[
+        let one_big = archive_of(&[
             ("soundrts-c0ffee/res/rules.txt", b"rules"),
             (
                 "soundrts-c0ffee/res/ui/tts.txt",
@@ -630,7 +642,7 @@ mod tests {
             ),
             ("soundrts-c0ffee/res/big.ogg", &zeros),
         ]);
-        let many = zip_of(&[
+        let many = archive_of(&[
             ("soundrts-c0ffee/res/rules.txt", b"rules"),
             (
                 "soundrts-c0ffee/res/ui/tts.txt",
@@ -662,6 +674,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_link_and_an_archive_cut_short_are_refused() {
+        let link = archive_of_kinds([
+            (
+                EntryType::Regular,
+                "soundrts-c0ffee/res/rules.txt",
+                &b""[..],
+            ),
+            (EntryType::Symlink, "soundrts-c0ffee/res/ui", b""),
+        ]);
+        let whole = game_archive();
+        // Only the checksum at the very end is cut.
+        let cut = &whole[..whole.len() - 4];
+        for (bytes, says) in [
+            (
+                &link[..],
+                "res/ui in the download is not a file or a folder",
+            ),
+            (cut, "not an archive that can be read"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let error = install_bytes(bytes, &data, &SMALL).unwrap_err();
+            assert!(error.contains(says), "{error}");
+            assert_eq!(entries(&data), ["install.lock"]);
+        }
+    }
+
     /// Gives the first half of its bytes, then fails.
     struct Broken {
         bytes: Vec<u8>,
@@ -685,7 +725,7 @@ mod tests {
     fn a_download_that_stops_halfway_leaves_nothing_and_a_rerun_works() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let bytes = game_zip();
+        let bytes = game_archive();
         let left = bytes.len() / 2;
         let error =
             install(Broken { bytes, left }, &data, "c0ffee", &SMALL, &mut |_| {}).unwrap_err();
@@ -695,7 +735,7 @@ mod tests {
         // What a run that died while extracting leaves behind.
         fs::create_dir_all(data.join("c0ffee.partial/res")).unwrap();
         fs::write(data.join("c0ffee.partial/res/stale.txt"), "stale").unwrap();
-        let root = install_bytes(&game_zip(), &data, &SMALL).unwrap();
+        let root = install_bytes(&game_archive(), &data, &SMALL).unwrap();
         assert_eq!(entries(&data), ["c0ffee", "install.lock"]);
         assert!(!root.join("res/stale.txt").exists());
         assert!(root.join("res/rules.txt").is_file());
@@ -705,7 +745,7 @@ mod tests {
     fn a_download_without_rules_is_not_installed() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let bytes = zip_of(&[("soundrts-c0ffee/cfg/language.txt", b"en")]);
+        let bytes = archive_of(&[("soundrts-c0ffee/cfg/language.txt", b"en")]);
         let error = install_bytes(&bytes, &data, &SMALL).unwrap_err();
         assert!(error.contains("res/rules.txt"), "{error}");
         assert_eq!(entries(&data), ["install.lock"]);
@@ -720,7 +760,7 @@ mod tests {
         // A folder of this pin without its marker.
         fs::create_dir_all(data.join("c0ffee/res")).unwrap();
         fs::write(data.join("c0ffee/res/broken.txt"), "").unwrap();
-        install_bytes(&game_zip(), &data, &SMALL).unwrap();
+        install_bytes(&game_archive(), &data, &SMALL).unwrap();
         assert_eq!(entries(&data), ["0ld", "c0ffee", "install.lock"]);
         assert!(!data.join("c0ffee/res/broken.txt").exists());
         assert_eq!(fs::read(data.join("0ld/res/rules.txt")).unwrap(), b"old");
@@ -735,13 +775,13 @@ mod tests {
         fs::write(data.join("c0ffee/res/rules.txt"), "theirs").unwrap();
         let stamp = data.join("c0ffee").join(soundrts_import::STAMP_FILE);
         fs::write(&stamp, soundrts_import::stamp()).unwrap();
-        let root = install_bytes(&game_zip(), &data, &SMALL).unwrap();
+        let root = install_bytes(&game_archive(), &data, &SMALL).unwrap();
         assert_eq!(root, data.join("c0ffee"));
         assert_eq!(fs::read(root.join("res/rules.txt")).unwrap(), b"theirs");
         assert_eq!(files(&root), ["import.txt", "res/rules.txt"]);
         // Data that another version of the importer made is replaced.
         fs::write(&stamp, "soundrts-import 0 0").unwrap();
-        let root = install_bytes(&game_zip(), &data, &SMALL).unwrap();
+        let root = install_bytes(&game_archive(), &data, &SMALL).unwrap();
         assert_eq!(fs::read(root.join("res/rules.txt")).unwrap(), b"rules");
         assert!(paths::is_root(&root));
     }
@@ -754,7 +794,7 @@ mod tests {
         fs::create_dir_all(data.join("c0ffee.partial/res")).unwrap();
         fs::write(data.join("c0ffee.partial/res/rules.txt"), "half").unwrap();
         let first = lock(&data).unwrap();
-        let error = install_bytes(&game_zip(), &data, &SMALL).unwrap_err();
+        let error = install_bytes(&game_archive(), &data, &SMALL).unwrap_err();
         assert!(error.contains("another SoundRTS is downloading"), "{error}");
         assert_eq!(entries(&data), ["c0ffee.partial", "install.lock"]);
         assert_eq!(
@@ -763,7 +803,7 @@ mod tests {
         );
         // When the first has ended, the next install goes through.
         drop(first);
-        install_bytes(&game_zip(), &data, &SMALL).unwrap();
+        install_bytes(&game_archive(), &data, &SMALL).unwrap();
         assert_eq!(entries(&data), ["c0ffee", "install.lock"]);
     }
 
@@ -783,7 +823,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let data = dir.path().join("data");
-            let bytes = zip_of(&[
+            let bytes = archive_of(&[
                 ("soundrts-c0ffee/res/rules.txt", b"rules"),
                 ("soundrts-c0ffee/res/ui/tts.txt", b"5 hello\n"),
                 (name, b"x"),
@@ -795,7 +835,7 @@ mod tests {
         // Names that only look like those are files like any other.
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");
-        let bytes = zip_of(&[
+        let bytes = archive_of(&[
             ("soundrts-c0ffee/res/rules.txt", b"rules"),
             (
                 "soundrts-c0ffee/res/ui/tts.txt",
@@ -835,6 +875,11 @@ mod tests {
     }
 
     #[test]
+    fn the_question_says_how_large_the_download_is() {
+        assert!(QUESTION.ends_with("The download is about 8 megabytes."));
+    }
+
+    #[test]
     fn progress_is_said_in_whole_megabytes() {
         assert_eq!(spoken_progress(999_999), "0 megabytes");
         assert_eq!(spoken_progress(1_500_000), "1 megabyte");
@@ -847,7 +892,7 @@ mod tests {
         assert!(COMMIT.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_eq!(
             archive_url(),
-            format!("https://github.com/soundmud/soundrts/archive/{COMMIT}.zip")
+            format!("https://github.com/soundmud/soundrts/archive/{COMMIT}.tar.gz")
         );
     }
 }

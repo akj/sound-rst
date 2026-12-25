@@ -52,7 +52,7 @@ cargo run -p soundrts -- --root vendor/game-data --probe
 
 A downloaded build of the game does not contain the data of the original game: its rules, maps, sounds and translations. The original game does not state a license for that data, so we do not share it.
 
-The first time you start the game from the desktop, the Start menu or File Explorer, it asks whether to download the data. Choose Yes. The game downloads about 10 megabytes from the original game's repository on GitHub and imports them. It says how far it has got, and then it starts. If you choose No, the game closes. The data goes in `%APPDATA%\SoundRTS\data`, and the next start uses it.
+The first time you start the game from the desktop, the Start menu or File Explorer, it asks whether to download the data. Choose Yes. The game downloads about 8 megabytes from the original game's repository on GitHub and imports them. It says how far it has got, and then it starts. If you choose No, the game closes. The data goes in `%APPDATA%\SoundRTS\data`, and the next start uses it.
 
 To download the data without starting the game, run this in a terminal:
 

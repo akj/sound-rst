@@ -37,6 +37,9 @@ tempfile = { version = "3", optional = true }
 toml = "1"
 winit = "0.30"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# The archive of the original game's data.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+tar = { version = "0.4.47", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 tolk = "0.5"
