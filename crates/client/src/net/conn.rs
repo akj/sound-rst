@@ -32,8 +32,8 @@ use tokio_tungstenite::tungstenite::{Bytes, Message, Utf8Bytes};
 pub enum NetEvent {
     Msg(ServerMsg),
     /// A frame of the game's stream, decoded but not yet checked against
-    /// the game; or why it could not be decoded.
-    Frame(Result<Box<SeatFrame>, Invalid>),
+    /// the game, or why it could not be decoded; and its encoded size.
+    Frame(Result<Box<SeatFrame>, Invalid>, usize),
     /// The connection is over, for this reason.
     Closed(String),
 }
@@ -522,7 +522,7 @@ fn welcomed(link: SocketLink, first: NetEvent) -> Opened {
         NetEvent::Msg(other) => Err(ConnectError::NotAServer(format!(
             "unexpected first message: {other:?}"
         ))),
-        NetEvent::Frame(_) => Err(ConnectError::NotAServer(
+        NetEvent::Frame(..) => Err(ConnectError::NotAServer(
             "a game's frame before the welcome".into(),
         )),
         NetEvent::Closed(reason) => Err(ConnectError::NotAServer(reason)),
@@ -558,18 +558,22 @@ impl Link for SocketLink {
         Some(match self.events.as_mut()?.try_recv().ok()? {
             Received::Text(text) => match ServerMsg::from_json(&text) {
                 Ok(msg) => NetEvent::Msg(msg),
-                Err(e) => {
-                    // The connection's thread stops.
-                    self.events = None;
-                    NetEvent::Closed(format!("cannot read a message from the server: {e}"))
-                }
+                Err(e) => self.unreadable(&e),
             },
-            Received::Binary(bytes) => {
-                let frame = self.inflater.inflate(&bytes);
-                NetEvent::Frame(frame.and_then(|f| decode_frame(&f)).map(Box::new))
-            }
+            Received::Binary(bytes) => match self.inflater.inflate(&bytes) {
+                Ok(f) => NetEvent::Frame(decode_frame(&f).map(Box::new), f.len()),
+                Err(e) => self.unreadable(&e),
+            },
             Received::Closed(reason) => NetEvent::Closed(reason),
         })
+    }
+}
+
+impl SocketLink {
+    /// Ends the connection, whose thread then stops.
+    fn unreadable(&mut self, why: &Invalid) -> NetEvent {
+        self.events = None;
+        NetEvent::Closed(format!("cannot read a message from the server: {why}"))
     }
 }
 

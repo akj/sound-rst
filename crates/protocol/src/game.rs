@@ -62,6 +62,12 @@ use crate::{
 /// the lobby's largest, which holds a map.
 pub const MAX_GAME_MESSAGE_BYTES: usize = MAX_MESSAGE_BYTES;
 
+/// The largest [`SeatFrame`], encoded. The largest seen is a whole message
+/// of 67 KB, in a game of 16 players. It is far under
+/// the limit of the other messages because it is cheap to send, compressed,
+/// and takes up to 330 times its bytes when it is decoded.
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
 mod deflate;
 pub use deflate::{Deflater, Inflater};
 
@@ -212,12 +218,22 @@ pub enum Role {
 }
 
 pub fn encode_frame(frame: &SeatFrame) -> Result<Vec<u8>, Invalid> {
-    encode(frame)
+    let bytes = encode(frame)?;
+    check_frame(&bytes)?;
+    Ok(bytes)
 }
 
 /// A frame as sent, not yet checked against the game: see [`SeatStream`].
 pub fn decode_frame(bytes: &[u8]) -> Result<SeatFrame, Invalid> {
+    check_frame(bytes)?;
     decode(bytes)
+}
+
+fn check_frame(bytes: &[u8]) -> Result<(), Invalid> {
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(Invalid(format!("a frame of {} bytes", bytes.len())));
+    }
+    Ok(())
 }
 
 /// Refuses a speed that is not a finite number above 0, which no

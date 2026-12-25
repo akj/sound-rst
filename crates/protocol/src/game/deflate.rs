@@ -12,7 +12,7 @@
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 
-use super::MAX_GAME_MESSAGE_BYTES;
+use super::MAX_FRAME_BYTES;
 use crate::Invalid;
 
 /// What a flush ends with: an empty block.
@@ -54,14 +54,14 @@ impl Deflater {
 }
 
 /// The client's end of a connection's stream. It reads bytes from a
-/// stranger: a frame that would be larger than [`MAX_GAME_MESSAGE_BYTES`]
-/// is refused while it is decompressed. After a frame is refused, the
-/// frames that follow mean nothing.
-pub struct Inflater(Decompress);
+/// stranger: a frame that would be larger than [`MAX_FRAME_BYTES`]
+/// is refused while it is decompressed. The stream cannot go on after a
+/// frame is refused: the connection must end.
+pub struct Inflater(Box<Decompress>);
 
 impl Default for Inflater {
     fn default() -> Inflater {
-        Inflater(Decompress::new(false))
+        Inflater(Box::new(Decompress::new(false)))
     }
 }
 
@@ -83,7 +83,7 @@ impl Inflater {
                 if status == Status::StreamEnd || (status == Status::BufError && !rest.is_empty()) {
                     return Err(Invalid("the compressed stream ends".into()));
                 }
-                if out.len() > MAX_GAME_MESSAGE_BYTES {
+                if out.len() > MAX_FRAME_BYTES {
                     return Err(Invalid("the frame is too long".into()));
                 }
             }

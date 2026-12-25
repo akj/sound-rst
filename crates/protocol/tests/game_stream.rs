@@ -349,3 +349,23 @@ fn a_connection_carries_a_game_in_half_its_bytes() {
     }
     assert!(sent * 2 <= whole, "{sent} bytes sent for {whole}");
 }
+
+/// The room made for a frame is 4096 bytes and grows: a frame, and what it
+/// compresses to, may just fill it.
+#[test]
+fn frames_of_every_size_around_the_room_made_for_them_come_back() {
+    let (mut server, mut client) = (Deflater::default(), Inflater::default());
+    let mut noise = 1_u32;
+    for size in (1..40).chain(4070..4110).chain(8170..8210) {
+        let frame: Vec<u8> = (0..size)
+            .map(|_| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (noise >> 24) as u8
+            })
+            .collect();
+        for frame in [frame, vec![7; size]] {
+            let sent = server.deflate(&frame).unwrap();
+            assert_eq!(client.inflate(&sent).unwrap(), frame, "{size} bytes");
+        }
+    }
+}

@@ -168,7 +168,7 @@ enum Attempt {
     /// The next attempt starts at `at`.
     Pause { at: f64 },
     /// A new connection is opened and says hello.
-    Opening(Box<Opening>),
+    Opening(Opening),
     /// The token is presented on `conn`, at `since`.
     Presented(Box<Presented>),
 }
@@ -403,9 +403,7 @@ impl Return {
         {
             Attempt::Pause { at } if now < at => (Attempt::Pause { at }, Outcome::Waiting),
             Attempt::Pause { .. } => match &mut cx.net {
-                Some(net) if now < self.until => {
-                    (Attempt::Opening(Box::new(net.redial())), Outcome::Waiting)
-                }
+                Some(net) if now < self.until => (Attempt::Opening(net.redial()), Outcome::Waiting),
                 _ => (retry, Outcome::Failed(Failure::TimeUp)),
             },
             Attempt::Opening(mut opening) => match opening.poll() {
@@ -552,8 +550,8 @@ impl Presented {
             }
             // Of the lobby, while the seat is not back yet.
             NetEvent::Msg(_) => Answer::GoOn,
-            NetEvent::Frame(Err(e)) => wrong(format!("a frame: {e}")),
-            NetEvent::Frame(Ok(frame)) => Answer::Frame(frame),
+            NetEvent::Frame(Err(e), _) => wrong(format!("a frame: {e}")),
+            NetEvent::Frame(Ok(frame), _) => Answer::Frame(frame),
         }
     }
 }

@@ -137,8 +137,11 @@ fn bytes_left_over_and_too_many_bytes_are_refused() {
     let mut bytes = encode_command(&Command::Quit).unwrap();
     bytes.push(0);
     assert!(decode_command(&bytes).unwrap_err().0.contains("left over"));
+    let long = vec![0; MAX_FRAME_BYTES + 1];
+    let refused = decode_frame(&long).unwrap_err();
+    assert_eq!(refused.0, "a frame of 1048577 bytes");
     let long = vec![0; MAX_GAME_MESSAGE_BYTES + 1];
-    assert!(decode_frame(&long).unwrap_err().0.contains("too long"));
+    assert!(decode_setup(&long).unwrap_err().0.contains("too long"));
 }
 
 #[test]

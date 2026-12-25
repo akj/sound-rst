@@ -13,7 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use soundrts_protocol::MapHash;
-use soundrts_protocol::game::MAX_GAME_MESSAGE_BYTES;
+use soundrts_protocol::game::MAX_FRAME_BYTES;
 use soundrts_protocol::game::{
     Checked, Deflater, Inflater, JoinStream, Joining, Role, RulesHash, SeatFrame, SeatStream,
     decode_command, decode_frame, decode_setup, encode_command, encode_frame, encode_setup,
@@ -313,9 +313,9 @@ fn a_setup_with_a_level_that_does_not_exist_is_refused() {
 #[test]
 fn a_frame_that_decompresses_to_more_than_a_message_is_refused() {
     let bomb = Deflater::default()
-        .deflate(&vec![0; 4 * MAX_GAME_MESSAGE_BYTES])
+        .deflate(&vec![0; 4 * MAX_FRAME_BYTES])
         .unwrap();
-    assert!(bomb.len() < 100_000, "{} bytes", bomb.len());
+    assert!(bomb.len() < 5_000, "{} bytes", bomb.len());
     let refused = Inflater::default().inflate(&bomb).unwrap_err();
     assert_eq!(refused.0, "the frame is too long");
 }
