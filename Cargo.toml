@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+# Name a new crate in `[profile.dev.package]` below too.
 members = ["crates/world", "crates/import", "crates/client", "crates/protocol", "crates/server", "crates/listening-room"]
 
 [workspace.package]
@@ -14,14 +15,39 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
+# Dependencies are optimized in full, and this repository's crates, named
+# below, a little. `[profile.dev.package."*"]` would say the same in fewer
+# lines, but it also optimizes what only runs during a build, such as `syn`,
+# and that takes longer than everything it speeds up.
 [profile.dev]
-opt-level = 1
+opt-level = 3
 # File and line numbers only: panics and backtraces are unchanged, a
 # debugger cannot show variables, and build folders are under half the size.
 debug = "line-tables-only"
 
-[profile.dev.package."*"]
-opt-level = 3
+[profile.dev.package]
+soundrts = { opt-level = 1 }
+soundrts-world = { opt-level = 1 }
+soundrts-import = { opt-level = 1 }
+soundrts-protocol = { opt-level = 1 }
+soundrts-server = { opt-level = 1 }
+listening-room = { opt-level = 1 }
+# CI sets the level above to 0, since it compiles the dependencies more than
+# it runs them. These stay optimized: they are what the simulation is built
+# on, and its tests take up to twice as long without. To list them:
+# cargo tree -p soundrts-world --features serde -e normal,no-proc-macro
+itoa = { opt-level = 3 }
+memchr = { opt-level = 3 }
+regex = { opt-level = 3 }
+regex-automata = { opt-level = 3 }
+regex-syntax = { opt-level = 3 }
+serde = { opt-level = 3 }
+serde_core = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+zmij = { opt-level = 3 }
+# And what decodes the sounds.
+symphonia-codec-vorbis = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
 
 # File and line numbers only, so a crash in a player's log names where it
 # happened. On Windows they live in the .pdb shipped beside each program.

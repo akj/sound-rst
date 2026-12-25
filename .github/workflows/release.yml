@@ -80,10 +80,6 @@ jobs:
         run: ./scripts/fetch-nvda-controller.ps1
       - name: Build the game and the server
         run: cargo build --release --locked -p soundrts -p soundrts-server
-      # The other tests run on debug builds, which always have line numbers.
-      # Players get this profile: a crash in their log must name its place.
-      - name: Check that a crash names its file and line in a release build
-        run: cargo test --release --locked -p soundrts --test panic_log
       - name: Gather the files of the download
         run: ./scripts/stage-release.ps1 -Name $env:NAME
       - name: Make the zip
@@ -94,11 +90,6 @@ jobs:
           $dist = (Resolve-Path dist).Path
           iscc "/DVersion=${{ needs.plan.outputs.name }}" "/DSource=$dist\${env:NAME}" "/DOutputDir=$dist" "/DOutputName=${env:NAME}-setup" packaging/soundrts.iss
           if ($LASTEXITCODE -ne 0) { throw "iscc failed with exit code $LASTEXITCODE" }
-      # The check compares the data the game fetches with this checkout.
-      - name: Fetch the original game
-        run: cargo fetch-upstream
-      - name: Check the download as a player gets it
-        run: ./scripts/check-release.ps1 -Folder "dist/${env:NAME}" -Installer "dist/${env:NAME}-setup.exe" -Work (Join-Path $env:RUNNER_TEMP check)
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -106,6 +97,47 @@ jobs:
             dist/${{ env.NAME }}.zip
             dist/${{ env.NAME }}-setup.exe
           if-no-files-found: error
+
+  check-windows:
+    needs: [plan, windows]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      NAME: soundrts-${{ needs.plan.outputs.name }}-windows-x64
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist
+      # The check compares the data the game fetches with this checkout's. A
+      # debug build of the importer makes that, so a fault of the release build
+      # does not show on both sides.
+      - name: Fetch the original game
+        env:
+          # As in the CI workflow.
+          CARGO_PROFILE_DEV_OPT_LEVEL: 0
+        run: cargo fetch-upstream
+      - name: Check the download as a player gets it
+        run: |
+          Expand-Archive "dist/${env:NAME}.zip" dist
+          ./scripts/check-release.ps1 -Folder "dist/${env:NAME}" -Installer "dist/${env:NAME}-setup.exe" -Work (Join-Path $env:RUNNER_TEMP check)
+
+  # The other tests run on debug builds, which always have line numbers.
+  # Players get this profile: a crash in their log must name its place. The
+  # test compiles the game with other features than the download has, so it
+  # runs beside the build of the download. The place comes from this
+  # repository's crates, so the dependencies are not optimized: that takes
+  # longer than the rest.
+  crash-log:
+    needs: plan
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check that a crash names its file and line in a release build
+        shell: bash
+        run: cargo test --release --locked -p soundrts --test panic_log --config 'profile.release.package."*".opt-level=0'
 
   # The server for a computer that stays on. Built on the oldest Ubuntu the
   # runners have, so that it also starts on systems older than the newest:
@@ -141,7 +173,7 @@ jobs:
   draft:
     name: draft release
     if: github.ref_type == 'tag'
-    needs: [plan, windows, linux]
+    needs: [plan, check-windows, crash-log, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

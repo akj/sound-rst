@@ -12,10 +12,19 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # For the dependencies only: Cargo.toml gives this repository's crates, and
+  # the few dependencies that the tests keep busy, a level of their own.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 0
+  # LLVM's linker comes with Rust and links the many test programs faster than
+  # Microsoft's. What players download is linked with Microsoft's.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
+
 # The jobs run side by side, so a run takes as long as the slowest of them.
-# Each keeps its compiled dependencies between runs: a run compiles this
-# repository's own crates and nothing else, unless Cargo.lock or the
-# toolchain changed.
+# Each starts from the compiled dependencies that the last run on main kept,
+# so most runs compile this repository's own crates and nothing else. A pull
+# request keeps nothing: that takes up to a minute, and pushes the copies of
+# main out of the space that GitHub gives.
 jobs:
   lint:
     runs-on: windows-latest
@@ -30,6 +39,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The tests turn on `soundrts-world/truth`, which gives the whole world
@@ -39,49 +49,72 @@ jobs:
       - name: Build the interface without the whole world
         run: cargo check -p soundrts --lib --bins
 
+  # On Windows the tests are four jobs, because together they take longer
+  # than any other job. Everything under the interface must also build and
+  # pass on Linux, where a server is likely to run. The client needs Windows.
   test:
-    runs-on: windows-latest
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The unit tests in src/, then those in tests/.
+          - name: interface units
+            os: windows-latest
+            packages: -p soundrts -p listening-room
+            targets: --lib --bins
+            fetch: cargo fetch-upstream
+          # soundrts-import is here for its program, which fetches the data.
+          - name: interface
+            os: windows-latest
+            packages: -p soundrts -p listening-room -p soundrts-import
+            targets: --test '*'
+          - name: simulation
+            os: windows-latest
+            packages: -p soundrts-world -p soundrts-import
+          # These two are named by what they leave out, so a new crate is tested.
+          - name: server
+            os: windows-latest
+            packages: --workspace --exclude soundrts --exclude listening-room --exclude soundrts-world
+          - name: simulation and server on Linux
+            os: ubuntu-latest
+            packages: --workspace --exclude soundrts --exclude listening-room
+            fetch: cargo fetch-upstream
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('Cargo.toml') }}
-      # This builds the importer and runs it, so it comes after the compiled
-      # dependencies are restored.
-      - name: Fetch the original game and import it
-        run: cargo fetch-upstream
+          key: ${{ matrix.name }}-${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
+      # With the tests in tests/, this builds the programs of their crates, and
+      # steps below run two of them. The client watches vendor/ until
+      # vendor/nvda-controller exists: made first, the data that arrives does
+      # not build the client again.
+      - name: Build
+        run: |
+          mkdir -p vendor/nvda-controller
+          cargo nextest run ${{ matrix.packages }} ${{ matrix.targets }} --no-run
+      # `cargo fetch-upstream` compiles the simulation once more, with other
+      # features. The slowest jobs run the program that the build made.
+      - name: Fetch the original game and import it
+        run: ${{ matrix.fetch || 'CARGO_MANIFEST_DIR="$PWD/crates/import" target/debug/fetch-upstream' }}
       # nextest runs every test in its own process, several at a time across
       # the test programs. `cargo test` runs the programs one after another.
       - name: Test
-        run: cargo nextest run --workspace --no-fail-fast
+        run: cargo nextest run ${{ matrix.packages }} ${{ matrix.targets }} --no-fail-fast
       # nextest does not run documentation tests.
       - name: Test the documentation
-        run: cargo test --workspace --doc
+        run: cargo test ${{ matrix.packages }} --doc
       # A line of the port's language files that is not one of its phrases
       # fails the tests. What each language still lacks is only reported.
       - name: Report the phrases each language lacks
-        run: cargo run -p soundrts -- --root vendor/game-data --untranslated all
-
-  # The simulation and the server must also build and pass on Linux, where
-  # a server is likely to run. The client needs Windows.
-  linux:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v6
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('Cargo.toml') }}
-      - name: Fetch the original game and import it
-        run: cargo fetch-upstream
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: nextest
-      - name: Test the simulation, the importer, the protocol and the server
-        run: cargo nextest run -p soundrts-world -p soundrts-import -p soundrts-protocol -p soundrts-server --no-fail-fast
-      - name: Test the documentation
-        run: cargo test -p soundrts-world -p soundrts-import -p soundrts-protocol -p soundrts-server --doc
+        if: matrix.name == 'interface'
+        run: target/debug/soundrts --root vendor/game-data --untranslated all

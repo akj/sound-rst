@@ -23,24 +23,48 @@ concurrency:
   group: listening-room-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Both as in the CI workflow.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 0
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
+
+# Clippy and the tests share almost no compiled code, so they run side by side.
 jobs:
   binaural:
+    name: binaural (${{ matrix.check }})
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, test]
     runs-on: windows-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
       # The compiled dependencies, kept as in the CI workflow.
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ hashFiles('Cargo.toml') }}
-      - name: Fetch the original game
-        run: cargo fetch-upstream
+          key: ${{ matrix.check }}-${{ hashFiles('Cargo.toml') }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Keep the Steam Audio download
         uses: actions/cache@v6
         with:
           path: target/steamaudio-cache
           key: ${{ runner.os }}-steamaudio-4.8.1
       - name: Lint with the binaural renderer
+        if: matrix.check == 'lint'
         run: cargo clippy -p listening-room --features binaural --all-targets -- -D warnings
+      # The game's data is fetched as in the CI workflow.
+      - name: Build with the binaural renderer
+        if: matrix.check == 'test'
+        run: |
+          mkdir -p vendor/nvda-controller
+          cargo test -p listening-room -p soundrts-import --features binaural --no-run
+      - name: Fetch the original game and import it
+        if: matrix.check == 'test'
+        run: CARGO_MANIFEST_DIR="$PWD/crates/import" target/debug/fetch-upstream
       - name: Test with the binaural renderer
+        if: matrix.check == 'test'
         run: cargo test -p listening-room --features binaural
