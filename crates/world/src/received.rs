@@ -210,10 +210,12 @@ impl GameStart {
     }
 
     /// Fails unless every square and type the entity names is the game's,
-    /// and the numbers of its own part that the order menus and costs
-    /// compute with are within [`MAX_OWN_NUMBER`].
+    /// its times are within [`MAX_AMOUNT`], and the numbers of its own part
+    /// that the order menus and costs compute with are within
+    /// [`MAX_OWN_NUMBER`].
     fn entity(&self, e: &KnownEntity) -> Result<(), Malformed> {
         self.place(e.place)?;
+        amount(e.last_seen.unwrap_or(0), "when an entity was seen")?;
         if let Some(own) = &e.own {
             let numbers = [own.food_cost, own.transport_capacity, own.transport_volume];
             if numbers.iter().any(|n| n.unsigned_abs() > MAX_OWN_NUMBER) {
@@ -226,6 +228,7 @@ impl GameStart {
             return malformed(format!("entity {} is a site of an unknown type", e.id));
         }
         for o in e.own.iter().flat_map(|own| &own.orders) {
+            amount(o.time_left.unwrap_or(0), "the time left of an order")?;
             if let Some(t) = o.type_id {
                 self.unit_type(t)?;
             }
