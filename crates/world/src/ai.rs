@@ -2239,22 +2239,21 @@ starting_squares a1
         }
     }
 
-    /// The id of the first entity on the only square of `w` that `f`
-    /// accepts.
-    fn on_a1(w: &World, f: impl Fn(&crate::entity::Entity) -> bool) -> EntityId {
+    /// The first deposit on the only square of `w`.
+    fn deposit_on_a1(w: &World) -> EntityId {
         let a1 = w.square_by_name("a1").unwrap();
         w.square(a1)
             .objects
             .iter()
             .copied()
-            .find(|&o| f(w.e(o)))
+            .find(|&o| w.e(o).is_deposit())
             .unwrap()
     }
 
     #[test]
     fn of_a_resource_the_game_lacks_the_player_has_none() {
         let (mut w, p) = scripted("def easy\n", "townhall 2 peasant");
-        let gold = on_a1(&w, |e| e.is_deposit());
+        let gold = deposit_on_a1(&w);
         let goldmine = w.e(gold).type_name.to_string();
         w.rules.unit_type_mut(&goldmine).unwrap().resource_type = Some(7);
         let d = Some(Mark::of(crate::entity::Target::Entity(gold)));
@@ -2265,7 +2264,7 @@ starting_squares a1
     #[test]
     fn a_worker_not_counted_on_its_deposit_is_requisitioned() {
         let (mut w, p) = scripted("def easy\n", "townhall 2 peasant");
-        let gold = on_a1(&w, |e| e.is_deposit());
+        let gold = deposit_on_a1(&w);
         let workers: Vec<EntityId> = w.pl(p).units[1..].to_vec();
         for &u in &workers {
             let gather = Request::gather(TargetRef::Entity(gold));

@@ -284,11 +284,12 @@ fn a_key_press_cuts_an_important_message_short_and_is_used_up() {
 }
 
 #[test]
-fn a_key_press_cuts_a_confirmation_short_and_stays_queued() {
-    let mut h = Harness::new("en", Script::new().at(0.5).tap(Key::Down));
+fn a_key_press_cuts_a_confirmation_short_and_every_press_stays_queued() {
+    let script = Script::new().at(0.5).tap(Key::Down).tap(Key::Down);
+    let mut h = Harness::new("en", script);
     h.client.voice.confirmation(&t(LONG));
     assert!(h.clock.now() < 1.0);
-    assert_eq!(h.client.input.get_keydowns().len(), 1);
+    assert_eq!(h.client.input.get_keydowns().len(), 2);
 }
 
 #[test]

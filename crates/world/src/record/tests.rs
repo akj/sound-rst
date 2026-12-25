@@ -109,7 +109,7 @@ fn play(turns: u64) -> (Host, Vec<u64>) {
     (host, digests)
 }
 
-/// Replays a record, with the digest after each step, from 0 steps.
+/// Replays a record, with the digest after each step.
 fn replay(record: &Record) -> Result<(Host, Vec<u64>), ReplayError> {
     let mut digests = Vec::new();
     let host = Host::replay(record, |h| {
