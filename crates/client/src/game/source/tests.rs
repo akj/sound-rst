@@ -1,6 +1,6 @@
-//! A game from its start to its end against each source: what is said
-//! when it starts, the keys and the turns between, and what is said when
-//! it ends.
+//! A game run here and a game on a server, from start to end: what is
+//! said when it starts, the keys and the turns between, and what is said
+//! when it ends.
 
 use soundrts_protocol::{Computer, Login, Skill, SlotPlayer, Speed};
 

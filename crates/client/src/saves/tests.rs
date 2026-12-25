@@ -262,6 +262,23 @@ fn a_damaged_or_hostile_save_is_refused_and_its_title_kept_to_words() {
 }
 
 #[test]
+fn closing_the_window_during_a_game_saves_it_as_the_last_game() {
+    // The script's keys run out after a few seconds of play, and the
+    // window closes.
+    let mut h = Harness::new("en", crate::testkit::Script::new().at(20.0).tap(Key::F1));
+    h.client.game.seed = Some(1);
+    let m = h.multiplayer_map("jl1");
+    h.client.res.set_map(Some(&m));
+    let players = crate::testkit::training_players(&h.client, &["quiet"]);
+    let mut session = crate::session::Session::training(&h.client, m, players);
+    assert!(session.run(&mut h.client).is_err(), "the window closed");
+    let list = saves(&h);
+    assert_eq!(list.len(), 1);
+    assert!(list[0].header.last_game);
+    assert!(list[0].header.game_time_ms > 0);
+}
+
+#[test]
 fn the_command_line_check_replays_a_record_or_a_save_and_says_how_it_ended() {
     let (mut h, mut g) = training();
     h.run_until_turn(&mut g, 20);

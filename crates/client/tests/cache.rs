@@ -215,6 +215,14 @@ fn test_folder_map() {
     for m in maps() {
         assert_eq!(m.name, "map1");
         assert_eq!(m.definition, "title 11 22\n");
+        assert_eq!(
+            m.title,
+            [
+                MsgPart::literal("map1"),
+                MsgPart::Count(11),
+                MsgPart::Count(22)
+            ]
+        );
         assert_ne!(text0(&res).as_deref(), Some("map1"));
         res.set_map(Some(&m));
         assert_eq!(

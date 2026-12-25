@@ -67,8 +67,11 @@ fn first_sent_to(w: &mut World, p: PlayerId, s: SquareId, turns: usize) -> Optio
 }
 
 #[test]
-fn the_lowest_level_starts_no_attack_before_ten_minutes_where_normal_attacks_at_once() {
+fn the_lowest_level_starts_no_attack_before_ten_minutes_where_normal_and_level_four_attack_at_once()
+{
     let (mut w, p, b1) = facing_a_farm(Skill::NORMAL);
+    assert_eq!(first_sent_to(&mut w, p, b1, 2200), Some(6_300));
+    let (mut w, p, b1) = facing_a_farm(Skill::Level4);
     assert_eq!(first_sent_to(&mut w, p, b1, 2200), Some(6_300));
     let (mut w, p, b1) = facing_a_farm(Skill::Level1);
     // Ten minutes are 2,000 turns. It decides once in 40 turns: at its

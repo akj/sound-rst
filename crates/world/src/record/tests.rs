@@ -123,11 +123,12 @@ fn replay(record: &Record) -> Result<(Host, Vec<u64>), ReplayError> {
 fn a_game_loaded_tells_what_the_saved_one_told_and_plays_on_the_same() {
     // Saved after 305 turns: turn 305 has an at-once cheat already
     // taken and orders waiting.
-    let (mut original, _) = play(305);
+    let (mut original, digests) = play(305);
     let me = original.seats()[0];
     let saved = Record::read(&original.record().to_bytes()).unwrap();
     assert_eq!(saved.1, Completeness::Whole);
-    let (mut loaded, _) = replay(&saved.0).unwrap();
+    let (mut loaded, replayed) = replay(&saved.0).unwrap();
+    assert_eq!(replayed, digests[1..], "every turn replayed");
     assert_eq!(loaded.message(me), original.message(me));
     for turn in 305..420 {
         if turn > 305 {

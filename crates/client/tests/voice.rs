@@ -3,7 +3,7 @@
 //! character (the default `wait_delay_per_character`).
 
 use soundrts::clock::Clock;
-use soundrts::input::Key;
+use soundrts::input::{Key, Mods};
 use soundrts::message::{Category, Count, News, Policy, Rank, Subject};
 use soundrts::testkit::{Harness, Script, SpeechEvent};
 use soundrts::tts::{Progress, SpeechEnd};
@@ -462,6 +462,20 @@ fn the_log_is_trimmed_once_its_oldest_message_has_been_said() {
 }
 
 #[test]
+fn the_log_is_trimmed_once_its_oldest_message_is_skipped() {
+    let mut h = Harness::new("en", Script::new());
+    info(&mut h.client.voice, "the oldest");
+    for i in 0..LOG_LIMIT {
+        h.client.voice.news(
+            News::new(Category::Production, t(&format!("m{i}"))),
+            Policy::Log,
+        );
+    }
+    h.client.voice.say_next(false);
+    assert_eq!(log(&h).len(), LOG_LIMIT);
+}
+
+#[test]
 fn chat_comes_after_the_message_being_said_and_before_the_unsaid_ones() {
     let mut h = Harness::new("en", Script::new());
     let v = &mut h.client.voice;
@@ -537,25 +551,18 @@ fn a_message_cancelled_at_the_screen_reader_is_unheard_and_not_repeated() {
     assert_eq!(said(&mut h, Voice::unheard), "production 1");
 }
 
-/// Says a 3 s item, queues news with `queue` half a second in, then says
-/// another item 1.5 s in (as arrowing to the next square does), and lets
-/// the voice run. Returns everything spoken.
-fn item_then_queued_then_item(queue: impl FnOnce(&mut Voice)) -> Vec<String> {
+#[test]
+fn news_queued_while_an_item_is_said_is_said_after_the_next_item() {
     let mut h = Harness::new("en", Script::new());
     h.client.voice.item(&t("a long description of 30 chars"));
     run(&mut h, 0.5);
-    queue(&mut h.client.voice);
+    info(&mut h.client.voice, "alert line");
     run(&mut h, 1.0);
+    // As arrowing to the next square does.
     h.client.voice.item(&t("next"));
     run(&mut h, 10.0);
-    h.spoken()
-}
-
-#[test]
-fn news_queued_while_an_item_is_said_is_said_after_the_next_item() {
-    let spoken = item_then_queued_then_item(|v| info(v, "alert line"));
     assert_eq!(
-        spoken,
+        h.spoken(),
         ["a long description of 30 chars", "next", "alert line"]
     );
 }
@@ -965,4 +972,45 @@ fn with_nothing_said_the_copy_key_says_nothing() {
     let mut copied = Some(String::new());
     assert_eq!(said(&mut h, |v| copied = v.copy()), "nothing!");
     assert_eq!(copied, None);
+}
+
+#[test]
+fn in_a_game_control_shift_c_puts_the_reviewed_chat_line_on_the_clipboard() {
+    let script = Script::new().keep_open();
+    let mut h = Harness::new("en", script);
+    let mut g = h.start_training("jl1", &["easy"], 1);
+    h.run_until_turn(&mut g, 2);
+    g.game.execute_command(&mut h.client, "p");
+    chat(&mut h.client.voice, "meet me at 203.0.113.7");
+    chat(&mut h.client.voice, "on my way");
+    h.run_until_voice_idle(&mut g);
+    for _ in 0..4 {
+        h.key(&mut g, Key::Slash, Mods::NONE);
+    }
+    assert_eq!(h.key(&mut g, Key::Comma, Mods::NONE), ["on my way"]);
+    assert_eq!(
+        h.key(&mut g, Key::Comma, Mods::NONE),
+        ["meet me at 203.0.113.7"]
+    );
+    assert_eq!(
+        h.key(
+            &mut g,
+            Key::C,
+            Mods {
+                ctrl: true,
+                shift: true,
+                alt: false
+            }
+        ),
+        ["copied"]
+    );
+    assert_eq!(
+        h.desktop
+            .clipboard
+            .lock()
+            .unwrap()
+            .last()
+            .map(String::as_str),
+        Some("meet me at 203.0.113.7")
+    );
 }
