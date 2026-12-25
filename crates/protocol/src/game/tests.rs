@@ -428,11 +428,11 @@ fn joined(first: &TurnMessage) -> Result<Joining, JoinRefused> {
     join.take(SeatFrame::Whole(first.clone()))
 }
 
-/// A cost the order menus subtract from: one out of range would overflow
-/// there, so it is refused before a seat's view sees it, in a whole
+/// Numbers the interface adds to and subtracts from: one out of range would
+/// overflow there, so it is refused before a seat's view sees it, in a whole
 /// message and in a change.
 #[test]
-fn an_own_number_out_of_range_is_refused() {
+fn a_cost_or_a_time_out_of_range_is_refused() {
     let mut unit = aiming_at(1, entity(2, "footman"));
     unit.place = None;
     if let Some(KnownTarget::Remembered(inner)) =
@@ -441,23 +441,37 @@ fn an_own_number_out_of_range_is_refused() {
         inner.place = None;
     }
     let fine = message(vec![unit.clone()], Vec::new());
-    let Ok(Joining::Joined(Joined {
-        mut stream,
-        message: first,
-    })) = joined(&fine)
-    else {
-        panic!("the fine message refused");
-    };
-    assert_eq!(*first, fine);
-    unit.own.as_mut().unwrap().food_cost = i64::MIN;
-    let hostile = message(vec![unit], Vec::new());
-    let Err(JoinRefused::Invalid(why)) = joined(&hostile) else {
-        panic!("the hostile message taken");
-    };
-    assert!(why.0.starts_with("the first message: "), "{why}");
-    let change = TurnChange::between(&fine, &hostile);
-    let why = stream.take(SeatFrame::Change(change)).unwrap_err();
-    assert!(why.0.starts_with("a turn: "), "{why}");
+    let hostile: [fn(&mut OwnPart); 3] = [
+        |own| own.food_cost = i64::MIN,
+        |own| own.orders[0].time_left = Some(i64::MAX),
+        |own| {
+            let Some(KnownTarget::Remembered(inner)) = &mut own.orders[0].target else {
+                panic!("a remembered target");
+            };
+            inner.last_seen = Some(i64::MIN);
+        },
+    ];
+    for make in hostile {
+        let Ok(Joining::Joined(Joined {
+            mut stream,
+            message: first,
+        })) = joined(&fine)
+        else {
+            panic!("the fine message refused");
+        };
+        assert_eq!(*first, fine);
+        let mut unit = unit.clone();
+        make(unit.own.as_mut().unwrap());
+        let hostile = message(vec![unit], Vec::new());
+        let Err(JoinRefused::Invalid(why)) = joined(&hostile) else {
+            panic!("the hostile message taken");
+        };
+        assert!(why.0.starts_with("the first message: "), "{why}");
+        assert!(why.0.ends_with(" out of range"), "{why}");
+        let change = TurnChange::between(&fine, &hostile);
+        let why = stream.take(SeatFrame::Change(change)).unwrap_err();
+        assert!(why.0.starts_with("a turn: "), "{why}");
+    }
 }
 
 /// A change that makes the seat's message larger than a server could send

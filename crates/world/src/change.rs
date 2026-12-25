@@ -17,7 +17,7 @@
 //!   order's time left, is sent as its [`Step`] from the last one: a unit
 //!   walking straight on takes the same step each turn, and the server's
 //!   compression makes little of what repeats. The game time is sent
-//!   whole: it is how a seat tells a turn sent twice.
+//!   whole: by it a seat refuses a change of a turn before its last.
 //! - The seat's state and squares are sent as the fields that changed, a
 //!   set of squares as the squares that came in or went out.
 //! - Events are the turn's, whole. A seat that fell behind gets one change
