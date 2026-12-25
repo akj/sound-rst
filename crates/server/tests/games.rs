@@ -649,9 +649,9 @@ async fn a_seat_that_stops_reading_is_caught_up_and_holds_up_nobody() {
     tokio::join!(a.play_to(2), b.play_to(2));
 
     // Bob stops reading, but keeps sending his units one way then the
-    // other, so that each turn he is told their answers and moves, and his
-    // connection soon falls behind. Andrew's turns keep coming at the
-    // clock's pace.
+    // other, so that each turn he is told their answers and moves. The
+    // answers to his pings fill his connection, and he soon falls behind.
+    // Andrew's turns keep coming at the clock's pace.
     let units: Vec<EntityId> = b.view().own_units().map(|u| u.id).collect();
     let (cols, rows) = b.view().grid_max();
     let corners: Vec<_> = [(0, 0), (cols, rows)]
@@ -666,6 +666,9 @@ async fn a_seat_that_stops_reading_is_caught_up_and_holds_up_nobody() {
         while Instant::now() < until {
             for c in go(units.clone(), corners[n % 2]) {
                 b.command(c).await;
+            }
+            for _ in 0..4 {
+                b.c.ping(&[0; 125]).await;
             }
             n += 1;
             tokio::time::sleep(TURN).await;

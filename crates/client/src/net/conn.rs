@@ -17,15 +17,15 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::ServerName;
-use soundrts_protocol::game::{SeatFrame, decode_frame};
+use soundrts_protocol::game::{Inflater, SeatFrame, decode_frame};
 use soundrts_protocol::{
     ClientMsg, DEFAULT_PORT, Invalid, LobbySnapshot, MAX_MESSAGE_BYTES, Rejection, ServerMsg, Wire,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Bytes, Message, Utf8Bytes};
 
 /// What comes from the server.
 #[derive(Clone, Debug, PartialEq)]
@@ -498,6 +498,7 @@ fn start(dialer: Dialer) -> Opening {
         link: SocketLink {
             out: Some(out_tx),
             events: Some(events_rx),
+            inflater: Inflater::default(),
             thread: Some(thread),
             transport,
         },
@@ -528,9 +529,20 @@ fn welcomed(link: SocketLink, first: NetEvent) -> Opened {
     }
 }
 
+/// What the connection's thread hands over: messages as they came. They
+/// are decompressed and decoded only when they are polled, so what waits
+/// takes no more memory than the server really sent.
+enum Received {
+    Text(Utf8Bytes),
+    Binary(Bytes),
+    /// The connection is over, for this reason.
+    Closed(String),
+}
+
 struct SocketLink {
     out: Option<tokio_mpsc::UnboundedSender<Outgoing>>,
-    events: Option<tokio_mpsc::Receiver<NetEvent>>,
+    events: Option<tokio_mpsc::Receiver<Received>>,
+    inflater: Inflater,
     thread: Option<JoinHandle<()>>,
     transport: Transport,
 }
@@ -543,7 +555,21 @@ impl Link for SocketLink {
     }
 
     fn poll(&mut self) -> Option<NetEvent> {
-        self.events.as_mut()?.try_recv().ok()
+        Some(match self.events.as_mut()?.try_recv().ok()? {
+            Received::Text(text) => match ServerMsg::from_json(&text) {
+                Ok(msg) => NetEvent::Msg(msg),
+                Err(e) => {
+                    // The connection's thread stops.
+                    self.events = None;
+                    NetEvent::Closed(format!("cannot read a message from the server: {e}"))
+                }
+            },
+            Received::Binary(bytes) => {
+                let frame = self.inflater.inflate(&bytes);
+                NetEvent::Frame(frame.and_then(|f| decode_frame(&f)).map(Box::new))
+            }
+            Received::Closed(reason) => NetEvent::Closed(reason),
+        })
     }
 }
 
@@ -579,7 +605,7 @@ const SILENT: &str = "the server stopped answering";
 /// How the connection's thread talks with the client.
 struct Channels {
     out: tokio_mpsc::UnboundedReceiver<Outgoing>,
-    events: tokio_mpsc::Sender<NetEvent>,
+    events: tokio_mpsc::Sender<Received>,
     /// Whether the hello is said.
     connected: mpsc::Sender<Result<(), ConnectError>>,
 }
@@ -743,28 +769,19 @@ where
                 None => break End::Dropped,
             },
             incoming = ws.next() => {
-                match incoming {
-                    Some(Ok(Message::Text(text))) => match ServerMsg::from_json(&text) {
-                        // Waits while the queue is full: the socket is
-                        // not read meanwhile.
-                        Ok(msg) => {
-                            if events.send(NetEvent::Msg(msg)).await.is_err() {
-                                break End::Abandoned;
-                            }
-                        }
-                        Err(e) => {
-                            break End::Lost(format!("cannot read a message from the server: {e}"));
-                        }
-                    },
-                    Some(Ok(Message::Binary(bytes))) => {
-                        let frame = decode_frame(&bytes).map(Box::new);
-                        if events.send(NetEvent::Frame(frame)).await.is_err() {
-                            break End::Abandoned;
-                        }
-                    }
+                let received = match incoming {
+                    Some(Ok(Message::Text(text))) => Some(Received::Text(text)),
+                    Some(Ok(Message::Binary(bytes))) => Some(Received::Binary(bytes)),
                     Some(Ok(Message::Close(_))) | None => break End::Lost("closed by the server".into()),
-                    Some(Ok(_)) => {}
+                    Some(Ok(_)) => None,
                     Some(Err(e)) => break End::Lost(e.to_string()),
+                };
+                // Waits while the queue is full: the socket is not read
+                // meanwhile.
+                if let Some(received) = received
+                    && events.send(received).await.is_err()
+                {
+                    break End::Abandoned;
                 }
                 // Once handed over: a client slow to read is not a
                 // silent server.
@@ -800,7 +817,7 @@ where
             // After the messages before it, unless the client drops
             // the connection meanwhile.
             tokio::select! {
-                _ = events.send(NetEvent::Closed(reason)) => {}
+                _ = events.send(Received::Closed(reason)) => {}
                 _ = events.closed() => {}
             }
         }

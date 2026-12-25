@@ -17,7 +17,9 @@
 //!
 //! On a server, the start, each message, change and end travel as one
 //! binary WebSocket frame each, a [`SeatFrame`], beside the lobby's JSON
-//! text frames; a command travels as one binary frame from the client.
+//! text frames. The server's frames to one client are compressed as one
+//! stream ([`Deflater`], [`Inflater`]). A command travels as one binary
+//! frame from the client, a few bytes and not compressed.
 //!
 //! Each is encoded with postcard, a compact binary form of serde's data
 //! model: field values in order, integers as variable-length numbers, no
@@ -25,7 +27,7 @@
 //! keeps JSON. Measured on whole games (`tests/stream_measure.rs`), a
 //! player hosting 15 other seats of the largest game would send about 6.8
 //! megabits a second of JSON at the 99th percentile, and 0.8 of postcard;
-//! with the WebSocket's per-message compression, 0.37 against 0.23.
+//! compressed, 0.37 against 0.23.
 //!
 //! Decoding takes bytes from a stranger. It refuses more than
 //! [`MAX_GAME_MESSAGE_BYTES`], bytes left over, and anything the encoder
@@ -59,6 +61,9 @@ use crate::{
 /// The largest message of the game stream either side reads: as large as
 /// the lobby's largest, which holds a map.
 pub const MAX_GAME_MESSAGE_BYTES: usize = MAX_MESSAGE_BYTES;
+
+mod deflate;
+pub use deflate::{Deflater, Inflater};
 
 mod stream;
 pub use stream::{

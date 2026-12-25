@@ -13,9 +13,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use soundrts_protocol::MapHash;
+use soundrts_protocol::game::MAX_GAME_MESSAGE_BYTES;
 use soundrts_protocol::game::{
-    Checked, JoinStream, Joining, Role, RulesHash, SeatFrame, SeatStream, decode_command,
-    decode_frame, decode_setup, encode_command, encode_frame, encode_setup,
+    Checked, Deflater, Inflater, JoinStream, Joining, Role, RulesHash, SeatFrame, SeatStream,
+    decode_command, decode_frame, decode_setup, encode_command, encode_frame, encode_setup,
 };
 use soundrts_world::orders::Keyword;
 use soundrts_world::test_games::{Game, cheat_mode_and_defeat};
@@ -305,5 +306,40 @@ fn a_setup_with_a_level_that_does_not_exist_is_refused() {
         let mut changed = four.clone();
         changed[at[0]] = bad;
         assert!(decode_setup(&changed).is_err(), "{bad}");
+    }
+}
+
+/// A few kilobytes that would fill the client's memory.
+#[test]
+fn a_frame_that_decompresses_to_more_than_a_message_is_refused() {
+    let bomb = Deflater::default()
+        .deflate(&vec![0; 4 * MAX_GAME_MESSAGE_BYTES])
+        .unwrap();
+    assert!(bomb.len() < 100_000, "{} bytes", bomb.len());
+    let refused = Inflater::default().inflate(&bomb).unwrap_err();
+    assert_eq!(refused.0, "the frame is too long");
+}
+
+#[test]
+fn a_compressed_stream_that_ends_or_is_noise_is_refused_and_never_panics() {
+    // A last block, with nothing in it.
+    let ended = Inflater::default().inflate(&[3, 0]).unwrap_err();
+    assert_eq!(ended.0, "the compressed stream ends");
+    let seed = env_u64("HOSTILE_STREAM_SEED", 1);
+    for case in 0..env_u64("HOSTILE_STREAM_CASES", 2000) {
+        let mut rng = Rng::new(seed, 0, case);
+        let mut server = Deflater::default();
+        let mut client = Inflater::default();
+        for frame in 0..4 {
+            let bytes: Vec<u8> = (0..200).map(|i| (rng.next() % 9 + i % 7) as u8).collect();
+            let mut sent = server.deflate(&bytes).unwrap();
+            if frame > 0 {
+                mutate(&mut rng, &mut sent);
+            }
+            // Also after a frame was refused.
+            if let Ok(frame) = client.inflate(&sent) {
+                let _ = decode_frame(&frame);
+            }
+        }
     }
 }

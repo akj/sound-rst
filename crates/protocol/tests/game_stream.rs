@@ -21,13 +21,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use soundrts_protocol::game::{
-    Back, Checked, JoinStream, Joined, Joining, Returning, Role, RulesHash, SeatFrame, SeatStream,
-    decode_frame, decode_setup, encode_frame, encode_setup,
+    Back, Checked, Deflater, Inflater, JoinStream, Joined, Joining, Returning, Role, RulesHash,
+    SeatFrame, SeatStream, decode_frame, decode_setup, encode_frame, encode_setup,
 };
 use soundrts_protocol::{MapFileName, MapHash, MapInfo, SeatToken, Speed};
 use soundrts_world::orders::Keyword;
 use soundrts_world::test_games::{
-    Case, Game, allies_sharing_control, cheat_mode_and_defeat, mods, sixteen,
+    Case, Game, allies_sharing_control, cheat_mode_and_defeat, every_one_alone, mods, sixteen,
 };
 use soundrts_world::{EntityId, Event, SeatView, SquareId, TurnChange, TurnMessage};
 
@@ -320,4 +320,32 @@ fn a_unit_replaced_is_told_whole_in_a_change_and_to_a_seat_behind() {
     let change = TurnChange::catching_up(&last, [&replaced], &next);
     let caught_up = applied(&mut behind, change);
     assert_eq!(caught_up.events[..1], [replaced]);
+}
+
+/// The frames of a game, as one connection carries them: each comes out as
+/// it went in, and all of them take at most half of their bytes.
+#[test]
+fn a_connection_carries_a_game_in_half_its_bytes() {
+    let mut game = Game::new(
+        &every_one_alone("jl1", "res/multi/jl1.txt", 2, 600),
+        read,
+        true,
+    );
+    let (mut server, mut client) = (Deflater::default(), Inflater::default());
+    let (mut whole, mut sent) = (0, 0);
+    let mut carry = |frame: SeatFrame| {
+        let bytes = encode_frame(&frame).unwrap();
+        let deflated = server.deflate(&bytes).unwrap();
+        assert_eq!(client.inflate(&deflated).unwrap(), bytes);
+        whole += bytes.len();
+        sent += deflated.len();
+    };
+    let mut last = game.messages().remove(0);
+    carry(SeatFrame::Whole(last.clone()));
+    while let Some(now) = game.step() {
+        let now = now.into_iter().next().unwrap();
+        carry(SeatFrame::Change(TurnChange::between(&last, &now)));
+        last = now;
+    }
+    assert!(sent * 2 <= whole, "{sent} bytes sent for {whole}");
 }

@@ -19,10 +19,10 @@ sha2 = "0.10"
 soundrts-world = { path = "../world", features = ["serde"] }
 # The compact binary form of the game stream: see `game`.
 postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
+# Compresses the game stream. On whole games `zlib-rs` makes it up to a
+# quarter smaller than flate2's default, and the client has it already, through `zip`.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 
 [dev-dependencies]
 # The tests play whole games, which needs the whole world.
 soundrts-world = { path = "../world", features = ["serde", "truth"] }
-# The WebSocket's per-message compression, for the measurement of the
-# game stream's encodings.
-flate2 = "1.1.11"
