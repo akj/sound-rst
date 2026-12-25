@@ -1,11 +1,50 @@
 //! What each skill level changes in how a computer plays.
 
+use super::skill::{Defence, MoreMakers, Research, Settings, Workers};
 use super::tests::world;
 use super::*;
 use crate::entity::{PlayerId, Target};
 use crate::player::Controller;
 use crate::rules::VIRTUAL_TIME_INTERVAL;
 use crate::world::World;
+
+/// One setting of each level, from the weakest.
+fn settings_of(f: impl Fn(Settings) -> i64) -> [i64; 4] {
+    Skill::ALL.map(|s| f(s.settings()))
+}
+
+#[test]
+fn each_level_has_its_settings_and_normal_is_the_original() {
+    assert_eq!(settings_of(|s| s.grace), [600_000, 300_000, 0, 0]);
+    assert_eq!(settings_of(|s| s.turns_between_decisions), [40, 30, 10, 10]);
+    assert_eq!(
+        Skill::ALL.map(|s| s.settings().workers),
+        [
+            Workers::AtMost(6),
+            Workers::AtMost(8),
+            Workers::AtLeast(10),
+            Workers::WithSpare {
+                kept: 10,
+                spare: 15
+            }
+        ]
+    );
+    let original = MoreMakers::AsTheOriginal;
+    assert_eq!(
+        Skill::ALL.map(|s| s.settings().more_makers),
+        [original, original, original, MoreMakers::CountingSites(3)]
+    );
+    let original = Research::AsTheOriginal;
+    assert_eq!(
+        Skill::ALL.map(|s| s.settings().research),
+        [original, original, original, Research::AsSoonAsAffordable]
+    );
+    let original = Defence::AsTheOriginal;
+    assert_eq!(
+        Skill::ALL.map(|s| s.settings().defence),
+        [original, original, original, Defence::WhenOutnumbered]
+    );
+}
 
 /// An aggressive computer at `skill` on a1 with a farm, three footmen, a
 /// peasant and a flying machine, its explorer. Another flying machine of
@@ -67,11 +106,8 @@ fn first_sent_to(w: &mut World, p: PlayerId, s: SquareId, turns: usize) -> Optio
 }
 
 #[test]
-fn the_lowest_level_starts_no_attack_before_ten_minutes_where_normal_and_level_four_attack_at_once()
-{
+fn the_lowest_level_starts_no_attack_before_ten_minutes_where_normal_attacks_at_once() {
     let (mut w, p, b1) = facing_a_farm(Skill::NORMAL);
-    assert_eq!(first_sent_to(&mut w, p, b1, 2200), Some(6_300));
-    let (mut w, p, b1) = facing_a_farm(Skill::Level4);
     assert_eq!(first_sent_to(&mut w, p, b1, 2200), Some(6_300));
     let (mut w, p, b1) = facing_a_farm(Skill::Level1);
     // Ten minutes are 2,000 turns. It decides once in 40 turns: at its

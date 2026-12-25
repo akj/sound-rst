@@ -22,16 +22,6 @@ use soundrts::sound_cache::Spoken;
 use soundrts::testkit::{game_root, imported_tests_dir};
 use soundrts_world::msg::{MsgPart, Phrase};
 
-fn stack(path: std::path::PathBuf) -> Resources {
-    Resources::new(
-        vec![path],
-        imported_tests_dir().join("no-player"),
-        Some("en".into()),
-        Arc::new(Parameters::default()),
-        Log::silent(),
-    )
-}
-
 /// The game's resources, with `player` as the player's folder holding
 /// these language files.
 fn game_with_player(
@@ -126,7 +116,13 @@ fn what_a_language_lacks_counts_the_players_file() {
 }
 
 fn test_stack() -> Resources {
-    stack(imported_tests_dir().join("res"))
+    Resources::new(
+        vec![imported_tests_dir().join("res")],
+        imported_tests_dir().join("no-player"),
+        Some("en".into()),
+        Arc::new(Parameters::default()),
+        Log::silent(),
+    )
 }
 
 fn maps() -> Vec<Map> {
