@@ -13,6 +13,11 @@
 //! - A remembered entity seen again, on a square the seat still partly
 //!   sees, changes only its `last_seen`, every turn. It is named, not sent:
 //!   [`SeenAgain`] gives the time once for all of them.
+//! - A number that moves or counts every turn, as a unit's place or an
+//!   order's time left, is sent as its [`Step`] from the last one: a unit
+//!   walking straight on takes the same step each turn, and the server's
+//!   compression makes little of what repeats. The game time is sent
+//!   whole: by it a seat refuses a change of a turn before its last.
 //! - The seat's state and squares are sent as the fields that changed, a
 //!   set of squares as the squares that came in or went out.
 //! - Events are the turn's, whole. A seat that fell behind gets one change
@@ -54,6 +59,22 @@ fn malformed<T>(why: impl Into<String>) -> Result<T, Malformed> {
     Err(Malformed(why.into()))
 }
 
+/// A number, as what to add to the one before it. It wraps, so that there
+/// is a step between any two numbers and adding one never fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Step(i64);
+
+impl Step {
+    pub fn between(last: i64, now: i64) -> Step {
+        Step(now.wrapping_sub(last))
+    }
+
+    fn after(self, last: i64) -> i64 {
+        last.wrapping_add(self.0)
+    }
+}
+
 /// What changed in a seat's message: see the [module](self).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -73,11 +94,12 @@ pub struct TurnChange {
     pub unperceived_units: EntitiesChange,
 }
 
-/// Remembered entities last seen at `time`, and otherwise unchanged.
+/// Remembered entities last seen at `time`, which is from the game time of
+/// the message, and otherwise unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SeenAgain {
-    pub time: i64,
+    pub time: Step,
     pub ids: Ids,
 }
 
@@ -256,6 +278,22 @@ macro_rules! set_fields {
     };
 }
 
+/// The same for the fields sent as a [`Step`].
+macro_rules! take_steps {
+    ($from:expr, $to:expr; $($field:ident),* $(,)?) => {
+        $( if let Some(s) = $from.$field { $to.$field = s.after($to.$field); } )*
+    };
+}
+
+/// The steps of the fields of `$b` that differ from `$a`, into `$out`.
+macro_rules! diff_steps {
+    ($a:expr, $b:expr, $out:expr; $($field:ident),* $(,)?) => {
+        $( if $a.$field != $b.$field {
+            $out.$field = Some(Step::between($a.$field, $b.$field));
+        } )*
+    };
+}
+
 /// The fields of `$b` that differ from `$a`, into `$out`. Every field of
 /// `$ty` is named, compared or skipped, so that one added to it later
 /// fails to compile here rather than go unsent.
@@ -267,11 +305,12 @@ macro_rules! diff_fields {
 }
 
 changed_fields! {
-    /// The fields of a [`KnownEntity`] that changed: each is the new value.
+    /// The fields of a [`KnownEntity`] that changed: each is the new value,
+    /// or the step to it.
     /// Its own part is told field by field while the entity keeps one.
     pub struct EntityFields {
-        pub x: i64,
-        pub y: i64,
+        pub x: Step,
+        pub y: Step,
         pub o: i64,
         pub is_moving: bool,
         pub own_fields: OwnFields,
@@ -309,12 +348,14 @@ changed_fields! {
 }
 
 changed_fields! {
-    /// The fields of an [`OwnPart`] that changed: each is the new value.
+    /// The fields of an [`OwnPart`] that changed: each is the new value, or
+    /// the step to it.
     pub struct OwnFields {
-        pub distance_to_goal: i64,
+        pub distance_to_goal: Step,
         /// The `time_left` of each order, when nothing else of the orders
-        /// changed: production counts down every turn.
-        pub times_left: Vec<Option<i64>>,
+        /// changed: production counts down every turn. The step is from 0
+        /// for an order that had none.
+        pub times_left: Vec<Option<Step>>,
         pub orders: Vec<KnownOrder>,
         pub is_idle: bool,
         pub cargo: Option<(i64, i64)>,
@@ -364,8 +405,9 @@ impl EntityFields {
     /// What changed from `a` to `b`, the same entity.
     fn between(a: &KnownEntity, b: &KnownEntity) -> EntityFields {
         let mut f = EntityFields::default();
-        diff_fields!(KnownEntity { id, own } a, b, f;
-            x, y, o, is_moving, hp, place, actual_speed, activity, last_seen, qty, mana,
+        diff_steps!(a, b, f; x, y);
+        diff_fields!(KnownEntity { id, own, x, y } a, b, f;
+            o, is_moving, hp, place, actual_speed, activity, last_seen, qty, mana,
             is_cloaked, upgrades, exit, blocked_exit, player, class, type_name, hp_max,
             mana_max, site_type, number, airground, is_mobile, is_invisible, is_a_detector,
             is_a_cloaker, is_a_building_land, is_repairable, is_healable, is_a_gate,
@@ -397,8 +439,9 @@ impl EntityFields {
             };
             fields.apply(own)?;
         }
+        take_steps!(self, e; x, y);
         set_fields!(self, e;
-            x, y, o, is_moving, hp, place, actual_speed, activity, last_seen, qty, mana,
+            o, is_moving, hp, place, actual_speed, activity, last_seen, qty, mana,
             is_cloaked, upgrades, exit, blocked_exit, player, class, type_name, hp_max,
             mana_max, site_type, number, airground, is_mobile, is_invisible, is_a_detector,
             is_a_cloaker, is_a_building_land, is_repairable, is_healable, is_a_gate,
@@ -411,8 +454,9 @@ impl EntityFields {
 impl OwnFields {
     fn between(a: &OwnPart, b: &OwnPart) -> OwnFields {
         let mut f = OwnFields::default();
-        diff_fields!(OwnPart { orders } a, b, f;
-            distance_to_goal, is_idle, cargo, inside, has_basic_abilities,
+        diff_steps!(a, b, f; distance_to_goal);
+        diff_fields!(OwnPart { orders, distance_to_goal } a, b, f;
+            is_idle, cargo, inside, has_basic_abilities,
             auto_gather, auto_repair, stance, group, transport_capacity,
             transport_volume, food_cost,
         );
@@ -425,7 +469,11 @@ impl OwnFields {
                     }
                 });
             if only_times {
-                f.times_left = Some(b.orders.iter().map(|o| o.time_left).collect());
+                let step = |(a, b): (&KnownOrder, &KnownOrder)| {
+                    b.time_left
+                        .map(|t| Step::between(a.time_left.unwrap_or(0), t))
+                };
+                f.times_left = Some(a.orders.iter().zip(&b.orders).map(step).collect());
             } else {
                 f.orders = Some(b.orders.clone());
             }
@@ -439,11 +487,12 @@ impl OwnFields {
                 return malformed("times left that are not one for each order");
             }
             for (order, time) in o.orders.iter_mut().zip(times) {
-                order.time_left = time;
+                order.time_left = time.map(|t| t.after(order.time_left.unwrap_or(0)));
             }
         }
+        take_steps!(self, o; distance_to_goal);
         set_fields!(self, o;
-            distance_to_goal, orders, is_idle, cargo, inside, has_basic_abilities,
+            orders, is_idle, cargo, inside, has_basic_abilities,
             auto_gather, auto_repair, stance, group, transport_capacity,
             transport_volume, food_cost,
         );
@@ -638,7 +687,7 @@ impl TurnChange {
             seen_again: seen
                 .into_iter()
                 .map(|(time, ids)| SeenAgain {
-                    time,
+                    time: Step::between(now.time, time),
                     ids: Ids(ids),
                 })
                 .collect(),
@@ -681,7 +730,7 @@ impl TurnChange {
         for SeenAgain { time, ids } in self.seen_again {
             for id in ids.0 {
                 match known.get_mut(&id) {
-                    Some(e) if e.last_seen.is_some() => e.last_seen = Some(time),
+                    Some(e) if e.last_seen.is_some() => e.last_seen = Some(time.after(self.time)),
                     _ => return malformed(format!("entity {id} seen again is not remembered")),
                 }
             }
