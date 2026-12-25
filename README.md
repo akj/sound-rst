@@ -477,7 +477,7 @@ A release has three downloads, with their SHA-256 checksums in `SHA256SUMS`:
 
 - `soundrts-<version>-windows-x64.zip`: the game, the server, the DLLs they load, and the licenses. Unzip it anywhere and start `soundrts.exe`. `soundrts.pdb` holds the file and line numbers of the game: with it beside the program, a crash writes its call stack to `tmp/client.log` with the place of every step.
 - `soundrts-<version>-windows-x64-setup.exe`: an installer of the same files. It installs for the current user, asks for no administrator password, and adds a Start menu entry. Its uninstaller leaves the settings folder.
-- `soundrts-server-<version>-linux-x64.tar.gz`: the server for Linux.
+- `soundrts-server-<version>-linux-x64.tar.xz`: the server for Linux.
 
 No download holds the original game's data. The game fetches it the first time it starts. The downloads are not signed, so Windows SmartScreen warns about them.
 
