@@ -13,8 +13,13 @@
 //! these types is always valid.
 
 use std::fmt;
+use std::io::Read;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use flate2::Compression;
+use flate2::read::{DeflateDecoder, DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use soundrts_world::msg::MsgPart;
 pub use soundrts_world::{Income, Skill};
@@ -22,7 +27,7 @@ pub use soundrts_world::{Income, Skill};
 pub mod game;
 
 /// Changes whenever a message changes shape. Client and server must agree.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// The TCP port of the game, and the UDP port of the discovery on the
 /// local network. Not the original's 2500, so that an original client
@@ -348,24 +353,21 @@ impl fmt::Debug for MapBytes {
 impl TryFrom<String> for MapBytes {
     type Error = Invalid;
     fn try_from(s: String) -> Result<MapBytes, Invalid> {
-        use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(s)
-            .map_err(|_| Invalid("bad base64".into()))?;
+        let bytes = BASE64.decode(s).map_err(|_| Invalid("bad base64".into()))?;
         MapBytes::new(bytes)
     }
 }
 
 impl From<MapBytes> for String {
     fn from(b: MapBytes) -> String {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.encode(b.0)
+        BASE64.encode(b.0)
     }
 }
 
 /// One of the texts a game is built from: at most
 /// [`MAX_TEXT_BYTES`](soundrts_world::defs::MAX_TEXT_BYTES), the limit the
-/// world's loaders hold every text to.
+/// world's loaders hold every text to. On the wire it is compressed, then
+/// in base64: a mod's rules are a hundred kilobytes of words that repeat.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct GameText(String);
@@ -395,13 +397,24 @@ impl fmt::Debug for GameText {
 impl TryFrom<String> for GameText {
     type Error = Invalid;
     fn try_from(s: String) -> Result<GameText, Invalid> {
-        GameText::new(s)
+        let packed = BASE64.decode(s).map_err(|_| Invalid("bad base64".into()))?;
+        // One byte more than a text may have shows one that is too long.
+        let mut text = String::new();
+        DeflateDecoder::new(packed.as_slice())
+            .take(soundrts_world::defs::MAX_TEXT_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| Invalid(format!("cannot decompress a text: {e}")))?;
+        GameText::new(text)
     }
 }
 
 impl From<GameText> for String {
     fn from(t: GameText) -> String {
-        t.0
+        let mut packed = Vec::new();
+        DeflateEncoder::new(t.0.as_bytes(), Compression::default())
+            .read_to_end(&mut packed)
+            .expect("bytes in memory always compress");
+        BASE64.encode(packed)
     }
 }
 
@@ -1279,11 +1292,23 @@ mod tests {
         let most = soundrts_world::defs::MAX_TEXT_BYTES;
         assert!(GameText::new("x".repeat(most)).is_ok());
         assert!(GameText::new("x".repeat(most + 1)).is_err());
-        let json = format!(
-            r#"{{"type":"start","texts":{{"rules":"{}","ai":"","map":""}}}}"#,
-            "x".repeat(most + 1)
-        );
-        assert!(ClientMsg::from_json(&json).is_err());
+    }
+
+    #[test]
+    fn a_game_text_travels_compressed_and_a_bad_one_is_refused() {
+        let read = |sent: String| GameText::try_from(sent).map_err(|e| e.0);
+        let rules = GameText::new("def footman\nclass soldier\n".repeat(100)).unwrap();
+        let sent = String::from(rules.clone());
+        assert!(sent.len() < 100, "{sent}");
+        assert_eq!(read(sent), Ok(rules));
+        // More than a text may have, in a few hundred bytes.
+        let most = soundrts_world::defs::MAX_TEXT_BYTES;
+        let bomb = String::from(GameText("x".repeat(100 * most)));
+        assert_eq!(read(bomb), Err("262145 bytes, more than 262144".into()));
+        // Not base64, not compressed, cut short, and not text.
+        for bad in ["?", "dGl0bGUgMQo=", "K8ksyUlVMA==", "+//v/z8A"] {
+            assert!(read(bad.into()).is_err(), "{bad}");
+        }
     }
 
     #[test]
