@@ -284,12 +284,18 @@ fn a_key_press_cuts_an_important_message_short_and_is_used_up() {
 }
 
 #[test]
-fn a_key_press_cuts_a_confirmation_short_and_every_press_stays_queued() {
-    let script = Script::new().at(0.5).tap(Key::Down).tap(Key::Down);
+fn a_held_key_cuts_a_confirmation_short_and_its_press_and_repeats_stay_queued() {
+    // The press and two repeats come between two looks at the keyboard.
+    let script = Script::new()
+        .repeat(0.02, 0.02)
+        .at(0.55)
+        .key_down(Key::Down)
+        .at(0.595)
+        .key_up(Key::Down);
     let mut h = Harness::new("en", script);
     h.client.voice.confirmation(&t(LONG));
     assert!(h.clock.now() < 1.0);
-    assert_eq!(h.client.input.get_keydowns().len(), 2);
+    assert_eq!(h.client.input.get_keydowns().len(), 3);
 }
 
 #[test]
