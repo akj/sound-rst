@@ -1294,7 +1294,7 @@ async fn hostile_start_texts_and_commands_are_refused_without_a_panic() {
     room(&mut clients, 1).await;
 
     // A text that is not compressed cannot be read at all.
-    let json = r#"{"type":"start","texts":{"rules":"def footman","ai":"","map":""}}"#;
+    let json = r#"{"type":"start","texts":{"rules":"dGl0bGUgMQo=","ai":"","map":""}}"#;
     clients[0].send_text(json).await;
     clients[0].skip_to(&refused(Refusal::Invalid)).await;
 

@@ -19,7 +19,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use flate2::Compression;
-use flate2::read::{DeflateDecoder, DeflateEncoder};
+use flate2::bufread::{DeflateDecoder, DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use soundrts_world::msg::MsgPart;
 pub use soundrts_world::{Income, Skill};
@@ -1301,9 +1301,9 @@ mod tests {
         let sent = String::from(rules.clone());
         assert!(sent.len() < 100, "{sent}");
         assert_eq!(read(sent), Ok(rules));
-        // More than a text may have, in a few hundred bytes.
+        // One byte more than a text may have, in a few hundred.
         let most = soundrts_world::defs::MAX_TEXT_BYTES;
-        let bomb = String::from(GameText("x".repeat(100 * most)));
+        let bomb = String::from(GameText("x".repeat(most + 1)));
         assert_eq!(read(bomb), Err("262145 bytes, more than 262144".into()));
         // Not base64, not compressed, cut short, and not text.
         for bad in ["?", "dGl0bGUgMQo=", "K8ksyUlVMA==", "+//v/z8A"] {
