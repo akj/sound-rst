@@ -137,8 +137,11 @@ fn bytes_left_over_and_too_many_bytes_are_refused() {
     let mut bytes = encode_command(&Command::Quit).unwrap();
     bytes.push(0);
     assert!(decode_command(&bytes).unwrap_err().0.contains("left over"));
+    let long = vec![0; MAX_FRAME_BYTES + 1];
+    let refused = decode_frame(&long).unwrap_err();
+    assert_eq!(refused.0, "a frame of 1048577 bytes");
     let long = vec![0; MAX_GAME_MESSAGE_BYTES + 1];
-    assert!(decode_frame(&long).unwrap_err().0.contains("too long"));
+    assert!(decode_setup(&long).unwrap_err().0.contains("too long"));
 }
 
 #[test]
@@ -462,7 +465,7 @@ fn an_own_number_out_of_range_is_refused() {
 /// cannot grow the message without bound.
 #[test]
 fn a_change_cannot_grow_a_message_beyond_what_is_sent_whole() {
-    let name = "x".repeat(1 << 20);
+    let name = "x".repeat(1 << 15);
     let units = |n: u32| {
         let perceived = (0..n)
             .map(|i| {
@@ -474,15 +477,14 @@ fn a_change_cannot_grow_a_message_beyond_what_is_sent_whole() {
         message(perceived, Vec::new())
     };
     let first = units(20);
-    assert!(encode(&first).is_ok(), "the first message fits");
+    assert!(encode_frame(&SeatFrame::Whole(first.clone())).is_ok());
     let Ok(Joining::Joined(Joined { mut stream, .. })) = joined(&first) else {
         panic!("the first message refused");
     };
-    let change = TurnChange::between(&first, &units(25));
-    assert!(encode(&SeatFrame::Change(change.clone())).is_ok());
+    let change = TurnChange::between(&first, &units(40));
+    assert!(encode_frame(&SeatFrame::Change(change.clone())).is_ok());
     let why = stream.take(SeatFrame::Change(change)).unwrap_err();
-    assert!(why.0.starts_with("a turn: "), "{why}");
-    assert!(why.0.ends_with(" bytes is too long"), "{why}");
+    assert!(why.0.starts_with("a turn: a frame of "), "{why}");
 }
 
 /// A part of a message names its phrase by its id, in a save, in a record

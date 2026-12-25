@@ -25,7 +25,9 @@ use crate::paths::Paths;
 use crate::session::Session;
 use crate::tts::{Progress, SpeechBackend};
 use crate::voice::{Utterance, UtteranceLog, UtterancePart};
-use soundrts_protocol::game::{Role, RulesHash, SeatFrame, decode_command, decode_frame};
+use soundrts_protocol::game::{
+    Role, RulesHash, SeatFrame, decode_command, decode_frame, encode_frame,
+};
 use soundrts_protocol::{
     ClientMsg, Computer, Faction, Income, LobbyPlayer, LobbySnapshot, Login, MapInfo,
     PROTOCOL_VERSION, RoomId, RoomState, SeatToken, ServerMsg, Slot, SlotPlayer, Speed,
@@ -955,13 +957,17 @@ impl FakeServer {
 
     /// Sends a frame of a game's stream at `time`.
     pub fn frame_at(&self, time: f64, frame: SeatFrame) {
-        self.schedule(time, NetEvent::Frame(Ok(Box::new(frame))));
+        let bytes = encode_frame(&frame).unwrap().len();
+        self.schedule(time, NetEvent::Frame(Ok(Box::new(frame)), bytes));
     }
 
     /// Sends a binary frame at `time`, as the client's connection reads
     /// it.
     pub fn bytes_at(&self, time: f64, bytes: &[u8]) {
-        self.schedule(time, NetEvent::Frame(decode_frame(bytes).map(Box::new)));
+        self.schedule(
+            time,
+            NetEvent::Frame(decode_frame(bytes).map(Box::new), bytes.len()),
+        );
     }
 
     /// Closes the connection at `time`.

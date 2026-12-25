@@ -477,7 +477,7 @@ impl PacedLink {
     /// The game time of the change at the front, if a change is there.
     fn front_change(&self) -> Option<i64> {
         match self.buffer.front() {
-            Some(NetEvent::Frame(Ok(f))) => match &**f {
+            Some(NetEvent::Frame(Ok(f), _)) => match &**f {
                 SeatFrame::Change(c) => Some(c.time),
                 _ => None,
             },
@@ -511,7 +511,7 @@ impl Link for PacedLink {
                 Some(_) => return None,
                 None if !self.buffer.is_empty() => {
                     let e = self.buffer.pop_front();
-                    if let Some(NetEvent::Frame(Ok(f))) = &e
+                    if let Some(NetEvent::Frame(Ok(f), _)) = &e
                         && let SeatFrame::Whole(_) = &**f
                     {
                         self.joined = true;

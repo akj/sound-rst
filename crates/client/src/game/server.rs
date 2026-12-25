@@ -550,8 +550,8 @@ impl Presented {
             }
             // Of the lobby, while the seat is not back yet.
             NetEvent::Msg(_) => Answer::GoOn,
-            NetEvent::Frame(Err(e)) => wrong(format!("a frame: {e}")),
-            NetEvent::Frame(Ok(frame)) => Answer::Frame(frame),
+            NetEvent::Frame(Err(e), _) => wrong(format!("a frame: {e}")),
+            NetEvent::Frame(Ok(frame), _) => Answer::Frame(frame),
         }
     }
 }

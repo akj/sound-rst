@@ -9,7 +9,7 @@ use soundrts::config::Config;
 use soundrts::input::{Key, Mods};
 use soundrts::multiplayer::play_on;
 use soundrts::testkit::{FakeServer, FakeStream, Harness, LiveKeys, Script, TestGame, snapshot};
-use soundrts_protocol::game::SeatFrame;
+use soundrts_protocol::game::{MAX_FRAME_BYTES, SeatFrame, encode_frame};
 use soundrts_protocol::*;
 use soundrts_world::{Command, GameStart, Order, OrderTarget, PlayerId, Queue, Rules, SquareId};
 
@@ -1409,31 +1409,37 @@ fn an_invitation_to_a_room_the_server_never_told_of_is_ignored() {
 
 #[test]
 fn a_server_that_sends_frames_far_ahead_of_the_game_is_left() {
-    let mut h = Harness::with_config("en", Script::new().keep_open(), config("andrew"));
-    let server = h.join_fake_server("andrew", &[]);
-    let map = jl1(&mut h);
-    let stream = FakeStream::new(&mut h, "jl1", &two_slots(), 0, 1);
-    for frame in stream.opening(map, Speed::Normal) {
-        server.frame_at(0.0, frame);
-    }
-    // No game takes them.
-    for _ in 0..soundrts::net::MAX_QUEUED_FRAMES {
-        server.frame_at(
-            0.0,
-            SeatFrame::Seat {
-                slot: 0,
-                change: SeatChange::Returned,
-            },
+    use soundrts::net::{MAX_QUEUED_FRAMES, PUMP_LIMIT};
+    let back = SeatFrame::Seat {
+        slot: 0,
+        change: SeatChange::Returned,
+    };
+    let small = encode_frame(&back).unwrap();
+    let large = vec![0xff; MAX_FRAME_BYTES];
+    // Too many of them, and too many bytes.
+    for (frame, count) in [(small, MAX_QUEUED_FRAMES), (large, 2)] {
+        let mut h = Harness::with_config("en", Script::new().keep_open(), config("andrew"));
+        let server = h.join_fake_server("andrew", &[]);
+        let map = jl1(&mut h);
+        let stream = FakeStream::new(&mut h, "jl1", &two_slots(), 0, 1);
+        // The start and the whole message wait too.
+        for frame in stream.opening(map, Speed::Normal) {
+            server.frame_at(0.0, frame);
+        }
+        // No game takes them.
+        for _ in 0..count {
+            server.bytes_at(0.0, &frame);
+        }
+        for _ in 0..count / PUMP_LIMIT + 2 {
+            soundrts::net::pump(&mut h.client);
+        }
+        let net = h.client.net.as_ref().unwrap();
+        assert_eq!(
+            net.closed.as_deref(),
+            Some("too many frames ahead of the game"),
+            "{count} frames"
         );
     }
-    for _ in 0..soundrts::net::MAX_QUEUED_FRAMES / soundrts::net::PUMP_LIMIT + 2 {
-        soundrts::net::pump(&mut h.client);
-    }
-    let net = h.client.net.as_ref().unwrap();
-    assert_eq!(
-        net.closed.as_deref(),
-        Some("too many frames ahead of the game")
-    );
 }
 
 // Returning to a game after the connection is lost.

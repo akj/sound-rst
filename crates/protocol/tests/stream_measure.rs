@@ -22,20 +22,14 @@
 //!   missed that are not about an entity;
 //! - the time to make and encode a change, and to decode and apply it.
 //!
-//! Compressed encodings stand for the WebSocket's per-message compression
-//! (RFC 7692) with its default context takeover: raw deflate, one stream
-//! per seat, flushed at the end of each message, without the 4 bytes the
-//! RFC drops. A whole message or a catch-up starts a fresh stream, as on a
-//! new connection.
+//! Compressed encodings are compressed as the server compresses them
+//! ([`Deflater`]): one stream per seat. A whole message or a catch-up starts
+//! a fresh stream, as on a new connection.
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
-use std::io::Write;
-
-use flate2::Compression;
-use flate2::write::{DeflateDecoder, DeflateEncoder};
-use soundrts_protocol::game;
+use soundrts_protocol::game::{self, Deflater, Inflater};
 use soundrts_world::test_games::{Case, Game, every_one_alone};
 use soundrts_world::{Event, TurnChange, TurnMessage};
 
@@ -93,37 +87,11 @@ impl Encoding {
     }
 }
 
-/// Both ends of one seat's per-message-deflate stream.
+/// Both ends of one seat's compressed stream.
+#[derive(Default)]
 struct Deflate {
-    out: DeflateEncoder<Vec<u8>>,
-    back: DeflateDecoder<Vec<u8>>,
-}
-
-impl Deflate {
-    fn new() -> Deflate {
-        Deflate {
-            out: DeflateEncoder::new(Vec::new(), Compression::default()),
-            back: DeflateDecoder::new(Vec::new()),
-        }
-    }
-
-    /// The message compressed, as the stream sends it.
-    fn compress(&mut self, message: &[u8]) -> Vec<u8> {
-        self.out.write_all(message).unwrap();
-        self.out.flush().unwrap();
-        let mut out = std::mem::take(self.out.get_mut());
-        assert!(out.ends_with(&[0, 0, 0xff, 0xff]));
-        out.truncate(out.len() - 4);
-        out
-    }
-
-    /// The message back, as the other end reads it.
-    fn decompress(&mut self, sent: &[u8]) -> Vec<u8> {
-        self.back.write_all(sent).unwrap();
-        self.back.write_all(&[0, 0, 0xff, 0xff]).unwrap();
-        self.back.flush().unwrap();
-        std::mem::take(self.back.get_mut())
-    }
+    out: Deflater,
+    back: Inflater,
 }
 
 /// Values per seat per turn, for the median, the 99th percentile and the
@@ -134,6 +102,10 @@ struct Spread(Vec<u64>);
 impl Spread {
     fn add(&mut self, v: u64) {
         self.0.push(v);
+    }
+
+    fn total(&self) -> u64 {
+        self.0.iter().sum()
     }
 
     fn summary(&self) -> [u64; 3] {
@@ -161,7 +133,7 @@ struct Figures {
 
 fn sent(enc: Encoding, deflate: &mut Deflate, bytes: &[u8]) -> Vec<u8> {
     if enc.deflated() {
-        deflate.compress(bytes)
+        deflate.out.deflate(bytes).unwrap()
     } else {
         bytes.to_vec()
     }
@@ -181,7 +153,7 @@ fn measure(case: &Case) -> (Vec<Figures>, usize) {
     // Each seat's stream, both ends, by encoding.
     let mut streams: Vec<Vec<Deflate>> = ENCODINGS
         .iter()
-        .map(|_| (0..seats).map(|_| Deflate::new()).collect())
+        .map(|_| (0..seats).map(|_| Deflate::default()).collect())
         .collect();
     let mut last: Vec<TurnMessage> = game.messages();
     // Each seat's last 50 messages, as postcard, with the events of their
@@ -230,7 +202,7 @@ fn measure(case: &Case) -> (Vec<Figures>, usize) {
                 f.change.add(wire.len() as u64);
                 let t = Instant::now();
                 let plain = if enc.deflated() {
-                    stream.decompress(&wire)
+                    stream.back.inflate(&wire).unwrap()
                 } else {
                     wire
                 };
@@ -248,16 +220,16 @@ fn measure(case: &Case) -> (Vec<Figures>, usize) {
                 }
                 let events = enc.encode(&change.events);
                 f.events
-                    .add(sent(enc, &mut Deflate::new(), &events).len() as u64);
+                    .add(sent(enc, &mut Deflate::default(), &events).len() as u64);
                 if turn % 10 == 0 {
                     let whole = enc.encode(m);
                     f.whole
-                        .add(sent(enc, &mut Deflate::new(), &whole).len() as u64);
+                        .add(sent(enc, &mut Deflate::default(), &whole).len() as u64);
                 }
                 for (c, spread) in behind.iter().zip([&mut f.behind_10, &mut f.behind_50]) {
                     if let Some(c) = c {
                         let bytes = enc.encode(c);
-                        spread.add(sent(enc, &mut Deflate::new(), &bytes).len() as u64);
+                        spread.add(sent(enc, &mut Deflate::default(), &bytes).len() as u64);
                     }
                 }
             }
@@ -306,6 +278,7 @@ fn report(name: &str, run: usize, turns: usize, figures: &[Figures]) {
         eprintln!("  {}:", enc.name());
         eprintln!("    whole message, bytes: {}", b(&f.whole));
         eprintln!("    change, bytes: {}", b(&f.change));
+        eprintln!("    changes of all seats, bytes: {}", f.change.total());
         eprintln!("    events, bytes: {}", b(&f.events));
         eprintln!(
             "    change, kB a second at 300 ms a turn: {}",

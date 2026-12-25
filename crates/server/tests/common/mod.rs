@@ -7,6 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use soundrts_protocol::game::Inflater;
 use soundrts_protocol::*;
 use soundrts_server::{ServerConfig, ServerHandle};
 use tokio::net::TcpStream;
@@ -107,6 +108,7 @@ pub enum Frame {
 pub struct Client {
     ws: WebSocketStream<MaybeTlsStream<TcpStream>>,
     pub login: Login,
+    inflater: Inflater,
 }
 
 impl Client {
@@ -122,6 +124,7 @@ impl Client {
         Client {
             ws,
             login: login("nobody"),
+            inflater: Inflater::default(),
         }
     }
 
@@ -146,6 +149,7 @@ impl Client {
         let mut c = Client {
             ws,
             login: login("nobody"),
+            inflater: Inflater::default(),
         };
         c.send(ClientMsg::Hello {
             protocol: PROTOCOL_VERSION,
@@ -221,6 +225,14 @@ impl Client {
             .expect("sends");
     }
 
+    /// Pings the server, which answers with the same bytes.
+    pub async fn ping(&mut self, bytes: &[u8]) {
+        self.ws
+            .send(Message::Ping(bytes.to_vec().into()))
+            .await
+            .expect("sends");
+    }
+
     /// The next message; fails the test if none comes in time. Pings and
     /// binary frames do not count.
     pub async fn recv(&mut self) -> ServerMsg {
@@ -237,6 +249,10 @@ impl Client {
                         .unwrap_or_else(|e| panic!("cannot read {text}: {e}"));
                 }
                 Message::Close(_) => panic!("{}: connection closed", self.login),
+                // The frames after it are compressed against it.
+                Message::Binary(bytes) => {
+                    self.inflater.inflate(&bytes).expect("decompresses");
+                }
                 _ => {}
             }
         }
@@ -257,7 +273,10 @@ impl Client {
                             .unwrap_or_else(|e| panic!("cannot read {text}: {e}")),
                     ));
                 }
-                Message::Binary(bytes) => return Some(Frame::Binary(bytes.to_vec())),
+                Message::Binary(bytes) => {
+                    let frame = self.inflater.inflate(&bytes);
+                    return Some(Frame::Binary(frame.expect("decompresses")));
+                }
                 Message::Close(_) => return None,
                 _ => {}
             }

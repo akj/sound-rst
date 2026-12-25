@@ -1190,12 +1190,11 @@ fn units_replaced_count_against_the_events_a_game_tells() {
     let (server, mut stream, mut g, mut last) = doctored_game(&mut h);
     let a = peasant(&last);
     let from = h.utterances().len();
-    // Seventy turns at once, each replacing a thousand units by a
-    // thousand the player is told of: more than a game tells.
+    // Seventy turns at once, each replacing a thousand units: more than a
+    // game tells.
     for turn in 0..70 {
-        let first = 1000 * turn;
         send_doctored(&h, &server, &mut stream, &mut last, |m| {
-            replace_others(m, &a, 500_000 + first, 1_000_000 + first, 1000);
+            replace_by_one(m, &a, 500_000 + 1000 * turn, 1_000_000 + turn, 1000);
         });
     }
     // The most kept, read once the frames of each pass are taken and
@@ -1222,20 +1221,14 @@ fn units_replaced_count_against_the_events_a_game_tells() {
     );
 }
 
-/// Makes `m` replace one of its player's units, `n` times, by units it
-/// tells of.
-fn flood(m: &mut TurnMessage, n: u32) {
-    let seat = m.seat;
-    let mine = m.perceived.iter().find(|e| e.player == Some(seat));
-    let old = mine.expect("a unit of the player").clone();
-    let new = clones(&old, 2_000_000, n);
-    let replaced = new.iter().map(|e| Event::Replaced {
-        old: old.id,
-        new: e.id,
-    });
-    m.events.extend(replaced);
-    m.perceived.extend(new);
-    m.perceived.sort_by_key(|e| e.id);
+/// Makes `m` replace `n` units, from the id `first_old` on, all by one unit
+/// like `like`, of the id `new`: many replacements in few bytes.
+fn replace_by_one(m: &mut TurnMessage, like: &KnownEntity, first_old: u32, new: u32, n: u32) {
+    replace_others(m, like, first_old, new, 1);
+    m.events.extend((1..n).map(|i| Event::Replaced {
+        old: EntityId(first_old + i),
+        new: EntityId(new),
+    }));
 }
 
 /// More replacements than a game tells, in the first message of a
@@ -1249,7 +1242,8 @@ fn a_watcher_first_told_more_replacements_than_a_game_tells_does_not_play() {
     let SeatFrame::Whole(m) = &mut frames[2] else {
         panic!("a whole message");
     };
-    flood(m, 66_000);
+    let mine = peasant(m);
+    replace_by_one(m, &mine, 500_000, 2_000_000, 66_000);
     frames.push(stream.end());
     let frames: Vec<Vec<u8>> = frames.into_iter().map(encoded).collect();
     assert!(play_stream(&mut h, &frames), "not refused");
@@ -1274,7 +1268,8 @@ fn a_watcher_returned_to_another_player_with_more_replacements_than_a_game_tells
     let SeatFrame::Whole(mut other) = stream.follow(1) else {
         panic!("a whole message");
     };
-    flood(&mut other, 66_000);
+    let theirs = peasant(&other);
+    replace_by_one(&mut other, &theirs, 500_000, 2_000_000, 66_000);
     let mut back = stream.opening(map, Speed::Normal);
     back[2] = SeatFrame::Whole(other);
     let encode = |frames: Vec<SeatFrame>| frames.into_iter().map(encoded).collect::<Vec<_>>();

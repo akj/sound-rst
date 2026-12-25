@@ -17,7 +17,9 @@
 //!
 //! On a server, the start, each message, change and end travel as one
 //! binary WebSocket frame each, a [`SeatFrame`], beside the lobby's JSON
-//! text frames; a command travels as one binary frame from the client.
+//! text frames. The server's frames to one client are compressed as one
+//! stream ([`Deflater`], [`Inflater`]). A command travels as one binary
+//! frame from the client, a few bytes and not compressed.
 //!
 //! Each is encoded with postcard, a compact binary form of serde's data
 //! model: field values in order, integers as variable-length numbers, no
@@ -25,10 +27,10 @@
 //! keeps JSON. Measured on whole games (`tests/stream_measure.rs`), a
 //! player hosting 15 other seats of the largest game would send about 6.8
 //! megabits a second of JSON at the 99th percentile, and 0.8 of postcard;
-//! with the WebSocket's per-message compression, 0.37 against 0.23.
+//! compressed, 0.37 against 0.23.
 //!
-//! Decoding takes bytes from a stranger. It refuses more than
-//! [`MAX_GAME_MESSAGE_BYTES`], bytes left over, and anything the encoder
+//! Decoding takes bytes from a stranger. It refuses more bytes than a
+//! message of its kind may have, bytes left over, and anything the encoder
 //! could not have written; it never panics. A list states its length
 //! first, and postcard allocates for no more items than the bytes left
 //! could hold. A seat's frames are checked against the game, in order,
@@ -59,6 +61,15 @@ use crate::{
 /// The largest message of the game stream either side reads: as large as
 /// the lobby's largest, which holds a map.
 pub const MAX_GAME_MESSAGE_BYTES: usize = MAX_MESSAGE_BYTES;
+
+/// The largest [`SeatFrame`], encoded. The largest seen is a whole message
+/// of 67 KB, in a game of 16 players. It is far under
+/// the limit of the other messages because it is cheap to send, compressed,
+/// and takes up to 330 times its bytes when it is decoded.
+pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+mod deflate;
+pub use deflate::{Deflater, Inflater};
 
 mod stream;
 pub use stream::{
@@ -207,12 +218,22 @@ pub enum Role {
 }
 
 pub fn encode_frame(frame: &SeatFrame) -> Result<Vec<u8>, Invalid> {
-    encode(frame)
+    let bytes = encode(frame)?;
+    check_frame(&bytes)?;
+    Ok(bytes)
 }
 
 /// A frame as sent, not yet checked against the game: see [`SeatStream`].
 pub fn decode_frame(bytes: &[u8]) -> Result<SeatFrame, Invalid> {
+    check_frame(bytes)?;
     decode(bytes)
+}
+
+fn check_frame(bytes: &[u8]) -> Result<(), Invalid> {
+    if bytes.len() > MAX_FRAME_BYTES {
+        return Err(Invalid(format!("a frame of {} bytes", bytes.len())));
+    }
+    Ok(())
 }
 
 /// Refuses a speed that is not a finite number above 0, which no

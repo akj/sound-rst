@@ -11,7 +11,8 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use soundrts_protocol::{
     ClientMsg, ContentHash, Login, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Refusal, Rejection,
-    ServerMsg, Wire, game::decode_command,
+    ServerMsg, Wire,
+    game::{Deflater, decode_command},
 };
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
@@ -96,7 +97,7 @@ pub(crate) struct ConnSettings {
 
 pub(crate) enum Outbound {
     Text(Utf8Bytes),
-    /// A frame of a game's stream.
+    /// A frame of a game's stream, not yet compressed.
     Binary(Bytes),
     /// Close the connection after what came before.
     Close,
@@ -239,6 +240,8 @@ pub(crate) async fn serve(
     let maps = Allowance::new(MAX_QUEUED_MAP_BYTES);
     let others = Allowance::new(MAX_QUEUED_BYTES);
     let mut invalid_in_a_row = 0;
+    // Made for the first frame of a game: many clients only chat.
+    let mut deflater = None;
     let mut heard = Instant::now();
     let mut ping = tokio::time::interval_at(crate::game::after(timeouts.ping), timeouts.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -313,7 +316,15 @@ pub(crate) async fn serve(
             out = rx.recv() => {
                 let msg = match out {
                     Some(Outbound::Text(text)) => Message::Text(text),
-                    Some(Outbound::Binary(bytes)) => Message::Binary(bytes),
+                    Some(Outbound::Binary(bytes)) => {
+                        match deflater.get_or_insert_with(Deflater::default).deflate(&bytes) {
+                            Ok(sent) => Message::Binary(sent.into()),
+                            Err(e) => {
+                                warn!(conn, error = %e, "cannot compress a frame; disconnecting");
+                                break;
+                            }
+                        }
+                    }
                     Some(Outbound::Close) | None => {
                         close(&mut ws).await;
                         break;

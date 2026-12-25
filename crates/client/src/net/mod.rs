@@ -100,6 +100,10 @@ pub struct Seated {
 /// sends one a turn: a server that sends more is not playing a game.
 pub const MAX_QUEUED_FRAMES: usize = 1024;
 
+/// The most bytes of those frames, encoded. As many turns of the busiest
+/// game measured take about 1.1 MB.
+pub const MAX_QUEUED_FRAME_BYTES: usize = 2 * 1024 * 1024;
+
 /// A frame of the game's stream as it came: decoded, or why it could not
 /// be.
 pub type Incoming = Result<Box<SeatFrame>, Invalid>;
@@ -111,6 +115,8 @@ pub struct GameLink {
     /// The frames received and not taken by the game yet, in order. At
     /// most [`MAX_QUEUED_FRAMES`].
     pub frames: VecDeque<Incoming>,
+    /// The encoded bytes of the frames received since none waited.
+    queued_bytes: usize,
     /// The game is over for this player: the server said so, and they are
     /// back in the lobby.
     pub ended: bool,
@@ -122,6 +128,7 @@ impl GameLink {
         GameLink {
             you,
             frames: VecDeque::new(),
+            queued_bytes: 0,
             ended: false,
         }
     }
@@ -212,7 +219,7 @@ impl Net {
     fn handle(&mut self, cx: &mut Client, event: NetEvent) {
         match event {
             NetEvent::Msg(m) => self.handle_msg(cx, m),
-            NetEvent::Frame(f) => self.handle_frame(cx, f),
+            NetEvent::Frame(f, bytes) => self.handle_frame(cx, f, bytes),
             NetEvent::Closed(reason) => {
                 cx.log.info(format!("connection closed: {reason}"));
                 if self.closed.is_none() {
@@ -387,13 +394,13 @@ impl Net {
     /// A frame of a game's stream. The seat starts the game; the start of
     /// a game that did not start is said; any other frame waits for the
     /// game, which checks it.
-    fn handle_frame(&mut self, cx: &mut Client, frame: Incoming) {
+    fn handle_frame(&mut self, cx: &mut Client, frame: Incoming, bytes: usize) {
         let frame = match frame {
             Ok(f) => f,
             Err(e) => {
                 cx.log
                     .warning(format!("a frame of the game cannot be read: {e}"));
-                return self.for_the_game(cx, Err(e));
+                return self.for_the_game(cx, Err(e), bytes);
             }
         };
         match *frame {
@@ -425,17 +432,21 @@ impl Net {
                     .warning(format!("the game did not start: {refusal:?}"));
                 cx.news(News::new(Category::System, words::not_started(&refusal)));
             }
-            other => self.for_the_game(cx, Ok(Box::new(other))),
+            other => self.for_the_game(cx, Ok(Box::new(other)), bytes),
         }
     }
 
     /// Keeps a frame for the game being played.
-    fn for_the_game(&mut self, cx: &mut Client, frame: Incoming) {
+    fn for_the_game(&mut self, cx: &mut Client, frame: Incoming, bytes: usize) {
         let Some(game) = &mut self.game else {
             cx.log.warning("a frame of a game while no game is played");
             return;
         };
-        if game.frames.len() >= MAX_QUEUED_FRAMES {
+        if game.frames.is_empty() {
+            game.queued_bytes = 0;
+        }
+        game.queued_bytes += bytes;
+        if game.frames.len() >= MAX_QUEUED_FRAMES || game.queued_bytes > MAX_QUEUED_FRAME_BYTES {
             return self.give_up(cx, TooMany("frames ahead of the game"));
         }
         game.frames.push_back(frame);

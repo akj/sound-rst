@@ -141,7 +141,7 @@ fn a_server_that_floods_the_client_waits_for_it() {
                 got += 1;
             }
             Some(NetEvent::Closed(r)) => panic!("closed after {got}: {r}"),
-            Some(NetEvent::Frame(f)) => panic!("a frame after {got}: {f:?}"),
+            Some(NetEvent::Frame(f, _)) => panic!("a frame after {got}: {f:?}"),
             None => {
                 assert!(Instant::now() < deadline, "{got} messages read");
                 std::thread::sleep(Duration::from_millis(1));
@@ -149,6 +149,33 @@ fn a_server_that_floods_the_client_waits_for_it() {
         }
     }
     const { assert!(EVENT_QUEUE < TOTAL) };
+}
+
+#[test]
+fn a_frame_that_cannot_be_decompressed_ends_the_connection() {
+    let addr = bad_server(|mut ws| async move {
+        // The last block of a stream, then a message like any other.
+        for m in [
+            Message::Binary(vec![3, 0].into()),
+            Message::Text(line(1).to_json().into()),
+        ] {
+            ws.send(m).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    });
+    let (mut conn, _) = conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let event = loop {
+        if let Some(event) = conn.poll() {
+            break event;
+        }
+        assert!(Instant::now() < deadline, "nothing came");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let why = "cannot read a message from the server: the compressed stream ends";
+    assert_eq!(event, NetEvent::Closed(why.into()));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(conn.poll(), None);
 }
 
 #[test]

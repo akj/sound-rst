@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use soundrts_world::{GameEnd, GameStart, PlayerId, Rules, SquareId, TurnMessage};
 
-use super::{Role, RulesHash, SeatFrame, encode};
+use super::{Role, RulesHash, SeatFrame, check_frame, encode};
 use crate::{
     ClockChange, Invalid, Login, MapHash, SeatChange, SeatToken, SlotIndex, Speed, StopReason,
 };
@@ -235,7 +235,9 @@ impl SeatStream {
                 if m.time < last.time {
                     return invalid("a turn back in time");
                 }
-                encode(&m).map_err(|e| Invalid(format!("a turn: {}", e.0)))?;
+                encode(&m)
+                    .and_then(|whole| check_frame(&whole))
+                    .map_err(|e| Invalid(format!("a turn: {}", e.0)))?;
                 let m = Arc::new(m);
                 self.stage = Stage::Playing(Arc::clone(&m));
                 Checked::Turn(m)
