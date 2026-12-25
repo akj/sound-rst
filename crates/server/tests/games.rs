@@ -1293,10 +1293,9 @@ async fn hostile_start_texts_and_commands_are_refused_without_a_panic() {
     let mut clients = clients(addr, &["andrew"]).await;
     room(&mut clients, 1).await;
 
-    // A text over the loaders' limit cannot be read at all.
-    let too_long = "x".repeat(soundrts_world::defs::MAX_TEXT_BYTES + 1);
-    let json = format!(r#"{{"type":"start","texts":{{"rules":"{too_long}","ai":"","map":""}}}}"#);
-    clients[0].send_text(&json).await;
+    // A text that is not compressed cannot be read at all.
+    let json = r#"{"type":"start","texts":{"rules":"def footman","ai":"","map":""}}"#;
+    clients[0].send_text(json).await;
     clients[0].skip_to(&refused(Refusal::Invalid)).await;
 
     // Texts cut and scrambled are refused or built, never a crash.
