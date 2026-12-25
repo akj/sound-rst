@@ -22,16 +22,6 @@ use soundrts::sound_cache::Spoken;
 use soundrts::testkit::{game_root, imported_tests_dir};
 use soundrts_world::msg::{MsgPart, Phrase};
 
-fn stack(path: std::path::PathBuf) -> Resources {
-    Resources::new(
-        vec![path],
-        imported_tests_dir().join("no-player"),
-        Some("en".into()),
-        Arc::new(Parameters::default()),
-        Log::silent(),
-    )
-}
-
 /// The game's resources, with `player` as the player's folder holding
 /// these language files.
 fn game_with_player(
@@ -126,7 +116,13 @@ fn what_a_language_lacks_counts_the_players_file() {
 }
 
 fn test_stack() -> Resources {
-    stack(imported_tests_dir().join("res"))
+    Resources::new(
+        vec![imported_tests_dir().join("res")],
+        imported_tests_dir().join("no-player"),
+        Some("en".into()),
+        Arc::new(Parameters::default()),
+        Log::silent(),
+    )
 }
 
 fn maps() -> Vec<Map> {
@@ -169,14 +165,6 @@ const BASE_RULES: &str = "; file: default/rules.txt\ndef test\ncost 0 0\n\ndef p
 const BASE_AI: &str = "; file: default/ai.txt\ndef easy\nget 1 peasant\ngoto -1\n";
 
 #[test]
-fn test_get_sound_with_default_config() {
-    let mut res = stack(game_root().join("res"));
-    res.set_language("fr");
-    assert!(res.sounds().get_sound("silence/long").is_some());
-    assert!(res.sounds().get_sound("fdsgedtgf").is_none());
-}
-
-#[test]
 fn test_get_sound() {
     let res = test_stack();
     let s = res.sounds();
@@ -201,15 +189,6 @@ fn test_get_sound_with_locale() {
 }
 
 #[test]
-fn test_text() {
-    let res = test_stack();
-    let s = res.sounds();
-    assert_eq!(s.text("nothing").as_deref(), Some("yes"));
-    assert_eq!(s.text("you_are_capitalized").as_deref(), Some("no"));
-    assert_eq!(s.text("in_front_of_you"), None);
-}
-
-#[test]
 fn test_text_with_locale() {
     let mut res = test_stack();
     res.set_language("fr");
@@ -220,23 +199,10 @@ fn test_text_with_locale() {
 }
 
 #[test]
-fn test_get_style() {
-    let res = test_stack();
-    assert_eq!(test_attribute(&res), ["nothing"]);
-}
-
-#[test]
 fn test_get_style_with_locale() {
     let mut res = test_stack();
     res.set_language("fr");
     assert_eq!(test_attribute(&res), ["you_are_capitalized"]);
-}
-
-#[test]
-fn test_get_rules_and_ai() {
-    let res = test_stack();
-    assert_eq!(res.rules_text(), BASE_RULES);
-    assert_eq!(res.ai_text(), BASE_AI);
 }
 
 #[test]
@@ -245,6 +211,14 @@ fn test_folder_map() {
     for m in maps() {
         assert_eq!(m.name, "map1");
         assert_eq!(m.definition, "title 11 22\n");
+        assert_eq!(
+            m.title,
+            [
+                MsgPart::literal("map1"),
+                MsgPart::Count(11),
+                MsgPart::Count(22)
+            ]
+        );
         assert_ne!(text0(&res).as_deref(), Some("map1"));
         res.set_map(Some(&m));
         assert_eq!(

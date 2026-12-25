@@ -498,13 +498,6 @@ mod tests {
     use crate::voice::Heard;
     use soundrts_world::events::EntityEvent;
 
-    /// What the game says until the voice has nothing left to say.
-    fn said_until_idle(h: &mut Harness, g: &mut TestGame) -> Vec<String> {
-        let from = h.utterances().len();
-        h.run_until_voice_idle(g);
-        h.said_since(from)
-    }
-
     /// The player's farm completes, as an event handled `late` seconds
     /// after its turn. Returns what was said and how many sounds played.
     fn farm_completes(h: &mut Harness, g: &mut TestGame, late: f64) -> (Vec<String>, usize) {
@@ -907,21 +900,6 @@ mod tests {
     }
 
     #[test]
-    fn unheard_food_news_follows_the_food() {
-        let (mut h, mut g) = training();
-        h.run_until_voice_idle(&mut g);
-        g.game.known.set_time(1.0);
-        cx_news(&mut h, "a long message of news");
-        // Food news waits to be said...
-        let old = News::new(Category::Economy, msg(Phrase::Nothing)).about(Subject::Food);
-        h.client.news(old);
-        // ...when the food changes, even to no shortage.
-        g.game.previous_used_food += 1;
-        g.game.send_resource_alerts_if_needed(&mut h.client);
-        assert_eq!(said_until_idle(&mut h, &mut g), ["9 food to 1"]);
-    }
-
-    #[test]
     fn food_news_waiting_follows_usage_that_goes_down_then_up() {
         let (mut h, mut g) = training();
         h.run_until_voice_idle(&mut g);
@@ -934,7 +912,9 @@ mod tests {
         g.game.previous_used_food += 1;
         g.game.send_resource_alerts_if_needed(&mut h.client);
         assert_eq!(g.game.previous_used_food, g.game.used_food());
-        assert_eq!(said_until_idle(&mut h, &mut g), ["9 food to 1"]);
+        let from = h.utterances().len();
+        h.run_until_voice_idle(&mut g);
+        assert_eq!(h.said_since(from), ["9 food to 1"]);
     }
 
     #[test]

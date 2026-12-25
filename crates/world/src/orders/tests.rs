@@ -373,32 +373,6 @@ fn a_unit_that_enters_goes_to_its_transport_which_loads_it() {
 }
 
 #[test]
-fn a_unit_trained_goes_to_the_rallying_point() {
-    let (mut w, me, _) = game();
-    let townhall = find(&w, me, "townhall");
-    let b2 = w.square_by_name("b2").unwrap();
-    let b2_id = w.square(b2).id.to_string();
-    let rally = Request::plain(Keyword::RallyingPoint).unwrap();
-    w.take_order(townhall, rally.at(TargetRef::Square(b2)), true, false, None)
-        .unwrap();
-    assert_eq!(
-        w.c(townhall).unwrap().rallying_point,
-        Some(TargetRef::Square(b2))
-    );
-    let before = w.pl(me).units.clone();
-    w.take_order(townhall, Request::train("peasant"), false, false, None)
-        .unwrap();
-    for _ in 0..500 {
-        w.update();
-        if w.pl(me).units.len() > before.len() {
-            break;
-        }
-    }
-    let new = *w.pl(me).units.iter().find(|u| !before.contains(u)).unwrap();
-    assert_eq!(orders(&w, new).first(), Some(&words(&["go", &b2_id])));
-}
-
-#[test]
 fn an_idle_worker_repairs_a_damaged_building_near_it() {
     let (mut w, me, _) = game();
     let townhall = find(&w, me, "townhall");

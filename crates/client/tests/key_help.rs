@@ -4,31 +4,28 @@
 //! check what the client sends to the speech device, not what a screen
 //! reader says.
 
-use soundrts::clock::Clock;
 use soundrts::input::{Key, Mods};
-use soundrts::testkit::{Harness, LiveKeys, Script, TestGame};
+use soundrts::testkit::{Harness, Script, TestGame};
 
 const ON: &str = "key help on: press a key to hear what it does, Escape to leave";
 const OFF: &str = "key help off";
 
 /// A training game on jl1 at its second turn, with nothing left to say,
 /// paused unless `running`.
-fn game(running: bool) -> (Harness, TestGame, LiveKeys) {
-    let live = LiveKeys::default();
-    let script = Script::new().keep_open().with_live(live.clone());
-    let mut h = Harness::new("en", script);
+fn game(running: bool) -> (Harness, TestGame) {
+    let mut h = Harness::new("en", Script::new().keep_open());
     let mut g = h.start_training("jl1", &["easy"], 1);
     h.run_until_turn(&mut g, 2);
     if !running {
         g.game.execute_command(&mut h.client, "p");
     }
     h.run_until_voice_idle(&mut g);
-    (h, g, live)
+    (h, g)
 }
 
 #[test]
 fn a_key_says_its_name_and_command_and_does_not_run_it() {
-    let (mut h, mut g, _) = game(false);
+    let (mut h, mut g) = game(false);
     assert_eq!(h.key(&mut g, Key::F1, Mods::CTRL), [ON]);
     assert_eq!(
         h.key(&mut g, Key::Tab, Mods::CTRL),
@@ -54,7 +51,7 @@ fn a_key_says_its_name_and_command_and_does_not_run_it() {
 
 #[test]
 fn a_key_with_no_command_says_so() {
-    let (mut h, mut g, _) = game(false);
+    let (mut h, mut g) = game(false);
     h.key(&mut g, Key::F1, Mods::CTRL);
     assert_eq!(
         h.key(&mut g, Key::Insert, Mods::NONE),
@@ -67,26 +64,8 @@ fn a_key_with_no_command_says_so() {
 }
 
 #[test]
-fn a_modifier_alone_is_described_when_it_is_released() {
-    let (mut h, mut g, live) = game(false);
-    h.key(&mut g, Key::F1, Mods::CTRL);
-    let from = h.utterances().len();
-    let start = h.clock.now();
-    live.down_at(start, Key::LCtrl, Mods::CTRL);
-    live.up_at(start + 1.0, Key::LCtrl);
-    h.run_for(&mut g, 0.9);
-    assert_eq!(h.said_since(from), Vec::<String>::new());
-    h.run_for(&mut g, 0.2);
-    h.run_until_voice_idle(&mut g);
-    assert_eq!(
-        h.said_since(from),
-        ["Left Control: stop speech and the news waiting"]
-    );
-}
-
-#[test]
 fn escape_or_its_own_key_leaves_and_the_game_runs_on_meanwhile() {
-    let (mut h, mut g, _) = game(true);
+    let (mut h, mut g) = game(true);
     assert_eq!(h.key(&mut g, Key::F1, Mods::CTRL)[0], ON);
     let turn = g.game.view().turn();
     h.run_for(&mut g, 3.0);

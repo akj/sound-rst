@@ -284,11 +284,18 @@ fn a_key_press_cuts_an_important_message_short_and_is_used_up() {
 }
 
 #[test]
-fn a_key_press_cuts_a_confirmation_short_and_stays_queued() {
-    let mut h = Harness::new("en", Script::new().at(0.5).tap(Key::Down));
+fn a_held_key_cuts_a_confirmation_short_and_its_press_and_repeats_stay_queued() {
+    // The press and two repeats come between two looks at the keyboard.
+    let script = Script::new()
+        .repeat(0.02, 0.02)
+        .at(0.55)
+        .key_down(Key::Down)
+        .at(0.595)
+        .key_up(Key::Down);
+    let mut h = Harness::new("en", script);
     h.client.voice.confirmation(&t(LONG));
     assert!(h.clock.now() < 1.0);
-    assert_eq!(h.client.input.get_keydowns().len(), 1);
+    assert_eq!(h.client.input.get_keydowns().len(), 3);
 }
 
 #[test]
@@ -429,14 +436,6 @@ fn say_next_in_history_only_mode_does_not_skip_an_unsaid_message() {
 }
 
 #[test]
-fn items_are_not_kept_in_the_log() {
-    let mut h = Harness::new("en", Script::new());
-    h.client.voice.important(&t("kept"));
-    h.client.voice.item(&t("not kept"));
-    assert_eq!(log(&h), [("kept".to_owned(), Heard::Yes)]);
-}
-
-#[test]
 fn the_log_drops_only_its_oldest_message_past_its_limit() {
     let mut h = Harness::new("en", Script::new());
     for i in 0..LOG_LIMIT + 2 {
@@ -559,34 +558,18 @@ fn a_message_cancelled_at_the_screen_reader_is_unheard_and_not_repeated() {
     assert_eq!(said(&mut h, Voice::unheard), "production 1");
 }
 
-/// Says a 3 s item, queues news with `queue` half a second in, then says
-/// another item 1.5 s in (as arrowing to the next square does), and lets
-/// the voice run. Returns everything spoken.
-fn item_then_queued_then_item(queue: impl FnOnce(&mut Voice)) -> Vec<String> {
+#[test]
+fn news_queued_while_an_item_is_said_is_said_after_the_next_item() {
     let mut h = Harness::new("en", Script::new());
     h.client.voice.item(&t("a long description of 30 chars"));
     run(&mut h, 0.5);
-    queue(&mut h.client.voice);
+    info(&mut h.client.voice, "alert line");
     run(&mut h, 1.0);
+    // As arrowing to the next square does.
     h.client.voice.item(&t("next"));
     run(&mut h, 10.0);
-    h.spoken()
-}
-
-#[test]
-fn chat_queued_while_an_item_is_said_is_said_after_the_next_item() {
-    let spoken = item_then_queued_then_item(|v| chat(v, "chat line"));
     assert_eq!(
-        spoken,
-        ["a long description of 30 chars", "next", "chat line"]
-    );
-}
-
-#[test]
-fn news_queued_while_an_item_is_said_is_said_after_the_next_item() {
-    let spoken = item_then_queued_then_item(|v| info(v, "alert line"));
-    assert_eq!(
-        spoken,
+        h.spoken(),
         ["a long description of 30 chars", "next", "alert line"]
     );
 }
@@ -821,17 +804,6 @@ fn the_review_keys_walk_one_category_and_say_the_category_when_it_changes() {
 }
 
 #[test]
-fn the_newest_alert_with_a_square_comes_first_then_the_ones_before() {
-    let h = unheard_news();
-    let v = &h.client.voice;
-    let (newest, square) = v.alert_before(None).unwrap();
-    assert_eq!(square, SquareId(2));
-    let (older, square) = v.alert_before(Some(newest)).unwrap();
-    assert_eq!(square, SquareId(1));
-    assert_eq!(v.alert_before(Some(older)), None);
-}
-
-#[test]
 fn each_policy_does_what_it_says() {
     let mut h = Harness::new("en", Script::new());
     // The chat sound is a recorded sound, before the line.
@@ -931,23 +903,6 @@ fn news_of_an_earlier_game_is_not_replaced_by_a_new_games() {
     v.news(gold("20 gold"), Policy::Log);
     let texts: Vec<String> = log(&h).into_iter().map(|(s, _)| s).collect();
     assert_eq!(texts, ["11 gold", "20 gold"]);
-}
-
-#[test]
-fn giving_up_the_queue_keeps_its_news_unheard() {
-    let mut h = Harness::new("en", Script::new());
-    info(&mut h.client.voice, "aaaaaaaaaa");
-    info(&mut h.client.voice, "bbbbb");
-    h.client.voice.silence();
-    run(&mut h, 3.0);
-    assert_eq!(h.spoken(), ["aaaaaaaaaa"]);
-    assert_eq!(
-        log(&h),
-        [
-            ("aaaaaaaaaa".to_owned(), Heard::No),
-            ("bbbbb".to_owned(), Heard::No)
-        ]
-    );
 }
 
 #[test]

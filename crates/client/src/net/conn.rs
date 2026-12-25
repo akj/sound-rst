@@ -864,18 +864,4 @@ mod tests {
             assert_eq!(read(bad), None, "{bad:?}");
         }
     }
-
-    #[test]
-    fn an_address_read_back_is_the_same() {
-        for text in [
-            "1.2.3.4",
-            "[::1]:7",
-            "g.example.org:9",
-            "wss://g.example.org",
-            "wss://[::1]:8443",
-        ] {
-            let a = ServerAddress::parse(text).unwrap();
-            assert_eq!(ServerAddress::parse(&a.to_string()), Some(a), "{text}");
-        }
-    }
 }

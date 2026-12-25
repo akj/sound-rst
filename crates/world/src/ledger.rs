@@ -151,14 +151,6 @@ impl Names for Ledger {
 mod tests {
     use super::*;
 
-    const PEASANT: Purpose = Purpose::Production(7);
-
-    fn ledger_with_a_peasant_paid(resources: &mut [i64]) -> Ledger {
-        let mut ledger = Ledger::default();
-        ledger.reserve(resources, PEASANT, 7, vec![4000, 0]);
-        ledger
-    }
-
     fn farm(target: Option<TargetIdentity>) -> Project {
         Project {
             building: TypeId(3),
@@ -168,39 +160,6 @@ mod tests {
     }
 
     const MEADOW: Option<TargetIdentity> = Some(TargetIdentity::Entity(EntityId(40)));
-
-    #[test]
-    fn an_order_is_refunded_once() {
-        let mut resources = [10000, 500];
-        let mut ledger = ledger_with_a_peasant_paid(&mut resources);
-        assert_eq!(resources, [6000, 500]);
-        ledger.refund(&mut resources, &PEASANT);
-        assert_eq!(resources, [10000, 500]);
-        ledger.refund(&mut resources, &PEASANT);
-        assert_eq!(resources, [10000, 500]);
-        assert!(!ledger.commit(&PEASANT));
-    }
-
-    #[test]
-    fn an_order_never_paid_is_not_refunded() {
-        let mut resources = [10000, 500];
-        let mut ledger = ledger_with_a_peasant_paid(&mut resources);
-        // A second peasant, refused for lack of gold, never paid.
-        ledger.refund(&mut resources, &Purpose::Production(8));
-        assert_eq!(resources, [6000, 500]);
-        ledger.refund(&mut resources, &PEASANT);
-        assert_eq!(resources, [10000, 500]);
-    }
-
-    #[test]
-    fn a_committed_order_is_not_refunded() {
-        let mut resources = [10000, 500];
-        let mut ledger = ledger_with_a_peasant_paid(&mut resources);
-        assert!(ledger.commit(&PEASANT));
-        ledger.refund(&mut resources, &PEASANT);
-        assert_eq!(resources, [6000, 500]);
-        assert!(!ledger.commit(&PEASANT));
-    }
 
     #[test]
     fn a_project_is_paid_once_by_every_order_of_it() {

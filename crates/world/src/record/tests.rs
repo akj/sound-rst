@@ -109,7 +109,7 @@ fn play(turns: u64) -> (Host, Vec<u64>) {
     (host, digests)
 }
 
-/// Replays a record, with the digest after each step, from 0 steps.
+/// Replays a record, with the digest after each step.
 fn replay(record: &Record) -> Result<(Host, Vec<u64>), ReplayError> {
     let mut digests = Vec::new();
     let host = Host::replay(record, |h| {
@@ -120,27 +120,15 @@ fn replay(record: &Record) -> Result<(Host, Vec<u64>), ReplayError> {
 }
 
 #[test]
-fn a_recorded_game_replays_to_the_same_digest_at_every_turn() {
-    let (original, digests) = play(400);
-    let record = original.record();
-    assert_eq!(record.turns_run(), 400);
-    assert!(record.turns().len() > 10, "{:?}", record.turns().len());
-    let (replayed, replayed_digests) = replay(record).unwrap();
-    assert_eq!(replayed_digests, digests[1..]);
-    // The commands of turn 400 are queued, cheats taken at once.
-    assert_eq!(replayed.world().digest_u64(), original.world().digest_u64());
-    assert_eq!(replayed.record(), record);
-}
-
-#[test]
 fn a_game_loaded_tells_what_the_saved_one_told_and_plays_on_the_same() {
     // Saved after 305 turns: turn 305 has an at-once cheat already
     // taken and orders waiting.
-    let (mut original, _) = play(305);
+    let (mut original, digests) = play(305);
     let me = original.seats()[0];
     let saved = Record::read(&original.record().to_bytes()).unwrap();
     assert_eq!(saved.1, Completeness::Whole);
-    let (mut loaded, _) = replay(&saved.0).unwrap();
+    let (mut loaded, replayed) = replay(&saved.0).unwrap();
+    assert_eq!(replayed, digests[1..], "every turn replayed");
     assert_eq!(loaded.message(me), original.message(me));
     for turn in 305..420 {
         if turn > 305 {

@@ -430,35 +430,6 @@ mod tests {
     use crate::clock::ManualClock;
     use crate::testkit::{Script, down, press};
 
-    fn keys(input: &Input) -> Vec<Key> {
-        input.get_keydowns().into_iter().map(|e| e.key).collect()
-    }
-
-    #[test]
-    fn a_held_key_repeats_as_the_system_repeats_it() {
-        let clock = Rc::new(ManualClock::new());
-        let script = Script::new()
-            .repeat(0.3, 0.2)
-            .key_down(Key::Down)
-            .at(0.95)
-            .key_up(Key::Down);
-        let input = Input::new(Box::new(script.source()), clock.clone());
-        assert_eq!(input.get_keydowns(), vec![down(Key::Down)]);
-        clock.advance(0.29);
-        assert!(input.get_keydowns().is_empty());
-        clock.advance(0.01);
-        assert_eq!(keys(&input), vec![Key::Down]);
-        clock.advance(0.45);
-        // Repeats at 0.5 and 0.7.
-        assert_eq!(keys(&input), vec![Key::Down, Key::Down]);
-        clock.advance(0.5);
-        // A repeat at 0.9, then the release at 0.95 ends them.
-        assert_eq!(keys(&input), vec![Key::Down]);
-        assert!(matches!(input.poll(), Some(Event::KeyUp(_))));
-        clock.advance(1.0);
-        assert!(input.get_keydowns().is_empty());
-    }
-
     #[test]
     fn a_modifier_pressed_alone_is_a_key_when_it_is_released() {
         let clock = Rc::new(ManualClock::new());

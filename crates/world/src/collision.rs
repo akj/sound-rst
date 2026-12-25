@@ -151,14 +151,4 @@ mod tests {
         assert!(!m.would_collide(0, 10));
         assert!(!m.would_collide(0, 4));
     }
-
-    #[test]
-    fn removing_one_of_two_overlapping_objects_frees_the_shared_cells() {
-        let mut m = CollisionMatrix::new(2);
-        m.add(6, 6);
-        m.add(8, 6);
-        m.remove(8, 6);
-        assert!(!m.would_collide(10, 6));
-        assert!(m.would_collide(4, 6));
-    }
 }

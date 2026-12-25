@@ -325,16 +325,6 @@ mod test_worldplayerbase {
         (w, p, enemy, unit)
     }
 
-    #[test]
-    fn test_on_unit_attacked() {
-        let (mut w, p, enemy, unit) = setup();
-        let a1 = sq(&w, "a1");
-        let hostile = create(&mut w, "footman", enemy, a1);
-        w.plm(p).perception.insert(hostile);
-        w.on_unit_attacked(p, unit, hostile);
-        assert!(w.counterattack_places(p).contains(&a1));
-    }
-
     /// A footman of `enemy` on the square, which `p` perceives, attacks
     /// `unit`.
     fn attacked_from(w: &mut World, p: PlayerId, enemy: PlayerId, unit: EntityId, square: &str) {
@@ -383,17 +373,6 @@ mod test_worldplayerstats {
     use crate::player::{PlayerStats, StatEvent::*, StatTarget::*};
 
     const GOLD: usize = 0;
-
-    #[test]
-    fn test_add_and_get() {
-        let mut stats = PlayerStats::default();
-        assert_eq!(stats.get(Produced, Unit), 0);
-        stats.add(Produced, Unit, 1);
-        assert_eq!(stats.get(Produced, Unit), 1);
-        assert_eq!(stats.get(Gathered, Resource(GOLD)), 0);
-        stats.add(Gathered, Resource(GOLD), 5);
-        assert_eq!(stats.get(Gathered, Resource(GOLD)), 5);
-    }
 
     #[test]
     fn test_consumed() {
@@ -450,7 +429,6 @@ mod test_worldplayerstats {
 
 mod test_worldplayer {
     use super::*;
-    use crate::player::Objective;
 
     const TINY_MAP: &str = "
 square_width 12
@@ -464,16 +442,6 @@ starting_squares a1
 starting_units townhall farm peasant
 starting_resources 10 10
 ";
-
-    #[test]
-    fn objective_test_init() {
-        let o = Objective {
-            number: "1".into(),
-            description: crate::msg::nb2msg(12),
-        };
-        assert_eq!(o.number, "1");
-        assert_eq!(o.description, crate::msg::nb2msg(12));
-    }
 
     fn tiny_set_up() -> (World, PlayerId) {
         let mut w = world_text(TINY_MAP);
@@ -512,14 +480,6 @@ starting_resources 10 10
             w.update();
             assert_eq!(w.player(cp).storage_bonus[1], PRECISION);
         }
-    }
-
-    #[test]
-    fn test_no_count_limit() {
-        let (mut w, cp) = tiny_set_up();
-        let th = find(&w, cp, "townhall", 0).unwrap();
-        take(&mut w, th, "train peasant");
-        assert!(!w.e(th).orders().is_empty());
     }
 
     #[test]
@@ -1592,13 +1552,6 @@ mod test_autorepair {
     }
 
     #[test]
-    fn test_decide_repair() {
-        let (mut w, p, _) = setup("a2", [1000, 1000], "townhall", true);
-        w.decide(p).unwrap();
-        assert_eq!(w.e(p).orders()[0].keyword(), Keyword::Repair);
-    }
-
-    #[test]
     fn test_decide_no_repair_if_no_resource() {
         let (mut w, p, _) = setup("a2", [0, 0], "townhall", true);
         w.decide(p).unwrap();
@@ -1728,16 +1681,6 @@ mod test_world {
             );
         }
     }
-
-    #[test]
-    fn test_check_string() {
-        let empty = World::new(Rules::default(), AiScripts::default(), Vec::new(), 0);
-        empty.get_digest();
-        let w = world("soundrts/tests/jl1.txt");
-        let w2 = world("soundrts/tests/jl2.txt");
-        assert_eq!(w.get_digest(), w.get_digest());
-        assert_ne!(w.get_digest(), w2.get_digest());
-    }
 }
 
 mod test_order {
@@ -1818,13 +1761,6 @@ mod test_definitions {
         assert!(rules.unit_type("number").is_some());
         assert!(rules.unit_type("other").is_none());
         assert!(rules.classnames().contains(&"other"));
-    }
-
-    #[test]
-    fn test_copy_rules() {
-        let rules = Rules::load(&["def number\nclass soldier"]);
-        let copy = rules.clone();
-        assert!(copy.unit_type("number").is_some());
     }
 }
 

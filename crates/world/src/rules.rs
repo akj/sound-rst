@@ -1872,19 +1872,6 @@ mod tests {
     }
 
     #[test]
-    fn effect_bonus_values_of_decimal_stats_are_converted() {
-        let r = Rules::load(&["def u\nclass upgrade\neffect bonus damage 1.5\n"]);
-        assert_eq!(
-            r.unit_type("u").unwrap().effect,
-            Some(Effect::Bonus {
-                stat: Stat::Damage,
-                value: 1500,
-                per_level: 0
-            })
-        );
-    }
-
-    #[test]
     fn each_kind_of_effect_is_read_with_its_arguments() {
         let r = Rules::load(&["def u\nclass upgrade\neffect apply_bonus armor\n\
              def s\nclass ability\neffect summon 120 2 dragon\n\

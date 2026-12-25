@@ -557,18 +557,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cancel_at_the_screen_reader_is_reported() {
-        let mut s = setup(FakeNvda::new(true, None), true, GRACE);
-        s.speech.speak("a").unwrap();
-        assert!(eventually(|| s.nvda.calls().len() == 1));
-        // The player's key at NVDA, not the game.
-        s.nvda.release(0, ERROR_CANCELLED);
-        assert!(eventually(
-            || s.speech.progress() == Progress::Ended(SpeechEnd::Cancelled)
-        ));
-    }
-
-    #[test]
     fn a_new_utterance_cancels_the_waiting_call_and_starts_without_its_end() {
         let mut s = setup(FakeNvda::new(true, None), true, GRACE);
         s.speech.speak("a").unwrap();

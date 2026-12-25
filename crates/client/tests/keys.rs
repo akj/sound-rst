@@ -219,16 +219,22 @@ fn newer_news_that_replaces_a_message_the_screen_reader_cancelled_is_not_skipped
 }
 
 #[test]
-fn control_held_with_tab_does_not_silence() {
+fn control_tab_says_a_meadow_without_a_building_order_and_then_the_news_waiting() {
     let (mut h, mut g, live) = game(0.5, 0.1);
     let (from, start) = (h.utterance_log.len(), h.clock.now());
-    live.down_at(start, Key::LCtrl, Mods::CTRL);
-    live.tap_at(start + 0.2, Key::Tab, Mods::CTRL);
-    live.up_at(start + 0.4, Key::LCtrl);
+    three_news(&mut h);
+    live.down_at(start + 0.3, Key::LCtrl, Mods::CTRL);
+    live.tap_at(start + 0.4, Key::Tab, Mods::CTRL);
+    live.up_at(start + 0.5, Key::LCtrl);
     run(&mut h, &mut g, 1.0);
     assert_eq!(
         said(&h, from, start),
-        ["200 <ui/positional_beep> a meadow to the northwest"]
+        [
+            "0 aaaaaaaaaa",
+            "400 <ui/positional_beep> a meadow to the northwest",
+            "2919 bbbbbbbbbb",
+            "3919 cccccccccc"
+        ]
     );
 }
 

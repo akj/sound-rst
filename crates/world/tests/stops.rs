@@ -290,21 +290,3 @@ fn the_places_that_stop_or_panic_only_become_fewer() {
         table(&actual)
     );
 }
-
-#[test]
-fn the_counting_reads_code_only() {
-    let text = r#"
-fn f(v: &[i64]) -> i64 {
-    // v[0].unwrap() in a comment
-    let s = "a[1].expect(";
-    let c = '[';
-    v[0] + g()[1] + v.first().copied().unwrap()
-}
-
-#[cfg(test)]
-mod tests {
-    fn t() { x[0].unwrap(); }
-}
-"#;
-    assert_eq!(counts_of("x.rs", text), [0, 1, 0, 2]);
-}

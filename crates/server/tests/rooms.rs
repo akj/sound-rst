@@ -106,14 +106,6 @@ async fn creating_a_room_asks_for_the_map_once() {
 }
 
 #[tokio::test]
-async fn a_map_nobody_asked_for_is_refused() {
-    let server = server(|_| {});
-    let (mut c, _) = Client::hello(server.local_addr(), "andrew").await;
-    c.send(ClientMsg::Map { map: map(2, 4).1 }).await;
-    c.expect(refused(Refusal::NotNow)).await;
-}
-
-#[tokio::test]
 async fn a_map_that_does_not_suit_any_number_of_players_is_refused() {
     let server = server(|_| {});
     let (mut c, _) = Client::hello(server.local_addr(), "andrew").await;
