@@ -83,7 +83,10 @@ jobs:
       - name: Gather the files of the download
         run: ./scripts/stage-release.ps1 -Name $env:NAME
       - name: Make the zip
-        run: Compress-Archive -Path "dist/${env:NAME}" -DestinationPath "dist/${env:NAME}.zip"
+        working-directory: dist
+        run: |
+          7z a -tzip -mx=9 "${env:NAME}.zip" $env:NAME
+          if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
       # Inno Setup comes with the runner.
       - name: Make the installer
         run: |
@@ -163,11 +166,11 @@ jobs:
           ldd "dist/$NAME/soundrts-server"
       # tar keeps the mark that makes the server a program.
       - name: Make the archive
-        run: tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+        run: XZ_OPT=-9e tar -C dist -cJf "dist/$NAME.tar.xz" "$NAME"
       - uses: actions/upload-artifact@v7
         with:
           name: linux
-          path: dist/${{ env.NAME }}.tar.gz
+          path: dist/${{ env.NAME }}.tar.xz
           if-no-files-found: error
 
   draft:
