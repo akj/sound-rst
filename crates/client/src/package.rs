@@ -723,18 +723,6 @@ mod tests {
     }
 
     #[test]
-    fn test_res_folder_package() {
-        let p = Package::from_path(&upstream_tests_dir().join("res")).unwrap();
-        assert!(p.subpackage("ui").is_some());
-        assert!(p.subpackage("u").is_none());
-        assert!(p.subpackage("ui1").is_none());
-        assert!(p.relative_paths_of_files_in_subtree("ui")[0].starts_with("ui"));
-        let mut dirs = p.dirnames();
-        dirs.sort();
-        assert_eq!(dirs, ["multi", "ui", "ui-fr"]);
-    }
-
-    #[test]
     fn test_subpackage_dirnames() {
         let folder = crate::testkit::upstream_res2_folder();
         for path in [

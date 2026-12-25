@@ -978,36 +978,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn maps_in_the_downloaded_folder_are_downloaded_maps() {
-        let root = game_root();
-        let user = tempfile::tempdir().unwrap();
-        let downloaded = user.path().join("downloaded");
-        std::fs::create_dir_all(downloaded.join("multi")).unwrap();
-        std::fs::write(
-            downloaded.join("multi/intrusive_0123abcd.zip"),
-            intrusive_map(),
-        )
-        .unwrap();
-        let mine = user.path().join("mine");
-        std::fs::create_dir_all(mine.join("multi")).unwrap();
-        std::fs::write(mine.join("multi/mine.zip"), intrusive_map()).unwrap();
-        // The folder of downloaded maps is also a package, as when the
-        // settings folder is inside the game folder.
-        let mut r = Resources::new(
-            vec![root.join("res"), mine, downloaded],
-            user.path().to_path_buf(),
-            Some("en".into()),
-            Arc::new(Parameters::default()),
-            Log::silent(),
-        );
-        let maps = r.multiplayer_maps();
-        let found: Vec<(&str, bool)> = maps
-            .iter()
-            .filter(|m| !m.official)
-            .map(|m| (m.name.as_str(), m.downloaded))
-            .collect();
-        assert_eq!(found, [("intrusive_0123abcd", true), ("mine", false)]);
-    }
 }

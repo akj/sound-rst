@@ -2154,22 +2154,6 @@ starting_resources 100 100
     }
 
     #[test]
-    fn a_purchase_that_asks_for_itself_waits_and_the_computer_plays_on() {
-        // A farm that costs food asks for a farm for its food, and so on.
-        // Its food is full: getting more workers asks for a farm, and the
-        // planning goes too deep.
-        let (mut w, p) = scripted("def easy\nattack\n", "townhall farm 9 peasant");
-        w.rules.unit_type_mut("farm").unwrap().stats.food_cost = 100;
-        for _ in 0..30 {
-            w.update();
-        }
-        let warning = "recursion error with easy; getting its workers";
-        assert_eq!(w.drain_warnings(), [warning; 3]);
-        // It still followed its plan.
-        assert_eq!(w.computer_state(p).constant_attacks, 1);
-    }
-
-    #[test]
     fn a_soldier_inside_a_transport_does_not_stop_the_computer() {
         let (mut w, p) = scripted("def easy\nattack\n", "townhall 2 peasant");
         let a1 = w.square_by_name("a1").unwrap();
@@ -2189,17 +2173,6 @@ starting_resources 100 100
         }
         assert_eq!(w.drain_warnings(), Vec::<String>::new());
         assert_eq!(w.computer_state(p).constant_attacks, 1);
-    }
-
-    #[test]
-    fn an_order_to_a_unit_no_longer_its_own_is_not_given() {
-        let (mut w, p) = scripted("def easy\n", "townhall 2 peasant");
-        let theirs = w.pl(p).units[0];
-        w.plm(p).units.retain(|&u| u != theirs);
-        w.cm(theirs).unwrap().player = None;
-        let before = w.e(theirs).orders().len();
-        assert!(w.door(p).give(theirs, Request::stop(), true).is_ok());
-        assert_eq!(w.e(theirs).orders().len(), before);
     }
 
     #[test]
@@ -2276,18 +2249,6 @@ starting_squares a1
             .copied()
             .find(|&o| f(w.e(o)))
             .unwrap()
-    }
-
-    #[test]
-    fn what_is_no_deposit_it_knows_gets_no_warehouse() {
-        let (mut w, p) = scripted("def easy\n", "townhall 2 peasant");
-        w.update_effect_users_and_workers(p);
-        w.update_perception_and_memory(p).unwrap();
-        let meadow = on_a1(&w, |e| e.is_meadow());
-        let townhall = w.rules.type_id("townhall").unwrap();
-        let not_a_deposit = Mark::of(crate::entity::Target::Entity(meadow));
-        let r = w.door(p).build_a_warehouse_for(&not_a_deposit, townhall);
-        assert!(r.is_ok());
     }
 
     #[test]

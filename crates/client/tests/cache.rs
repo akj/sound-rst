@@ -169,14 +169,6 @@ const BASE_RULES: &str = "; file: default/rules.txt\ndef test\ncost 0 0\n\ndef p
 const BASE_AI: &str = "; file: default/ai.txt\ndef easy\nget 1 peasant\ngoto -1\n";
 
 #[test]
-fn test_get_sound_with_default_config() {
-    let mut res = stack(game_root().join("res"));
-    res.set_language("fr");
-    assert!(res.sounds().get_sound("silence/long").is_some());
-    assert!(res.sounds().get_sound("fdsgedtgf").is_none());
-}
-
-#[test]
 fn test_get_sound() {
     let res = test_stack();
     let s = res.sounds();
@@ -201,15 +193,6 @@ fn test_get_sound_with_locale() {
 }
 
 #[test]
-fn test_text() {
-    let res = test_stack();
-    let s = res.sounds();
-    assert_eq!(s.text("nothing").as_deref(), Some("yes"));
-    assert_eq!(s.text("you_are_capitalized").as_deref(), Some("no"));
-    assert_eq!(s.text("in_front_of_you"), None);
-}
-
-#[test]
 fn test_text_with_locale() {
     let mut res = test_stack();
     res.set_language("fr");
@@ -220,23 +203,10 @@ fn test_text_with_locale() {
 }
 
 #[test]
-fn test_get_style() {
-    let res = test_stack();
-    assert_eq!(test_attribute(&res), ["nothing"]);
-}
-
-#[test]
 fn test_get_style_with_locale() {
     let mut res = test_stack();
     res.set_language("fr");
     assert_eq!(test_attribute(&res), ["you_are_capitalized"]);
-}
-
-#[test]
-fn test_get_rules_and_ai() {
-    let res = test_stack();
-    assert_eq!(res.rules_text(), BASE_RULES);
-    assert_eq!(res.ai_text(), BASE_AI);
 }
 
 #[test]

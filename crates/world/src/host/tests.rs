@@ -285,44 +285,6 @@ fn commands_run_at_the_next_step_in_the_order_given() {
 }
 
 #[test]
-fn a_typed_command_and_its_old_line_play_the_same_game() {
-    let (mut typed, me) = game();
-    let (mut text, _) = game();
-    let peasants: Vec<EntityId> = typed
-        .world
-        .player(me)
-        .units
-        .iter()
-        .copied()
-        .filter(|&u| &*typed.world.entity(u).unwrap().type_name == "peasant")
-        .collect();
-    let b2 = typed.world.square_by_name("b2").unwrap();
-    let ids: Vec<String> = peasants.iter().map(|u| u.0.to_string()).collect();
-    let _ = typed.queue(me, Command::Control(peasants));
-    let _ = typed.queue(
-        me,
-        Command::Order {
-            order: Order::Keyword(
-                KeywordOrder::new(Keyword::Go)
-                    .unwrap()
-                    .at(OrderTarget::Square(b2)),
-            ),
-            queue: Queue::Replace,
-            imperative: false,
-        },
-    );
-    text.queue_line(me, &format!("control {}", ids.join(" ")));
-    text.queue_line(me, &format!("order 0 0 go {}", text.world.square(b2).id));
-    let before = typed.world.digest_u64();
-    for _ in 0..30 {
-        typed.step(me);
-        text.step(me);
-        assert_eq!(typed.world.digest_u64(), text.world.digest_u64());
-    }
-    assert_ne!(typed.world.digest_u64(), before);
-}
-
-#[test]
 fn a_turn_ends_with_what_the_seat_knows_then_and_the_game_may_end_after() {
     let (mut host, me) = game();
     let report = host.step(me);

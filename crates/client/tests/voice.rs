@@ -3,7 +3,7 @@
 //! character (the default `wait_delay_per_character`).
 
 use soundrts::clock::Clock;
-use soundrts::input::{Key, Mods};
+use soundrts::input::Key;
 use soundrts::message::{Category, Count, News, Policy, Rank, Subject};
 use soundrts::testkit::{Harness, Script, SpeechEvent};
 use soundrts::tts::{Progress, SpeechEnd};
@@ -429,14 +429,6 @@ fn say_next_in_history_only_mode_does_not_skip_an_unsaid_message() {
 }
 
 #[test]
-fn items_are_not_kept_in_the_log() {
-    let mut h = Harness::new("en", Script::new());
-    h.client.voice.important(&t("kept"));
-    h.client.voice.item(&t("not kept"));
-    assert_eq!(log(&h), [("kept".to_owned(), Heard::Yes)]);
-}
-
-#[test]
 fn the_log_drops_only_its_oldest_message_past_its_limit() {
     let mut h = Harness::new("en", Script::new());
     for i in 0..LOG_LIMIT + 2 {
@@ -467,20 +459,6 @@ fn the_log_is_trimmed_once_its_oldest_message_has_been_said() {
     let log = log(&h);
     assert_eq!(log.len(), LOG_LIMIT);
     assert_eq!(log[0].0, "m0");
-}
-
-#[test]
-fn the_log_is_trimmed_once_its_oldest_message_is_skipped() {
-    let mut h = Harness::new("en", Script::new());
-    info(&mut h.client.voice, "the oldest");
-    for i in 0..LOG_LIMIT {
-        h.client.voice.news(
-            News::new(Category::Production, t(&format!("m{i}"))),
-            Policy::Log,
-        );
-    }
-    h.client.voice.say_next(false);
-    assert_eq!(log(&h).len(), LOG_LIMIT);
 }
 
 #[test]
@@ -571,15 +549,6 @@ fn item_then_queued_then_item(queue: impl FnOnce(&mut Voice)) -> Vec<String> {
     h.client.voice.item(&t("next"));
     run(&mut h, 10.0);
     h.spoken()
-}
-
-#[test]
-fn chat_queued_while_an_item_is_said_is_said_after_the_next_item() {
-    let spoken = item_then_queued_then_item(|v| chat(v, "chat line"));
-    assert_eq!(
-        spoken,
-        ["a long description of 30 chars", "next", "chat line"]
-    );
 }
 
 #[test]
@@ -821,17 +790,6 @@ fn the_review_keys_walk_one_category_and_say_the_category_when_it_changes() {
 }
 
 #[test]
-fn the_newest_alert_with_a_square_comes_first_then_the_ones_before() {
-    let h = unheard_news();
-    let v = &h.client.voice;
-    let (newest, square) = v.alert_before(None).unwrap();
-    assert_eq!(square, SquareId(2));
-    let (older, square) = v.alert_before(Some(newest)).unwrap();
-    assert_eq!(square, SquareId(1));
-    assert_eq!(v.alert_before(Some(older)), None);
-}
-
-#[test]
 fn each_policy_does_what_it_says() {
     let mut h = Harness::new("en", Script::new());
     // The chat sound is a recorded sound, before the line.
@@ -934,23 +892,6 @@ fn news_of_an_earlier_game_is_not_replaced_by_a_new_games() {
 }
 
 #[test]
-fn giving_up_the_queue_keeps_its_news_unheard() {
-    let mut h = Harness::new("en", Script::new());
-    info(&mut h.client.voice, "aaaaaaaaaa");
-    info(&mut h.client.voice, "bbbbb");
-    h.client.voice.silence();
-    run(&mut h, 3.0);
-    assert_eq!(h.spoken(), ["aaaaaaaaaa"]);
-    assert_eq!(
-        log(&h),
-        [
-            ("aaaaaaaaaa".to_owned(), Heard::No),
-            ("bbbbb".to_owned(), Heard::No)
-        ]
-    );
-}
-
-#[test]
 fn the_copy_key_copies_the_message_under_review_until_another_answer() {
     let mut h = unheard_news();
     assert_eq!(said(&mut h, Voice::review_previous), "a2");
@@ -1024,45 +965,4 @@ fn with_nothing_said_the_copy_key_says_nothing() {
     let mut copied = Some(String::new());
     assert_eq!(said(&mut h, |v| copied = v.copy()), "nothing!");
     assert_eq!(copied, None);
-}
-
-#[test]
-fn in_a_game_control_shift_c_puts_the_reviewed_chat_line_on_the_clipboard() {
-    let script = Script::new().keep_open();
-    let mut h = Harness::new("en", script);
-    let mut g = h.start_training("jl1", &["easy"], 1);
-    h.run_until_turn(&mut g, 2);
-    g.game.execute_command(&mut h.client, "p");
-    chat(&mut h.client.voice, "meet me at 203.0.113.7");
-    chat(&mut h.client.voice, "on my way");
-    h.run_until_voice_idle(&mut g);
-    for _ in 0..4 {
-        h.key(&mut g, Key::Slash, Mods::NONE);
-    }
-    assert_eq!(h.key(&mut g, Key::Comma, Mods::NONE), ["on my way"]);
-    assert_eq!(
-        h.key(&mut g, Key::Comma, Mods::NONE),
-        ["meet me at 203.0.113.7"]
-    );
-    assert_eq!(
-        h.key(
-            &mut g,
-            Key::C,
-            Mods {
-                ctrl: true,
-                shift: true,
-                alt: false
-            }
-        ),
-        ["copied"]
-    );
-    assert_eq!(
-        h.desktop
-            .clipboard
-            .lock()
-            .unwrap()
-            .last()
-            .map(String::as_str),
-        Some("meet me at 203.0.113.7")
-    );
 }

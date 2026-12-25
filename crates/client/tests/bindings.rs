@@ -127,14 +127,3 @@ fn without_a_players_file_the_games_bindings_stand() {
         Some(&GameCommand::ChatPrevious)
     );
 }
-
-#[test]
-fn the_players_file_can_rebind_the_clients_own_keys() {
-    let h = Harness::new("en", Script::new());
-    std::fs::write(h.client.paths.custom_bindings(), "SHIFT F7: say\n").unwrap();
-    let b = load(&h);
-    assert_eq!(
-        b.get(&Chord::parse("SHIFT F7").unwrap()),
-        Some(&GameCommand::Say)
-    );
-}

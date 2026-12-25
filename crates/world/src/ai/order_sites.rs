@@ -190,6 +190,16 @@ fn workers_repair_a_building_site_without_workers() {
 }
 
 #[test]
+fn an_order_to_a_unit_that_changed_sides_is_not_given() {
+    let (mut w, c, you) = game();
+    let s = home(&w, c);
+    let theirs = add(&mut w, "footman", you, s);
+    let go = Request::go(TargetRef::Square(s));
+    w.door(c).give(theirs, go, true).unwrap();
+    assert_eq!(orders(&w, theirs), Vec::<Vec<String>>::new());
+}
+
+#[test]
 fn workers_near_a_deposit_repair_the_warehouse_being_built_there() {
     let (mut w, c, _) = game();
     let s = home(&w, c);

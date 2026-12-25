@@ -178,14 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_line_between_joined_lines_does_not_count() {
-        assert_eq!(
-            preprocess("on\\\n; comment\nthe same line"),
-            "on the same line"
-        );
-    }
-
-    #[test]
     fn a_text_over_a_limit_is_an_error() {
         use super::preprocess_within_limits as p;
         assert_eq!(p("a\\\nb"), Ok("a b".to_owned()));

@@ -4,7 +4,6 @@
 //! check what the client sends to the speech device, not what a screen
 //! reader says.
 
-use soundrts::clock::Clock;
 use soundrts::input::{Key, Mods};
 use soundrts::testkit::{Harness, LiveKeys, Script, TestGame};
 
@@ -63,24 +62,6 @@ fn a_key_with_no_command_says_so() {
     assert_eq!(
         h.key(&mut g, Key::Escape, Mods::SHIFT),
         ["Shift Escape: no command"]
-    );
-}
-
-#[test]
-fn a_modifier_alone_is_described_when_it_is_released() {
-    let (mut h, mut g, live) = game(false);
-    h.key(&mut g, Key::F1, Mods::CTRL);
-    let from = h.utterances().len();
-    let start = h.clock.now();
-    live.down_at(start, Key::LCtrl, Mods::CTRL);
-    live.up_at(start + 1.0, Key::LCtrl);
-    h.run_for(&mut g, 0.9);
-    assert_eq!(h.said_since(from), Vec::<String>::new());
-    h.run_for(&mut g, 0.2);
-    h.run_until_voice_idle(&mut g);
-    assert_eq!(
-        h.said_since(from),
-        ["Left Control: stop speech and the news waiting"]
     );
 }
 

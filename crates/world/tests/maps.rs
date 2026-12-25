@@ -62,18 +62,6 @@ fn multiplayer_maps() -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn every_multiplayer_map_builds() {
-    let rules = joined(&["res/rules.txt"]);
-    let ai = joined(&["res/ai.txt"]);
-    let maps = multiplayer_maps();
-    assert!(maps.len() >= 60, "only {} maps found", maps.len());
-    for m in &maps {
-        let w = build(&rules, &ai, &common::read(m), 0).unwrap_or_else(|e| panic!("{m}: {e}"));
-        assert!(!w.squares.is_empty(), "{m}");
-    }
-}
-
 /// A campaign folder: its rules and AI layers, and its mission maps.
 struct Campaign {
     name: String,
@@ -158,7 +146,9 @@ fn two_player_games_run_200_turns_on_every_multiplayer_map() {
     let rules = joined(&["res/rules.txt"]);
     let ai = joined(&["res/ai.txt"]);
     let mut played = 0;
-    for (i, m) in multiplayer_maps().iter().enumerate() {
+    let maps = multiplayer_maps();
+    assert!(maps.len() >= 60, "only {} maps found", maps.len());
+    for (i, m) in maps.iter().enumerate() {
         let mut w = build(&rules, &ai, &common::read(m), i as i64).unwrap();
         if w.map.nb_players_max < 2 {
             continue;

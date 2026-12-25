@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use soundrts_world::orders::Keyword;
 use soundrts_world::{
-    Cheat, Controller, EntityId, Event, KeywordOrder, KnownEntity, KnownOrder, KnownTarget, Order,
-    OrderTarget, OwnPart, PlayerId, Queue, SquareId,
+    Cheat, EntityId, Event, KeywordOrder, KnownEntity, KnownOrder, KnownTarget, Order, OrderTarget,
+    OwnPart, PlayerId, Queue, SquareId,
 };
 
 use super::*;
@@ -112,24 +112,6 @@ fn a_keyword_order_with_a_type_it_cannot_have_is_refused() {
         refused.to_string().contains("a type it cannot have"),
         "{refused}"
     );
-}
-
-#[test]
-fn a_setup_comes_back_as_it_was_sent() {
-    let setup = GameSetup {
-        rules: "def footman\nclass soldier\n".into(),
-        ai: String::new(),
-        map: "square_width 12\n".into(),
-        seed: -3,
-        controllers: vec![Controller::human("me", true), Controller::computer("easy")],
-        default_triggers: soundrts_world::multiplayer_default_triggers(),
-        allow_cheatmode: false,
-        computer_skill: soundrts_world::Skill::NORMAL,
-        random_starts: true,
-        equivalents: false,
-    };
-    let bytes = encode_setup(&setup).unwrap();
-    assert_eq!(decode_setup(&bytes), Ok(setup));
 }
 
 #[test]

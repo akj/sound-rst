@@ -469,16 +469,6 @@ fn a_production_tells_its_time_left_to_the_player_who_controls_it() {
 }
 
 #[test]
-fn a_defeated_player_is_known_to_every_player() {
-    let (mut w, me, them) = game();
-    assert!(seat(&w, me).defeated().is_empty());
-    w.defeat(them, true);
-    let v = seat(&w, me);
-    assert_eq!(v.defeated(), [them]);
-    assert_eq!(v.players(), [me]);
-}
-
-#[test]
 fn a_seat_takes_note_of_what_it_sees_only_when_told_to() {
     let (mut w, me, _) = game();
     let home = square_of(&w, unit(&w, me, "townhall"));

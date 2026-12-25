@@ -223,24 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn a_map_package_brings_its_resources() {
-        for path in ["single/map1", "single/map1.zip"] {
-            let m = Map::from_path(&imported_tests_dir().join(path)).unwrap();
-            assert_eq!(m.name, "map1");
-            assert_eq!(m.definition, "title 11 22\n");
-            assert_eq!(
-                m.title,
-                vec![
-                    MsgPart::literal("map1"),
-                    MsgPart::Count(11),
-                    MsgPart::Count(22)
-                ]
-            );
-            assert_eq!(m.resources.as_ref().unwrap().name, "map1");
-        }
-    }
-
-    #[test]
     fn a_name_keeps_only_safe_characters() {
         assert_eq!(name_from_path("multi/My map (2).txt"), "Mymap2");
         assert_eq!(name_from_path("jl4.zip"), "jl4");

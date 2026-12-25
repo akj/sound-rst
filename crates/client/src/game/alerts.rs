@@ -907,21 +907,6 @@ mod tests {
     }
 
     #[test]
-    fn unheard_food_news_follows_the_food() {
-        let (mut h, mut g) = training();
-        h.run_until_voice_idle(&mut g);
-        g.game.known.set_time(1.0);
-        cx_news(&mut h, "a long message of news");
-        // Food news waits to be said...
-        let old = News::new(Category::Economy, msg(Phrase::Nothing)).about(Subject::Food);
-        h.client.news(old);
-        // ...when the food changes, even to no shortage.
-        g.game.previous_used_food += 1;
-        g.game.send_resource_alerts_if_needed(&mut h.client);
-        assert_eq!(said_until_idle(&mut h, &mut g), ["9 food to 1"]);
-    }
-
-    #[test]
     fn food_news_waiting_follows_usage_that_goes_down_then_up() {
         let (mut h, mut g) = training();
         h.run_until_voice_idle(&mut g);

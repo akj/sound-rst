@@ -1421,12 +1421,6 @@ impl World {
 
     // digest
 
-    /// A short digest of the state, as text: [`World::digest_u64`] in hex.
-    #[cfg(feature = "truth")]
-    pub fn get_digest(&self) -> String {
-        format!("{:016x}", self.digest_u64())
-    }
-
     /// A digest of every part of the state that can change a later turn,
     /// the same on every machine: two worlds that will play on alike have
     /// the same digest. The traces' tests compare games by it; only the

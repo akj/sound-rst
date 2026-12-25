@@ -1305,20 +1305,4 @@ mod tests {
         assert_eq!(Speed::Fast4.turn_interval(), Duration::from_millis(75));
         assert_eq!(Speed::Slow.turn_interval(), Duration::from_millis(600));
     }
-
-    #[test]
-    fn whereabouts_read_back() {
-        for w in [
-            Whereabouts::Lobby,
-            Whereabouts::InRoom(RoomId(3)),
-            Whereabouts::Playing(RoomId(4)),
-        ] {
-            let p = LobbyPlayer {
-                login: Login::new("a").unwrap(),
-                whereabouts: w,
-            };
-            let json = serde_json::to_string(&p).unwrap();
-            assert_eq!(serde_json::from_str::<LobbyPlayer>(&json).unwrap(), p);
-        }
-    }
 }

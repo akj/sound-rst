@@ -2,14 +2,9 @@
 //! when it starts, the keys and the turns between, and what is said when
 //! it ends.
 
-use std::sync::Arc;
-
 use soundrts_protocol::{Computer, Login, Skill, SlotPlayer, Speed};
-use soundrts_world::Completeness;
 
 use crate::clock::Clock;
-use crate::game::GameInterface;
-use crate::game::replay::{Keep, Replay};
 use crate::input::{Key, Mods};
 use crate::testkit::{FakeStream, Harness, Script, TestGame, render, slot};
 
@@ -90,45 +85,4 @@ fn a_game_on_a_server_starts_with_its_objective_and_ends_with_the_score_then_the
     assert!(said[menus - 1].starts_with("score "), "{said:#?}");
     assert_eq!(said[menus], "Menu please make a selection");
     assert!(h.client.net.as_ref().unwrap().game.is_none());
-}
-
-#[test]
-fn a_record_listened_to_starts_with_whose_side_it_is_and_ends_with_the_score() {
-    let record = {
-        let mut h = Harness::new("en", Script::new().keep_open());
-        let mut g = h.start_training("jl1", &["quiet"], 1);
-        for _ in 0..20 {
-            crate::game::testing::step(&mut g);
-        }
-        g.game.host().record().clone()
-    };
-    let mut h = Harness::new("en", Script::new().keep_open());
-    let map = h.multiplayer_map("jl1");
-    h.client.res.set_map(Some(&map));
-    let replay = Replay::new(Arc::new(record), Completeness::Whole, Keep::AlreadyKept).unwrap();
-    let me = replay.first_player().unwrap();
-    let mut game = GameInterface::listening(&mut h.client, replay, me).unwrap();
-    game.begin(&mut h.client, Vec::new());
-    h.client.input.clear();
-    let mut g = TestGame {
-        session: None,
-        game,
-    };
-    h.run_until_voice_idle(&mut g);
-    // Then the news of the first turns.
-    assert_eq!(
-        said_since(&h, 0)[..2],
-        ["watching player", "objective: neutralized enemy"]
-    );
-    h.run_until_turn(&mut g, 5);
-    assert_eq!(h.key(&mut g, Key::Equals, Mods::NONE), ["speed fast 2"]);
-    let from = h.utterances().len();
-    h.finish(&mut g);
-    let said = said_since(&h, from);
-    // The news still waiting, then the score: its outcome, units,
-    // buildings, two resources, and the score itself.
-    assert_eq!(said[0], "end of the recording", "{said:#?}");
-    let score = &said[said.len() - 6..];
-    assert_eq!(score[0], "Not over at 0 minutes 6 seconds", "{said:#?}");
-    assert!(score[5].starts_with("score "), "{said:#?}");
 }

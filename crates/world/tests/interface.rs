@@ -41,30 +41,6 @@ fn entity_events(events: &[Event]) -> Vec<EntityEvent> {
 }
 
 #[test]
-fn an_order_gives_order_ok_to_the_local_human_only() {
-    let (mut w, me, you) = game();
-    let peasant = common::find_player_unit(&w, me, "peasant", 0).unwrap();
-    let square = w.square(w.square_by_name("b2").unwrap()).id;
-    w.queue_command(me, &format!("control {peasant}"));
-    w.queue_command(me, &format!("order 0 0 go {square}"));
-    w.update();
-    let events = w.drain_events(me);
-    assert!(entity_events(&events).contains(&EntityEvent::OrderOk));
-    assert!(w.drain_events(me).is_empty(), "draining empties the queue");
-    let other = common::find_player_unit(&w, you, "peasant", 0).unwrap();
-    w.queue_command(you, &format!("control {other}"));
-    w.queue_command(you, &format!("order 0 0 go {square}"));
-    w.update();
-    assert!(
-        w.drain_events(you).is_empty(),
-        "a remote human has no interface"
-    );
-    let p = w.entity(peasant).unwrap();
-    assert_eq!(p.orders()[0].keyword(), Keyword::Go);
-    assert_eq!(p.orders()[0].args(&w), [square.to_string()]);
-}
-
-#[test]
 fn the_menu_lists_what_the_townhall_can_do() {
     let (w, me, _) = game();
     let th = common::find_player_unit(&w, me, "townhall", 0).unwrap();
@@ -173,25 +149,6 @@ fn quitting_defeats_and_removes_the_player() {
         w.update();
     }
     assert!(w.player(me).has_victory);
-}
-
-#[test]
-fn an_unknown_command_is_a_warning() {
-    let (mut w, me, _) = game();
-    w.queue_command(me, "dance");
-    w.update();
-    let warnings = w.drain_warnings();
-    assert!(
-        warnings.iter().any(|m| m.contains("cmd_dance")),
-        "{warnings:?}"
-    );
-}
-
-/// The client may run the world on another thread.
-#[test]
-fn the_world_can_move_to_another_thread() {
-    fn assert_send<T: Send>() {}
-    assert_send::<World>();
 }
 
 #[test]

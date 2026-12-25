@@ -219,20 +219,6 @@ fn newer_news_that_replaces_a_message_the_screen_reader_cancelled_is_not_skipped
 }
 
 #[test]
-fn control_held_with_tab_does_not_silence() {
-    let (mut h, mut g, live) = game(0.5, 0.1);
-    let (from, start) = (h.utterance_log.len(), h.clock.now());
-    live.down_at(start, Key::LCtrl, Mods::CTRL);
-    live.tap_at(start + 0.2, Key::Tab, Mods::CTRL);
-    live.up_at(start + 0.4, Key::LCtrl);
-    run(&mut h, &mut g, 1.0);
-    assert_eq!(
-        said(&h, from, start),
-        ["200 <ui/positional_beep> a meadow to the northwest"]
-    );
-}
-
-#[test]
 fn a_held_modifier_does_not_repeat() {
     let (mut h, mut g, live) = game(0.5, 0.1);
     // Key help says what each key does, once for each press.

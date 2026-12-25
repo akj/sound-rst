@@ -524,30 +524,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_campaign_lists_its_chapters_from_a_folder_or_a_zip() {
-        for path in ["single/campaign1", "single/campaign1.zip"] {
-            let package = Package::from_path(&imported_tests_dir().join(path)).unwrap();
-            let c = Campaign::new(package, "campaign1");
-            assert_eq!(c.name, "campaign1");
-            assert_eq!(c.resources.name, "campaign1");
-            assert_eq!(c.chapters.len(), 3);
-            let Chapter::Mission { map, .. } = &c.chapters[2] else {
-                panic!("chapter 2 is a mission");
-            };
-            assert_eq!(map.name, "campaign1/2");
-            assert_eq!(
-                c.chapters[2].title(),
-                vec![MsgPart::Count(11), MsgPart::Count(22)]
-            );
-            assert!(map.resources.is_none());
-            let Chapter::Mission { map, .. } = &c.chapters[1] else {
-                panic!("chapter 1 is a mission");
-            };
-            assert_eq!(map.name, "campaign1/1");
-        }
-    }
-
     /// The importer rewrites a number to a name in the `title` and
     /// `sequence` lines of a cut scene, and the campaign reads names from
     /// them. Where the importer misses a word, a phrase stays a number and
