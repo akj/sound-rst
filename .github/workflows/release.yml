@@ -166,7 +166,7 @@ jobs:
           ldd "dist/$NAME/soundrts-server"
       # tar keeps the mark that makes the server a program.
       - name: Make the archive
-        run: XZ_OPT=-9e tar -C dist -cJf "dist/$NAME.tar.xz" "$NAME"
+        run: XZ_OPT=-6e tar -C dist -cJf "dist/$NAME.tar.xz" "$NAME"
       - uses: actions/upload-artifact@v7
         with:
           name: linux
