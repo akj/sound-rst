@@ -61,8 +61,9 @@
 //!
 //! # Records
 //!
-//! A [`Host`] keeps the [`Record`] of its game: its set-up and every
-//! command it took, turn by turn. [`Host::replay`] builds the game again
+//! A [`Host`] keeps the [`Record`] of its game, unless it was built with
+//! another [`Recorder`]: its set-up and every command it took, turn by
+//! turn. [`Host::replay`] builds the game again
 //! from a record; with the `serde` feature, a record is written and read
 //! as a file (see [`record`]).
 //!
@@ -143,7 +144,7 @@ pub use player::{Controller, ControllerKind, Income, Player, PlayerKind};
 pub use received::MAX_OBJECTIVES;
 #[cfg(feature = "serde")]
 pub use record::{Completeness, ReadError};
-pub use record::{Record, RecordedTurn, ReplayError, Replayer};
+pub use record::{Record, RecordedTurn, Recorder, ReplayError, Replayer};
 pub use rules::{AiScripts, Rules, VIRTUAL_TIME_INTERVAL};
 pub use seat_view::{Comrades, MapSquare, SeatView};
 pub use setup::{BuildError, GameSetup};
