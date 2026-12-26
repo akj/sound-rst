@@ -27,6 +27,9 @@
 //!   `jl1,js1,can3,js13` for the ladder). The ladder leaves out jl7: its
 //!   starts are islands that no ground army can leave, so every game there
 //!   ends in a draw.
+//! - `SWEEP_MOD`: a mod to play with, by its folder in `data/mods`
+//!   (`crazymod`) or by its full path (none by default). The levels were
+//!   tuned on the game's own rules, so a mod can miss the ladder's bars.
 //! - `SWEEP_SEEDS`: the seeds, a range or a list (`1-20` by default).
 //! - `SWEEP_TURNS`: the turn limit of a game of the sweep (4,000 by
 //!   default, 20 minutes of game time).
@@ -211,16 +214,30 @@ fn observe(w: &World, p: PlayerId, farm: &Farm, seat: &mut Seat) {
 
 /// The original's files a game is built from.
 struct Files {
-    rules: String,
-    ai: String,
+    rules: Vec<String>,
+    ai: Vec<String>,
 }
 
 impl Files {
-    fn load() -> Files {
-        Files {
-            rules: common::read("res/rules.txt"),
-            ai: common::read("res/ai.txt"),
-        }
+    /// The game's files and the mod's. A complaint of the rules or of the
+    /// computers stops the run: its numbers would be of other rules.
+    fn load(the_mod: Option<&str>) -> Files {
+        let files = Files {
+            rules: common::layers("rules.txt", the_mod),
+            ai: common::layers("ai.txt", the_mod),
+        };
+        let mut warnings = Rules::load(&files.rules).warnings;
+        warnings.extend(AiScripts::load(&files.ai).warnings);
+        assert_eq!(warnings, Vec::<String>::new());
+        files
+    }
+
+    /// The files for `SWEEP_MOD`.
+    fn asked_for() -> Files {
+        let the_mod = env_or("SWEEP_MOD", "");
+        let the_mod = Some(the_mod.trim()).filter(|m| !m.is_empty());
+        eprintln!("mod: {}", the_mod.unwrap_or("none"));
+        Files::load(the_mod)
     }
 }
 
@@ -257,8 +274,8 @@ fn play(files: &Files, map: &str, seed: i64, ais: &[String], turns: usize) -> Pl
 /// The world of `map`, built with `seed`.
 fn world(files: &Files, map: &str, seed: i64) -> World {
     let mut w = World::new(
-        Rules::load(&[files.rules.as_str()]),
-        AiScripts::load(&[files.ai.as_str()]),
+        Rules::load(&files.rules),
+        AiScripts::load(&files.ai),
         multiplayer_default_triggers(),
         seed,
     );
@@ -505,7 +522,7 @@ fn sweep_the_computer_players_over_maps_and_seeds() {
         "turn limit: {turns} turns, {}",
         seconds(turns as i64 * VIRTUAL_TIME_INTERVAL)
     );
-    let files = Files::load();
+    let files = Files::asked_for();
     let cases: Vec<(&str, i64)> = maps
         .iter()
         .flat_map(|m| seeds.iter().map(move |&s| (m.as_str(), s)))
@@ -702,7 +719,7 @@ fn ladder_each_level_beats_the_level_below() {
         "ladder: turn limit {turns} turns, {}",
         seconds(turns as i64 * VIRTUAL_TIME_INTERVAL)
     );
-    let files = Files::load();
+    let files = Files::asked_for();
     let mut rungs = Vec::new();
     for &(lower, higher) in &pairs {
         for map in &maps {
@@ -766,7 +783,13 @@ fn ladder_each_level_beats_the_level_below() {
 
 #[test]
 fn the_measures_of_a_game_on_jl1() {
-    let g = play(&Files::load(), "jl1", 1, &["aggressive".to_owned()], 4000);
+    let g = play(
+        &Files::load(None),
+        "jl1",
+        1,
+        &["aggressive".to_owned()],
+        4000,
+    );
     let expected = [
         "jl1 seed 1: game time 607.5 seconds",
         "jl1 seed 1: ended, nobody left playing",
@@ -782,4 +805,18 @@ fn the_measures_of_a_game_on_jl1() {
         "jl1 seed 1 computer 2 aggressive: won at 607.5 seconds",
     ];
     assert_eq!(game_lines(&g), expected);
+}
+
+#[test]
+fn a_mod_plays_with_its_own_rules_and_computers() {
+    let files = Files::load(Some("crazymod"));
+    let w = world(&files, "jl1", 1);
+    assert_eq!(w.rules.factions()[0], "traditional");
+    assert!(files.ai[1].contains("def traditional_easy"));
+}
+
+#[test]
+#[should_panic(expected = "no mod at ")]
+fn a_mod_that_does_not_exist_is_refused() {
+    Files::load(Some("crazymodd"));
 }

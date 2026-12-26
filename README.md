@@ -26,7 +26,7 @@ The following parts of the original are not ported:
 
 ## Set up
 
-You need Windows with the MSVC build tools, [rustup](https://rustup.rs), and Git. The scripts in `scripts/`, which are for the Windows download, NVDA's controller client and the table of names, also need PowerShell 7. The simulation, the importer, the protocol and the server also build on Linux, with rustup, Git and a C compiler. `rust-toolchain.toml` pins the Rust version, and rustup installs that version on the first build.
+You need Windows with the MSVC build tools, [rustup](https://rustup.rs), and Git. The scripts in `scripts/`, which are for the Windows download, NVDA's controller client and the table of names, also need PowerShell 7. The simulation, the importer, the protocol and the server also build on Linux, with rustup, Git and a C compiler. To build the client and run its tests on Linux too, install the packages that Ubuntu calls `libasound2-dev`, `libspeechd-dev` and `libclang-dev`. The game is made to be played on Windows: on Linux it speaks through the system's speech service and not through a screen reader, and it has no clipboard. `rust-toolchain.toml` pins the Rust version, and rustup installs that version on the first build.
 
 1. Fetch the original game and import it. The command puts the files of a pinned commit into `vendor/soundrts-upstream`, and imports their data into `vendor/game-data`, which is what the game reads. Each checkout and each Git worktree downloads its own copy, about 10 megabytes. The copy has no `.git` folder, so `git worktree remove` has no nested repository to delete. A Git checkout of the pinned commit that is already there is used as it is.
 
@@ -470,6 +470,16 @@ Remove-Item Env:UPDATE_EXPECTED
 A change to the traces also needs a new simulation version. The traces README explains how.
 
 These tests show what text the port sends to the speech device. They cannot show what a screen reader does with that text. Test that part by ear.
+
+### Measure the computer players
+
+The ladder plays each computer level against the level above it, 480 games on four maps, and checks that the higher level wins often enough. It takes minutes. To play it with a mod, name the mod's folder in `data/mods`:
+
+```sh
+SWEEP_MOD=crazymod SWEEP_JOBS=8 cargo test --release -p soundrts-world --test ai_sweep ladder -- --ignored --nocapture
+```
+
+`SWEEP_JOBS` is how many games it plays at once. Leave out `SWEEP_MOD` to play the game's own rules. The levels were tuned on those, so a mod can miss the ladder's bars. The top of `crates/world/tests/ai_sweep.rs` lists the other settings, and a second measurement, the sweep.
 
 ## Release
 

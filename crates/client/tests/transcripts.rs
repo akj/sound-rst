@@ -321,8 +321,11 @@ impl Replay {
                             }
                         }
                     }
-                    if (lv, rv) != (DEFAULT_VOLUME, DEFAULT_VOLUME) {
-                        line.push_str(&format!(" vol={},{}", fmt3(lv), fmt3(rv)));
+                    // As printed: the sine of a centred place differs in its
+                    // last digit between Windows and Linux.
+                    let (lv, rv, centred) = (fmt3(lv), fmt3(rv), fmt3(DEFAULT_VOLUME));
+                    if lv != centred || rv != centred {
+                        line.push_str(&format!(" vol={lv},{rv}"));
                     }
                     self.lines.push(line);
                 }
