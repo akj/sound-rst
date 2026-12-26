@@ -4,8 +4,6 @@
 
 mod common;
 
-use std::path::PathBuf;
-
 use soundrts_world::rules::EntityClass;
 use soundrts_world::{
     AiScripts, Controller, PlayerId, Rules, Skill, World, multiplayer_default_triggers,
@@ -30,20 +28,12 @@ const RACES: [&str; 10] = [
 /// near turn 2,500.
 const TURNS: usize = 1800;
 
-/// A file of the mod, from the checkout.
-fn read(file: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../data/mods/crazymod")
-        .join(file);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+fn rules_text() -> Vec<String> {
+    common::layers("rules.txt", Some("crazymod"))
 }
 
-fn rules_text() -> [String; 2] {
-    [common::read("res/rules.txt"), read("rules.txt")]
-}
-
-fn ai_text() -> [String; 2] {
-    [common::read("res/ai.txt"), read("ai.txt")]
+fn ai_text() -> Vec<String> {
+    common::layers("ai.txt", Some("crazymod"))
 }
 
 #[test]

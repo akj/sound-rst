@@ -33,8 +33,12 @@ fn a_panic_is_logged_with_the_file_and_line_it_came_from() {
         .position(|l| l.contains("panic_log::order_the_footman_to_panic"))
         .unwrap_or_else(|| panic!("the panicking function is not in the stack:\n{stack}"));
     let place = lines.get(frame + 1).copied().unwrap_or_default();
+    // Linux gives the column after the line, Windows does not.
+    let line = place
+        .split_once("panic_log.rs:")
+        .and_then(|(_, at)| at.trim_end().split(':').next());
     assert!(
-        place.trim_start().starts_with("at ") && place.trim_end().ends_with("panic_log.rs:9"),
+        place.trim_start().starts_with("at ") && line == Some("9"),
         "the frame does not name panic_log.rs:9, but {place:?}:\n{stack}"
     );
 }

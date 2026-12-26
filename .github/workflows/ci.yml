@@ -51,7 +51,8 @@ jobs:
 
   # On Windows the tests are four jobs, because together they take longer
   # than any other job. Everything under the interface must also build and
-  # pass on Linux, where a server is likely to run. The client needs Windows.
+  # pass on Linux, where a server is likely to run. The client is played on
+  # Windows, so its tests run only there.
   test:
     name: test (${{ matrix.name }})
     strategy:

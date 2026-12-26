@@ -35,6 +35,30 @@ pub fn read(relative: &str) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+/// The texts of `file`, `rules.txt` or `ai.txt`, that a game loads: the
+/// game's own, then the mod's if it has one. The mod is a folder of
+/// `data/mods`, or a full path.
+pub fn layers(file: &str, the_mod: Option<&str>) -> Vec<String> {
+    let mut texts = vec![read(&format!("res/{file}"))];
+    if let Some(name) = the_mod {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/mods")
+            .join(name);
+        assert!(
+            !dir.join("mod.txt").exists(),
+            "{name} has a mod.txt, which can require other mods: the tests do not load those"
+        );
+        let path = dir.join(file);
+        if path.exists() {
+            texts.push(
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display())),
+            );
+        }
+    }
+    texts
+}
+
 pub fn rules() -> Rules {
     Rules::load(&[read("res/rules.txt")])
 }

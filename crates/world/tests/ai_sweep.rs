@@ -14,7 +14,8 @@
 //! 85 percent of the games. Above Normal, it checks that the higher level
 //! wins at least 65 percent of all games and at least 55 percent of the
 //! games on each map. A draw counts as a game the higher level did not
-//! win:
+//! win. With a mod of several factions, it also says how often each faction
+//! won, whatever its level:
 //!
 //! ```text
 //! cargo test --release -p soundrts-world --test ai_sweep ladder -- --ignored --nocapture
@@ -27,6 +28,10 @@
 //!   `jl1,js1,can3,js13` for the ladder). The ladder leaves out jl7: its
 //!   starts are islands that no ground army can leave, so every game there
 //!   ends in a draw.
+//! - `SWEEP_MOD`: a mod to play with, by its folder in `data/mods`
+//!   (`crazymod`) or by its full path (none by default). A mod with a
+//!   `mod.txt`, which requires other mods, is refused. The levels were
+//!   tuned on the game's own rules, so a mod can miss the ladder's bars.
 //! - `SWEEP_SEEDS`: the seeds, a range or a list (`1-20` by default).
 //! - `SWEEP_TURNS`: the turn limit of a game of the sweep (4,000 by
 //!   default, 20 minutes of game time).
@@ -53,7 +58,7 @@ mod common;
 
 use common::{attacks, home, is_true_enemy, units};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use soundrts_world::orders::Keyword;
 use soundrts_world::rules::{EntityClass, Role, TypeId};
@@ -75,6 +80,7 @@ enum End {
 struct Seat {
     ai: String,
     skill: Skill,
+    faction: String,
     /// The end of the first turn at which the computer perceives or
     /// remembers a unit or building of an enemy that is a true player (not
     /// a neutral one). An aggressive computer attacks only squares where
@@ -209,18 +215,36 @@ fn observe(w: &World, p: PlayerId, farm: &Farm, seat: &mut Seat) {
     }
 }
 
-/// The original's files a game is built from.
+/// The files a game is built from: the game's own, then the mod's.
 struct Files {
-    rules: String,
-    ai: String,
+    rules: Vec<String>,
+    ai: Vec<String>,
 }
 
 impl Files {
-    fn load() -> Files {
-        Files {
-            rules: common::read("res/rules.txt"),
-            ai: common::read("res/ai.txt"),
-        }
+    /// The game's files and the mod's. A complaint of the rules or of the
+    /// computers stops the run: its numbers would be of other rules.
+    fn load(the_mod: Option<&str>) -> Files {
+        let files = Files {
+            rules: common::layers("rules.txt", the_mod),
+            ai: common::layers("ai.txt", the_mod),
+        };
+        assert!(
+            the_mod.is_none() || files.rules.len() + files.ai.len() > 2,
+            "no mod with a rules.txt or an ai.txt at {the_mod:?}"
+        );
+        let mut warnings = Rules::load(&files.rules).warnings;
+        warnings.extend(AiScripts::load(&files.ai).warnings);
+        assert_eq!(warnings, Vec::<String>::new());
+        files
+    }
+
+    /// The files for `SWEEP_MOD`.
+    fn asked_for() -> Files {
+        let the_mod = env_or("SWEEP_MOD", "");
+        let the_mod = Some(the_mod.trim()).filter(|m| !m.is_empty());
+        eprintln!("mod: {}", the_mod.unwrap_or("none"));
+        Files::load(the_mod)
     }
 }
 
@@ -257,8 +281,8 @@ fn play(files: &Files, map: &str, seed: i64, ais: &[String], turns: usize) -> Pl
 /// The world of `map`, built with `seed`.
 fn world(files: &Files, map: &str, seed: i64) -> World {
     let mut w = World::new(
-        Rules::load(&[files.rules.as_str()]),
-        AiScripts::load(&[files.ai.as_str()]),
+        Rules::load(&files.rules),
+        AiScripts::load(&files.ai),
         multiplayer_default_triggers(),
         seed,
     );
@@ -292,9 +316,11 @@ fn play_seats(
     let farms: Vec<Farm> = players.iter().map(|&p| farm_of(&w, p)).collect();
     let mut measured: Vec<Seat> = who
         .iter()
-        .map(|s| Seat {
+        .zip(&players)
+        .map(|(s, &p)| Seat {
             ai: s.ai.clone(),
             skill: s.skill,
+            faction: w.faction_name(p),
             ..Seat::default()
         })
         .collect();
@@ -312,6 +338,9 @@ fn play_seats(
             }
         }
     }
+    // Such as a computer type without a script, which then plays no plan.
+    let warnings = w.drain_warnings();
+    assert!(warnings.is_empty(), "{map} seed {seed}: {warnings:?}");
     Played {
         map: map.to_owned(),
         seed,
@@ -505,7 +534,7 @@ fn sweep_the_computer_players_over_maps_and_seeds() {
         "turn limit: {turns} turns, {}",
         seconds(turns as i64 * VIRTUAL_TIME_INTERVAL)
     );
-    let files = Files::load();
+    let files = Files::asked_for();
     let cases: Vec<(&str, i64)> = maps
         .iter()
         .flat_map(|m| seeds.iter().map(move |&s| (m.as_str(), s)))
@@ -676,6 +705,58 @@ fn pair_lines(maps: &[String], games: &[(&Rung, &Climbed)]) -> (Vec<String>, Vec
     (out, missed)
 }
 
+/// The lines of the ladder's report by faction, the highest win rate first,
+/// over the games between two factions. A game of a faction against itself
+/// says nothing of its strength, so there are no lines when every game is
+/// one, as with the game's own single faction. The map and the seed draw the
+/// faction of each seat, whichever level sits there, so each faction plays
+/// as often at the higher level as at the lower. Most maps draw alike from a
+/// seed: more seeds bring more opponents, and more maps hardly do.
+fn faction_lines(games: &[&Played]) -> Vec<String> {
+    let between: Vec<_> = games
+        .iter()
+        .filter(|g| g.seats[0].faction != g.seats[1].faction)
+        .collect();
+    if between.is_empty() {
+        return Vec::new();
+    }
+    // Won, lost, draws, and the factions met.
+    let mut tallies: BTreeMap<&str, ([usize; 3], BTreeSet<&str>)> = BTreeMap::new();
+    for g in &between {
+        let decided = g.seats.iter().any(|s| matches!(s.end, Some(End::Won(_))));
+        for (i, s) in g.seats.iter().enumerate() {
+            let result = match s.end {
+                Some(End::Won(_)) => 0,
+                _ if decided => 1,
+                _ => 2,
+            };
+            let (results, met) = tallies.entry(&s.faction).or_default();
+            results[result] += 1;
+            met.insert(&g.seats[1 - i].faction);
+        }
+    }
+    let mut ranked: Vec<_> = tallies
+        .into_iter()
+        .map(|(faction, ([won, lost, draws], met))| {
+            let n = won + lost + draws;
+            let rate = won * 100 / n;
+            let line = format!(
+                "faction {faction}: {n} games, won {won}, lost {lost}, draws {draws}, win rate {rate} percent, other factions met {}",
+                met.len()
+            );
+            (rate, line)
+        })
+        .collect();
+    ranked.sort_by_key(|&(rate, _)| std::cmp::Reverse(rate));
+    let mut out = vec![format!(
+        "factions: {} games between two factions, {} of a faction against itself left out",
+        between.len(),
+        games.len() - between.len()
+    )];
+    out.extend(ranked.into_iter().map(|(_, line)| line));
+    out
+}
+
 #[test]
 #[ignore = "minutes: run by hand in a release build"]
 fn ladder_each_level_beats_the_level_below() {
@@ -702,7 +783,7 @@ fn ladder_each_level_beats_the_level_below() {
         "ladder: turn limit {turns} turns, {}",
         seconds(turns as i64 * VIRTUAL_TIME_INTERVAL)
     );
-    let files = Files::load();
+    let files = Files::asked_for();
     let mut rungs = Vec::new();
     for &(lower, higher) in &pairs {
         for map in &maps {
@@ -757,6 +838,10 @@ fn ladder_each_level_beats_the_level_below() {
         }
         missed.extend(pair_missed);
     }
+    let games: Vec<&Played> = climbed.iter().map(|c| &c.played).collect();
+    for line in faction_lines(&games) {
+        eprintln!("{line}");
+    }
     assert!(
         missed.is_empty(),
         "a pair of levels missed its bar: {}",
@@ -766,7 +851,13 @@ fn ladder_each_level_beats_the_level_below() {
 
 #[test]
 fn the_measures_of_a_game_on_jl1() {
-    let g = play(&Files::load(), "jl1", 1, &["aggressive".to_owned()], 4000);
+    let g = play(
+        &Files::load(None),
+        "jl1",
+        1,
+        &["aggressive".to_owned()],
+        4000,
+    );
     let expected = [
         "jl1 seed 1: game time 607.5 seconds",
         "jl1 seed 1: ended, nobody left playing",
@@ -782,4 +873,54 @@ fn the_measures_of_a_game_on_jl1() {
         "jl1 seed 1 computer 2 aggressive: won at 607.5 seconds",
     ];
     assert_eq!(game_lines(&g), expected);
+}
+
+#[test]
+fn a_mod_plays_with_its_own_rules_and_computers() {
+    let files = Files::load(Some("crazymod"));
+    let w = world(&files, "jl1", 1);
+    assert_eq!(w.rules.factions()[0], "traditional");
+    assert!(w.ai_scripts.names().contains(&"traditional_easy"));
+}
+
+#[test]
+#[should_panic(expected = "no mod with a rules.txt or an ai.txt")]
+fn a_folder_that_is_no_mod_is_refused() {
+    Files::load(Some("crazymod/text"));
+}
+
+#[test]
+fn the_ladder_counts_wins_by_faction() {
+    let game = |seats: [(&str, Option<End>); 2]| Played {
+        map: "jl1".to_owned(),
+        seed: 1,
+        time: 0,
+        ended: true,
+        seats: seats
+            .into_iter()
+            .map(|(faction, end)| Seat {
+                faction: faction.to_owned(),
+                end,
+                ..Seat::default()
+            })
+            .collect(),
+        cost: std::time::Duration::ZERO,
+    };
+    let (won, lost) = (Some(End::Won(9)), Some(End::Defeated(9)));
+    let games = [
+        game([("elf", lost), ("orc", won)]),
+        game([("orc", won), ("wild", lost)]),
+        game([("wild", None), ("orc", None)]),
+        game([("orc", won), ("orc", lost)]),
+    ];
+    assert_eq!(
+        faction_lines(&games.iter().collect::<Vec<_>>()),
+        [
+            "factions: 3 games between two factions, 1 of a faction against itself left out",
+            "faction orc: 3 games, won 2, lost 0, draws 1, win rate 66 percent, other factions met 2",
+            "faction elf: 1 games, won 0, lost 1, draws 0, win rate 0 percent, other factions met 1",
+            "faction wild: 2 games, won 0, lost 1, draws 1, win rate 0 percent, other factions met 1",
+        ]
+    );
+    assert_eq!(faction_lines(&[&games[3]]), Vec::<String>::new());
 }
