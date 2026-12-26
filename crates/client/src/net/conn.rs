@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -56,7 +56,8 @@ pub trait Link {
     fn poll(&mut self) -> Option<NetEvent>;
 }
 
-/// A connection to a server. Dropping it closes it.
+/// A connection to a server. Dropping it closes it, without waiting: see
+/// [`finish_closing`].
 pub struct Connection {
     link: Box<dyn Link>,
     transport: Transport,
@@ -475,16 +476,20 @@ impl Opening {
     }
 }
 
-/// Starts the thread that connects as `dialer` says.
+/// Starts the thread that connects as `dialer` says, once the connections to
+/// the same server dropped before are closed: a server that a player leaves
+/// and enters again has taken them out first, so their login is free.
 fn start(dialer: Dialer) -> Opening {
     let timeout = dialer.timeout;
-    let transport = dialer.address.transport();
+    let address = dialer.address.clone();
+    let closing = take_closing(|a| *a == address);
     let (events_tx, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
     let (out_tx, out_rx) = tokio_mpsc::unbounded_channel();
     let (connected_tx, connected_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("soundrts-connection".into())
         .spawn(move || {
+            join_all(closing);
             let channels = Channels {
                 out: out_rx,
                 events: events_tx,
@@ -502,7 +507,7 @@ fn start(dialer: Dialer) -> Opening {
             events: Some(events_rx),
             inflater: Inflater::default(),
             thread: Some(thread),
-            transport,
+            address,
         },
         connected: connected_rx,
         // The thread gives up on its own at the timeout; the margin covers
@@ -517,7 +522,7 @@ fn welcomed(link: SocketLink, first: NetEvent) -> Opened {
         NetEvent::Msg(ServerMsg::Welcome { lobby }) => {
             super::lobby::check_snapshot(&lobby)
                 .map_err(|e| ConnectError::NotAServer(e.to_string()))?;
-            let transport = link.transport;
+            let transport = link.address.transport();
             Ok((Connection::over(Box::new(link), transport), lobby))
         }
         NetEvent::Msg(ServerMsg::Rejected { reason }) => Err(ConnectError::Rejected(reason)),
@@ -546,7 +551,7 @@ struct SocketLink {
     events: Option<tokio_mpsc::Receiver<Received>>,
     inflater: Inflater,
     thread: Option<JoinHandle<()>>,
-    transport: Transport,
+    address: ServerAddress,
 }
 
 impl Link for SocketLink {
@@ -587,9 +592,40 @@ impl Drop for SocketLink {
         self.events = None;
         self.out = None;
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let mut closing = closing();
+            closing.retain(|(_, t)| !t.is_finished());
+            closing.push((self.address.clone(), thread));
         }
     }
+}
+
+/// The connections dropped, each by its server and its thread, which sends
+/// what was left to send and closes the socket within [`CLOSE_TIMEOUT`].
+static CLOSING: Mutex<Closing> = Mutex::new(Vec::new());
+
+type Closing = Vec<(ServerAddress, JoinHandle<()>)>;
+
+fn closing() -> MutexGuard<'static, Closing> {
+    CLOSING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The connections closing to the servers that `which` picks, for the caller
+/// to wait for.
+fn take_closing(which: impl Fn(&ServerAddress) -> bool) -> Closing {
+    closing().extract_if(.., |(a, _)| which(a)).collect()
+}
+
+fn join_all(closing: Closing) {
+    for (_, thread) in closing {
+        let _ = thread.join();
+    }
+}
+
+/// Waits until every connection dropped is closed, about [`CLOSE_TIMEOUT`]
+/// at most. A program that ends without it may end before a server is told
+/// that the player leaves.
+pub fn finish_closing() {
+    join_all(take_closing(|_| true));
 }
 
 /// How long to wait for the server to answer a close.

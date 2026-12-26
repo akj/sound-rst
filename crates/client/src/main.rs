@@ -11,6 +11,7 @@ use soundrts::client::{Client, Devices, app_title, open_resources};
 use soundrts::clock::SystemClock;
 use soundrts::config::Config;
 use soundrts::log::Log;
+use soundrts::net::conn::finish_closing;
 use soundrts::options::Options;
 use soundrts::paths::{self, Paths};
 use soundrts::resource::preferred_language;
@@ -153,6 +154,8 @@ fn main() -> ExitCode {
             let _ = mainmenu::main_menu(&mut client);
             client.close();
         }));
+        // A server still hears that the player leaves it.
+        finish_closing();
         if outcome.is_err() {
             game_log.error("the game stopped after an error");
             game_crashed.store(true, Ordering::Relaxed);

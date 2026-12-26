@@ -37,6 +37,11 @@ use crate::session;
 /// How long to wait for a server's welcome.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long the menus wait for the network without reading the keys, in
+/// seconds: longer than most servers take to welcome a player, and than the
+/// local network is asked. The keys pressed meanwhile go to what comes next.
+const QUIET_WAIT: f64 = 0.75;
+
 /// How long to wait for servers of the local network to answer.
 const DISCOVERY_WAIT: Duration = Duration::from_millis(500);
 
@@ -92,13 +97,56 @@ fn arrivals_label(cx: &Client) -> Msg {
     [msg(Phrase::AnnounceArrivals), comma(), msg(state)].concat()
 }
 
+/// Waits until `poll` gives something, while its own thread uses the network:
+/// `None` if the player gives up first. After [`QUIET_WAIT`] it says `slow`,
+/// and the keys do what they do in a menu whose only item is cancel.
+fn wait_for<T>(
+    cx: &mut Client,
+    slow: Option<Phrase>,
+    mut poll: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, Exit> {
+    let quiet_until = cx.clock.now() + QUIET_WAIT;
+    let mut slow = slow;
+    let mut menu = Menu::new(
+        Vec::new(),
+        vec![Choice::new(msg(Phrase::Cancel), Action::CloseMenu)],
+    );
+    loop {
+        if let Some(result) = poll() {
+            return Ok(Some(result));
+        }
+        if cx.clock.now() >= quiet_until {
+            if let Some(phrase) = slow.take() {
+                cx.voice.item(&msg(phrase));
+            }
+            menu.step(cx)?;
+            if menu.ended() {
+                return Ok(None);
+            }
+        }
+        cx.clock.sleep(0.01);
+    }
+}
+
 /// The servers of the local network, of the public list, and the recent
 /// and favorite ones.
 fn server_list(cx: &mut Client) -> Result<(), Exit> {
     cx.voice.item(&msg(Phrase::Processing));
     let config = cx.net_config.clone();
+    let targets = config.discovery_targets;
+    let local = std::thread::spawn(move || discovery::discover(&targets, DISCOVERY_WAIT));
+    let public = config
+        .public_list_url
+        .map(|url| std::thread::spawn(move || servers::public(&url)));
+    let answered = || {
+        let all = local.is_finished() && public.as_ref().is_none_or(|p| p.is_finished());
+        all.then_some(())
+    };
+    if wait_for(cx, None, answered)?.is_none() {
+        return Ok(());
+    }
     let mut listed: Vec<(ListedServer, Phrase)> = Vec::new();
-    for f in discovery::discover(&config.discovery_targets, DISCOVERY_WAIT) {
+    for f in local.join().expect("the local network was asked") {
         let s = ListedServer {
             address: ServerAddress::from(f.addr),
             name: Some(f.name),
@@ -111,8 +159,8 @@ fn server_list(cx: &mut Client) -> Result<(), Exit> {
     for s in servers::recent(&cx.paths) {
         listed.push((s, Phrase::Recent));
     }
-    if let Some(url) = &config.public_list_url {
-        match servers::public(url) {
+    if let Some(public) = public {
+        match public.join().expect("the public list was asked for") {
             Ok(list) => listed.extend(list.into_iter().map(|s| (s, Phrase::Internet))),
             Err(e) => cx.log.warning(format!("no public list of servers: {e}")),
         }
@@ -237,9 +285,9 @@ fn lan_ip() -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
-/// Connects to a server and runs its menus until the player leaves it or
-/// the connection is lost. `hosted` is the player's own server, stopped
-/// at the end.
+/// Connects to a server, unless the player gives up, and runs its menus until
+/// the player leaves it or the connection is lost. `hosted` is the player's
+/// own server, stopped at the end.
 pub fn connect(
     cx: &mut Client,
     address: &ServerAddress,
@@ -259,9 +307,11 @@ pub fn connect(
         timeout: CONNECT_TIMEOUT,
         liveness: cx.net_config.liveness,
     };
-    let (conn, snapshot) = match dialer.open() {
-        Ok(opened) => opened,
-        Err(e) => {
+    let mut opening = dialer.start();
+    let (conn, snapshot) = match wait_for(cx, Some(Phrase::Processing), || opening.poll())? {
+        Some(Ok(opened)) => opened,
+        None => return Ok(()),
+        Some(Err(e)) => {
             cx.log
                 .warning(format!("cannot connect to {address}: {e:?}"));
             cx.voice.alert(&connect_error_msg(&e));
@@ -281,6 +331,8 @@ pub fn connect(
     let redial = Box::new(move || dialer.start());
     let result = play_on(cx, conn, snapshot, content, favorite, redial);
     if let Some(server) = hosted {
+        // The others hear that the player left before their server stops.
+        conn::finish_closing();
         server.shutdown();
     }
     result
