@@ -44,7 +44,10 @@ pub fn layers(file: &str, the_mod: Option<&str>) -> Vec<String> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../data/mods")
             .join(name);
-        assert!(dir.is_dir(), "no mod at {}", dir.display());
+        assert!(
+            !dir.join("mod.txt").exists(),
+            "{name} requires other mods, which the tests do not load"
+        );
         let path = dir.join(file);
         if path.exists() {
             texts.push(

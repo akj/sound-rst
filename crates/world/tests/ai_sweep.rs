@@ -29,7 +29,8 @@
 //!   starts are islands that no ground army can leave, so every game there
 //!   ends in a draw.
 //! - `SWEEP_MOD`: a mod to play with, by its folder in `data/mods`
-//!   (`crazymod`) or by its full path (none by default). The levels were
+//!   (`crazymod`) or by its full path (none by default). A mod with a
+//!   `mod.txt`, which requires other mods, is refused. The levels were
 //!   tuned on the game's own rules, so a mod can miss the ladder's bars.
 //! - `SWEEP_SEEDS`: the seeds, a range or a list (`1-20` by default).
 //! - `SWEEP_TURNS`: the turn limit of a game of the sweep (4,000 by
@@ -214,7 +215,7 @@ fn observe(w: &World, p: PlayerId, farm: &Farm, seat: &mut Seat) {
     }
 }
 
-/// The original's files a game is built from.
+/// The files a game is built from: the game's own, then the mod's.
 struct Files {
     rules: Vec<String>,
     ai: Vec<String>,
@@ -228,6 +229,10 @@ impl Files {
             rules: common::layers("rules.txt", the_mod),
             ai: common::layers("ai.txt", the_mod),
         };
+        assert!(
+            the_mod.is_none() || files.rules.len() + files.ai.len() > 2,
+            "no mod with a rules.txt or an ai.txt at {the_mod:?}"
+        );
         let mut warnings = Rules::load(&files.rules).warnings;
         warnings.extend(AiScripts::load(&files.ai).warnings);
         assert_eq!(warnings, Vec::<String>::new());
@@ -333,6 +338,9 @@ fn play_seats(
             }
         }
     }
+    // Such as a computer type without a script, which then plays no plan.
+    let warnings = w.drain_warnings();
+    assert!(warnings.is_empty(), "{map} seed {seed}: {warnings:?}");
     Played {
         map: map.to_owned(),
         seed,
@@ -872,13 +880,13 @@ fn a_mod_plays_with_its_own_rules_and_computers() {
     let files = Files::load(Some("crazymod"));
     let w = world(&files, "jl1", 1);
     assert_eq!(w.rules.factions()[0], "traditional");
-    assert!(files.ai[1].contains("def traditional_easy"));
+    assert!(w.ai_scripts.names().contains(&"traditional_easy"));
 }
 
 #[test]
-#[should_panic(expected = "no mod at ")]
-fn a_mod_that_does_not_exist_is_refused() {
-    Files::load(Some("crazymodd"));
+#[should_panic(expected = "no mod with a rules.txt or an ai.txt")]
+fn a_folder_that_is_no_mod_is_refused() {
+    Files::load(Some("crazymod/text"));
 }
 
 #[test]
