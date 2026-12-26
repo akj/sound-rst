@@ -318,6 +318,29 @@ impl Seat {
         self.arrivals.len() - before
     }
 
+    /// Takes the seat back on `c`, a new connection, with its token. The
+    /// connection it had is given back.
+    async fn take_back(&mut self, c: Client, room: RoomId) -> Client {
+        let (token, role) = (self.token.clone(), self.role);
+        let old = std::mem::replace(&mut self.c, c);
+        let back = ClientMsg::ReturnToGame {
+            room,
+            token: token.clone(),
+        };
+        self.c.send(back).await;
+        self.until_seated().await;
+        assert_eq!((self.role, &self.token), (role, &token));
+        old
+    }
+
+    /// What the seat was told of the seats of the game.
+    fn told_of_seats(&self) -> Vec<&Heard> {
+        self.told
+            .iter()
+            .filter(|h| matches!(h, Heard::Game(SeatFrame::Seat { .. })))
+            .collect()
+    }
+
     async fn command(&mut self, command: Command) {
         self.c.send_binary(&encode_command(&command).unwrap()).await;
     }
@@ -726,32 +749,200 @@ async fn a_dropped_player_returns_with_their_token() {
     let mut a = seats.pop().unwrap();
     tokio::join!(a.play_to(5), b.play_to(5));
 
-    let token = b.token.clone();
     let old = std::mem::replace(&mut b.c, Client::connect(addr).await);
     old.close().await;
     a.hear(news(1, SeatChange::Dropped)).await;
     let (mut c, _) = Client::hello(addr, "bob").await;
-    // Another seat's token, and a token for no seat, are refused.
-    for wrong in [a.token.clone(), SeatToken::from_bits(1)] {
-        c.send(ClientMsg::ReturnToGame { room, token: wrong }).await;
-        c.skip_to(&refused(Refusal::NotNow)).await;
-    }
+    // A token for no seat is refused.
+    let token = SeatToken::from_bits(1);
+    c.send(ClientMsg::ReturnToGame { room, token }).await;
+    c.skip_to(&refused(Refusal::NotNow)).await;
     a.play_to(a.time() / 300 + 10).await;
-    c.send(ClientMsg::ReturnToGame {
-        room,
-        token: token.clone(),
-    })
-    .await;
-    b.c = c;
-    b.until_seated().await;
-    assert_eq!((b.slot, &b.token), (1, &token));
+    b.take_back(c, room).await;
+    assert_eq!(b.slot, 1);
     a.hear(news(1, SeatChange::Returned)).await;
-    // Bob plays on, and a second return to the seat he holds is refused.
-    let (mut d, _) = Client::hello(addr, "dave").await;
-    d.send(ClientMsg::ReturnToGame { room, token }).await;
-    d.skip_to(&refused(Refusal::NotNow)).await;
     let at = a.time() / 300;
     tokio::join!(a.play_to(at + 5), b.play_to(at + 5));
+    check_against_host(&texts, &[&a, &b], &[]);
+}
+
+/// Checks that `c` is told its game is over, then closed.
+async fn is_ended(mut c: Client) {
+    let over = Heard::Msg(ServerMsg::GameEnded);
+    heard_until(&mut c, |h| *h == over).await;
+    c.expect_closed().await;
+}
+
+#[tokio::test]
+async fn a_player_back_before_the_server_notices_has_the_seat_at_once_and_nobody_is_told() {
+    let server = hosting_server(|_| {});
+    let addr = server.local_addr();
+    let mut clients = clients(addr, &["andrew", "bob", "carol"]).await;
+    let mut carol = clients.pop().unwrap();
+    let room = room(&mut clients, 1).await;
+    watch(&mut carol, room).await;
+    let texts = texts();
+    let (mut players, mut watchers) = start_watched(clients, vec![carol], &texts).await;
+    let mut c = watchers.pop().unwrap();
+    let mut b = players.pop().unwrap();
+    let mut a = players.pop().unwrap();
+    tokio::join!(a.play_to(3), b.play_to(3), c.play_to(3));
+
+    // The organizer, in a paused game: the server still has him on the
+    // old connection, so the new one is numbered until the seat is his.
+    a.c.send(ClientMsg::PauseGame).await;
+    let paused = SeatFrame::Clock {
+        by: login("andrew"),
+        change: ClockChange::Paused,
+    };
+    a.hear(paused).await;
+    let (back, lobby) = Client::hello(addr, "andrew").await;
+    assert_eq!(lobby.you, login("andrew2"));
+    is_ended(a.take_back(back, room).await).await;
+    a.c.send(ClientMsg::ResumeGame).await;
+    let resumed = SeatFrame::Clock {
+        by: login("andrew"),
+        change: ClockChange::Resumed,
+    };
+    b.hear(resumed).await;
+
+    // A watcher, too.
+    let (back, _) = Client::hello(addr, "carol").await;
+    is_ended(c.take_back(back, room).await).await;
+
+    let at = a.time() / 300 + 4;
+    tokio::join!(a.play_to(at), b.play_to(at), c.play_to(at));
+    for told in [a.told_of_seats(), b.told_of_seats()] {
+        assert!(told.is_empty(), "{told:?}");
+    }
+    assert_eq!(told_watching(&b, &login("carol"), false), 0);
+    let (_, lobby) = Client::hello(addr, "dave").await;
+    let logins: Vec<&str> = lobby.players.iter().map(|p| p.login.as_str()).collect();
+    assert_eq!(logins, ["bob", "andrew", "carol", "dave"]);
+    check_against_host(&texts, &[&a, &b], &[]);
+}
+
+#[tokio::test]
+async fn the_end_of_the_old_connection_does_not_drop_a_seat_taken_back() {
+    use soundrts_server::fault;
+    let server = hosting_server(|_| {});
+    let addr = server.local_addr();
+    let mut clients = clients(addr, &["andrew", "bob"]).await;
+    let room = room(&mut clients, 0).await;
+    let mut texts = texts();
+    texts.rules = text(&format!("{}{}", fault::SLOW_TURN, texts.rules.as_str()));
+    let mut seats = start(clients, &texts).await;
+    let mut b = seats.pop().unwrap();
+    let mut a = seats.pop().unwrap();
+    a.play_to(1).await;
+
+    // The game is in a turn nearly all the time, and takes what it is sent
+    // after it: the return, then the end of the old connection, which the
+    // lobby passed on before it knew of the return.
+    let (back, _) = Client::hello(addr, "bob").await;
+    let old = std::mem::replace(&mut b.c, back);
+    let token = b.token.clone();
+    b.c.send(ClientMsg::ReturnToGame { room, token }).await;
+    tokio::time::sleep(fault::SLOW / 10).await;
+    old.close().await;
+    b.until_seated().await;
+    let at = b.time() / 300 + 3;
+    tokio::join!(a.play_to(at), b.play_to(at));
+}
+
+#[tokio::test]
+async fn a_token_held_up_on_an_earlier_attempt_does_not_take_the_seat_from_a_later_one() {
+    let server = hosting_server(|_| {});
+    let addr = server.local_addr();
+    let mut clients = clients(addr, &["andrew", "bob"]).await;
+    let room = room(&mut clients, 0).await;
+    let texts = texts();
+    let mut seats = start(clients, &texts).await;
+    let mut b = seats.pop().unwrap();
+    let mut a = seats.pop().unwrap();
+
+    let (mut given_up, _) = Client::hello(addr, "bob").await;
+    let (later, _) = Client::hello(addr, "bob").await;
+    is_ended(b.take_back(later, room).await).await;
+    let token = b.token.clone();
+    given_up.send(ClientMsg::ReturnToGame { room, token }).await;
+    given_up.skip_to(&refused(Refusal::NotNow)).await;
+
+    let at = a.time() / 300 + 3;
+    tokio::join!(a.play_to(at), b.play_to(at));
+    assert!(!b.left);
+    check_against_host(&texts, &[&a, &b], &[]);
+}
+
+#[tokio::test]
+async fn a_connection_lost_while_it_takes_the_seat_back_leaves_the_seat_dropped() {
+    use soundrts_server::fault;
+    let server = hosting_server(|_| {});
+    let addr = server.local_addr();
+    let mut clients = clients(addr, &["andrew", "bob"]).await;
+    let room = room(&mut clients, 0).await;
+    let mut texts = texts();
+    texts.rules = text(&format!("{}{}", fault::SLOW_TURN, texts.rules.as_str()));
+    let mut seats = start(clients, &texts).await;
+    let mut b = seats.pop().unwrap();
+    let mut a = seats.pop().unwrap();
+    a.play_to(1).await;
+
+    // The game is in a turn nearly all the time: the lobby knows that the
+    // new connection is gone before the game gives it the seat.
+    let (mut back, _) = Client::hello(addr, "bob").await;
+    let token = b.token.clone();
+    back.send(ClientMsg::ReturnToGame { room, token }).await;
+    back.close().await;
+    a.hear(news(1, SeatChange::Dropped)).await;
+    let (back, _) = Client::hello(addr, "bob").await;
+    is_ended(std::mem::replace(&mut b.c, back)).await;
+    let token = b.token.clone();
+    b.c.send(ClientMsg::ReturnToGame { room, token }).await;
+    b.until_seated().await;
+    a.hear(news(1, SeatChange::Returned)).await;
+}
+
+#[tokio::test]
+async fn hostile_returns_to_a_seat_in_use_do_not_disturb_its_player() {
+    let server = hosting_server(|_| {});
+    let addr = server.local_addr();
+    let mut clients = clients(addr, &["andrew", "bob"]).await;
+    let room = room(&mut clients, 1).await;
+    let texts = texts();
+    let mut seats = start(clients, &texts).await;
+    let mut b = seats.pop().unwrap();
+    let mut a = seats.pop().unwrap();
+    // Guesses, and what is no token at all.
+    let (mut mallory, _) = Client::hello(addr, "bob").await;
+    for guess in 0..20 {
+        let token = SeatToken::from_bits(guess);
+        mallory.send(ClientMsg::ReturnToGame { room, token }).await;
+        mallory.skip_to(&refused(Refusal::NotNow)).await;
+    }
+    let short = format!(
+        r#"{{"type":"return_to_game","room":{},"token":""}}"#,
+        room.0
+    );
+    mallory.send_text(&short).await;
+    mallory.skip_to(&refused(Refusal::Invalid)).await;
+    // The token of a seat from someone who has a seat already.
+    let token = b.token.clone();
+    a.c.send(ClientMsg::ReturnToGame { room, token }).await;
+    a.hear(refused(Refusal::NotNow)).await;
+    let at = a.time() / 300 + 3;
+    tokio::join!(a.play_to(at), b.play_to(at));
+    assert!(!b.left);
+
+    // Connections that all hold the token, one after another: the newest has
+    // the seat, and each other is ended for good.
+    for _ in 0..5 {
+        let (back, _) = Client::hello(addr, "bob").await;
+        is_ended(b.take_back(back, room).await).await;
+    }
+    let at = a.time() / 300 + 3;
+    tokio::join!(a.play_to(at), b.play_to(at));
+    assert!(a.told_of_seats().is_empty(), "{:?}", a.told_of_seats());
     check_against_host(&texts, &[&a, &b], &[]);
 }
 
@@ -841,8 +1032,8 @@ async fn a_player_not_back_in_time_has_quit() {
     let mut a = seats.pop().unwrap();
     let token = b.token.clone();
     let bob = b.player();
-    b.c.close().await;
     let dropped = Instant::now();
+    b.c.close().await;
     a.hear(news(1, SeatChange::Dropped)).await;
     a.hear(news(1, SeatChange::GivenUp)).await;
     let waited = dropped.elapsed();

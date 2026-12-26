@@ -18,7 +18,8 @@
 //! the original's server events: the turn's events, then the end of the
 //! turn, which brings the interface's own copies of the entities and
 //! squares up to date. One server event is handled per pass of the loop,
-//! after the key presses, as in the original, so the questions answer for
+//! after the key presses, as in the original, or several in a large battle
+//! ([`GameInterface::events_this_pass`]), so the questions answer for
 //! the end of the turn from the moment it is taken, while those copies
 //! catch up a few passes later. What the player knows, now and as those
 //! copies show it, is in one place: [`knowledge`].
@@ -96,6 +97,10 @@ pub const ALERT_LIMIT: f64 = 0.5;
 /// Entity events this many seconds late play no sound: their news is
 /// still told.
 pub const EVENT_LIMIT: f64 = 3.0;
+
+/// Seconds that the server events of one pass may take before the keys are
+/// read again, on a slow machine or when a server sends a flood of them.
+const EVENTS_TIME: f64 = 0.01;
 
 /// Whether an entity event reaches the interface in time for its sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +247,15 @@ pub struct GameInterface {
     pub forced_quit: bool,
     pub(crate) terrain_noises: Vec<(SquareId, NoiseSource)>,
     pub(crate) previous_animation: f64,
+    /// When the last pass of the loop had taken its turn, if one was due.
+    pass_from: f64,
+    /// How long the pass before took from then on, its rest included:
+    /// longer than the rest asked for on some machines. The turn is left
+    /// out, as few passes take one.
+    pass_took: f64,
+    /// By when the server events that still wait after the next turn was
+    /// due are to be handled.
+    catch_up_by: f64,
     pub(crate) bindings: Bindings<GameCommand>,
     pub(crate) srv_queue: VecDeque<SrvEvent>,
     /// The commands given since the last turn, or in a game on a server,
@@ -294,6 +308,9 @@ impl GameInterface {
             forced_quit: false,
             terrain_noises: Vec::new(),
             previous_animation: 0.0,
+            pass_from: f64::INFINITY,
+            pass_took: 0.0,
+            catch_up_by: 0.0,
             bindings: Bindings::new(),
             srv_queue: VecDeque::new(),
             pending_commands: Vec::new(),
@@ -371,10 +388,11 @@ impl GameInterface {
     }
 
     /// One pass of the loop: a turn if one is due, the animations, the key
-    /// presses, one server event, the voice, then a millisecond's rest.
-    /// While the world waits, only the keys and the voice. Nothing said
-    /// waits meanwhile ([`crate::voice::Voice::set_in_game`]).
+    /// presses, the server events of this pass, the voice, then a
+    /// millisecond's rest. While the world waits, only the keys and the
+    /// voice. Nothing said waits meanwhile ([`crate::voice::Voice::set_in_game`]).
     pub fn step(&mut self, cx: &mut Client) -> Result<(), Exit> {
+        self.pass_took = (cx.clock.now() - self.pass_from).max(0.0);
         cx.voice.set_in_game(true);
         let result = self.try_step(cx);
         cx.voice.set_in_game(false);
@@ -388,6 +406,7 @@ impl GameInterface {
         self.end_story_if_told(cx);
         let waits = self.world_waits();
         self.next_turn(cx, waits);
+        self.pass_from = cx.clock.now();
         // While returning, nothing is heard moving: the view is old; while
         // a listener jumps, or plays at the fastest pace, nothing is heard.
         if !waits && !self.returning() && !self.muted() {
@@ -592,9 +611,36 @@ impl GameInterface {
         }
     }
 
+    /// How many server events this pass handles: one, or as many as it
+    /// takes for those waiting to be handled by the time the next turn is
+    /// due, spread evenly over the passes until then. If that time is past,
+    /// as after a story or a menu, they have the length of a turn from now.
+    fn events_this_pass(&mut self, now: f64) -> usize {
+        let mut by = self.turn_due();
+        if by <= now {
+            if self.catch_up_by <= now {
+                self.catch_up_by = now + TURN / self.speed;
+            }
+            by = self.catch_up_by;
+        }
+        let share = self.srv_queue.len() as f64 * self.pass_took / (by - now);
+        (share.ceil() as usize).max(1)
+    }
+
+    /// Handles the server events of this pass, in order, until one ends
+    /// the game or makes the world wait, or they have taken
+    /// [`EVENTS_TIME`].
     fn process_srv_events(&mut self, cx: &mut Client) {
-        if let Some(e) = self.srv_queue.pop_front() {
+        let start = cx.clock.now();
+        for _ in 0..self.events_this_pass(start) {
+            let Some(e) = self.srv_queue.pop_front() else {
+                return;
+            };
             self.process_srv_event(cx, e);
+            let late = cx.clock.now() - start > EVENTS_TIME;
+            if late || self.end_loop || self.world_waits() {
+                return;
+            }
         }
     }
 

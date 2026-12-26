@@ -195,8 +195,9 @@ pub(crate) struct Joining {
 
 /// What the lobby passes to a game. The lobby has checked whose seat
 /// sends it: a player's for a command, the clock and removals, a watcher's
-/// to follow another player. The game checks that the clock and removals
-/// come from the player who holds the host's powers.
+/// to follow another player. The game checks that the seat is still that
+/// connection's ([`GameInput::seat`]), and that the clock and removals come
+/// from the player who holds the host's powers.
 pub(crate) enum GameInput {
     Command {
         slot: SlotIndex,
@@ -211,9 +212,8 @@ pub(crate) enum GameInput {
     Dropped {
         seat: SeatId,
     },
-    /// A player in the lobby asks for a dropped seat back.
+    /// A player in the lobby asks for the seat they lost.
     Return {
-        conn: ConnId,
         token: SeatToken,
         outbox: Outbox,
     },
@@ -245,10 +245,32 @@ pub(crate) enum GameInput {
     },
 }
 
-/// Where the lobby passes inputs to a game. An input from a client
-/// comes with its bytes, counted against the client's allowance until the
-/// game has handled it.
-pub(crate) type GameTx = mpsc::UnboundedSender<(GameInput, Option<Queued>)>;
+impl GameInput {
+    /// The seat this comes from, which it needs to be: once another
+    /// connection has taken the seat back, what the old one sent, its end
+    /// included, is nothing to the seat.
+    fn seat(&self) -> Option<SeatId> {
+        match *self {
+            GameInput::Command { slot, .. }
+            | GameInput::Pause { by: slot }
+            | GameInput::Resume { by: slot }
+            | GameInput::Speed { by: slot, .. }
+            | GameInput::Remove { by: slot, .. }
+            | GameInput::Flare { slot, .. } => Some(SeatId::Player(slot)),
+            GameInput::Follow { watcher, .. } => Some(SeatId::Watcher(watcher)),
+            GameInput::Leave { seat } | GameInput::Dropped { seat } => Some(seat),
+            GameInput::Return { .. } | GameInput::Watch(_) => None,
+        }
+    }
+}
+
+/// An input, with the connection it comes from. One a client sent comes
+/// with its bytes, counted against the client's allowance until the game
+/// has handled it.
+pub(crate) type FromConn = (ConnId, GameInput, Option<Queued>);
+
+/// Where the lobby passes inputs to a game.
+pub(crate) type GameTx = mpsc::UnboundedSender<FromConn>;
 
 /// How a game's task ended, for the lobby.
 #[derive(Debug)]
@@ -430,7 +452,7 @@ async fn run(
     joining: Vec<Joining>,
     settings: Settings,
     lobby: LobbyTx,
-    mut inputs: mpsc::UnboundedReceiver<(GameInput, Option<Queued>)>,
+    mut inputs: mpsc::UnboundedReceiver<FromConn>,
 ) -> Ending {
     info!(room = room.0, "game building");
     let rules = RulesHash::of(&setup.rules);
@@ -535,7 +557,7 @@ async fn run(
                 game.switch_if_due(&host, now);
             }
             input = inputs.recv() => match input {
-                Some((input, _queued)) => game.on_input(&host, input),
+                Some((from, input, _queued)) => game.on_input(&host, from, input),
                 None => break,
             },
         }
@@ -1028,13 +1050,6 @@ impl Game {
     /// A watcher asks to follow the next player, or the previous one: done
     /// at the next turn, or a turn from now while the game is paused.
     fn follow(&mut self, watcher: WatcherId, step: Step) {
-        let connected = self
-            .seats
-            .get(&SeatId::Watcher(watcher))
-            .is_some_and(|s| matches!(s.link, Link::Connected { .. }));
-        if !connected {
-            return;
-        }
         let steps = self.steps.entry(watcher).or_default();
         let one = match step {
             Step::Next => 1,
@@ -1238,7 +1253,10 @@ impl Game {
 
     // -- Inputs --------------------------------------------------------------
 
-    fn on_input(&mut self, host: &Host, input: GameInput) {
+    fn on_input(&mut self, host: &Host, from: ConnId, input: GameInput) {
+        if input.seat().is_some_and(|seat| !self.is_on(seat, from)) {
+            return;
+        }
         match input {
             GameInput::Command {
                 slot,
@@ -1261,11 +1279,7 @@ impl Game {
                 }
             }
             GameInput::Dropped { seat } => self.dropped(seat),
-            GameInput::Return {
-                conn,
-                token,
-                outbox,
-            } => self.take_back(host, conn, &token, outbox),
+            GameInput::Return { token, outbox } => self.take_back(host, from, &token, outbox),
             GameInput::Watch(j) => self.seat(host, j),
             GameInput::Follow { watcher, step } => self.follow(watcher, step),
             GameInput::Pause { by } => self.clock_change(by, ClockChange::Paused),
@@ -1321,9 +1335,6 @@ impl Game {
         let Some(seat) = self.seats.get_mut(&id) else {
             return;
         };
-        if let Link::Dropped { .. } = seat.link {
-            return;
-        }
         info!(room = self.room.0, seat = ?id, login = %seat.login, "seat dropped");
         seat.link = Link::Dropped {
             deadline: after(self.settings.grace),
@@ -1336,15 +1347,25 @@ impl Game {
         }
     }
 
-    /// Gives a dropped seat back to the player or watcher who holds its
-    /// token, or refuses. The lobby hears of it before the seat is sent
-    /// anything, so that whatever is sent after it finds it in the game.
+    /// Gives a seat back to the player or watcher who holds its token, or
+    /// refuses. The token is the proof, so the seat need not be dropped:
+    /// the player often knows of the loss long before the server does.
+    /// Then nobody was told of a loss, and nobody is told of the return.
+    /// A seat in use goes only to a newer connection than its own: a token
+    /// that was held up on an attempt the player has since given up does
+    /// not take the seat from the attempt that followed it.
+    /// The lobby hears of it before the seat is sent anything, so that
+    /// whatever is sent after it finds it in the game; it ends the
+    /// connection that had the seat ([`LobbyInput::Returned`]).
     fn take_back(&mut self, host: &Host, conn: ConnId, token: &SeatToken, outbox: Outbox) {
         let found = self.seats.iter().find_map(|(&id, s)| {
-            let held = matches!(s.link, Link::Dropped { deadline } if deadline > Instant::now());
-            (held && s.token.matches(token)).then_some(id)
+            let (held, told) = match s.link {
+                Link::Dropped { deadline } => (deadline > Instant::now(), true),
+                Link::Connected { conn: on, .. } => (conn > on, false),
+            };
+            (held && s.token.matches(token)).then_some((id, told))
         });
-        let Some(id) = found else {
+        let Some((id, told)) = found else {
             let _ = self.lobby.send(LobbyInput::ReturnRefused {
                 room: self.room,
                 conn,
@@ -1356,7 +1377,9 @@ impl Game {
             conn,
             seat: id,
         });
-        if let SeatId::Player(slot) = id {
+        if let SeatId::Player(slot) = id
+            && told
+        {
             self.tell_all(&SeatFrame::Seat {
                 slot,
                 change: SeatChange::Returned,
@@ -1533,6 +1556,13 @@ impl Game {
     }
 
     // -- Helpers -------------------------------------------------------------
+
+    /// Whether `conn` is the connection of this seat now.
+    fn is_on(&self, seat: SeatId, conn: ConnId) -> bool {
+        self.seats
+            .get(&seat)
+            .is_some_and(|s| matches!(s.link, Link::Connected { conn: c, .. } if c == conn))
+    }
 
     /// The login and outbox of a player's connected seat.
     fn connected(&self, slot: SlotIndex) -> Option<(Login, Outbox)> {

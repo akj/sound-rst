@@ -51,8 +51,9 @@ pub(crate) enum LobbyInput {
     },
     /// A game is over for this human.
     LeftGame { room: RoomId, conn: ConnId },
-    /// A game gave this player or watcher back their seat. They are
-    /// sent nothing of the game before the lobby hears of it.
+    /// A game gave this player or watcher back their seat, dropped or
+    /// still on another connection. They are sent nothing of the game
+    /// before the lobby hears of it.
     Returned {
         room: RoomId,
         conn: ConnId,
@@ -310,22 +311,29 @@ impl Lobby {
             .expect("fewer players than numbers")
     }
 
-    fn gone(&mut self, conn: ConnId) {
-        let Some(player) = self.players.remove(&conn) else {
-            return;
-        };
+    /// Takes a player off the server, with their invitations, and tells
+    /// everyone.
+    fn take_off(&mut self, conn: ConnId) -> Option<Player> {
+        let player = self.players.remove(&conn)?;
         self.count_players();
         info!(login = %player.login, "player left");
-        // Before the room or game hears of it, so that everyone hears of
-        // the departure first.
         self.broadcast(LobbyChange::PlayerLeft {
-            login: player.login,
+            login: player.login.clone(),
         });
         for room in self.rooms.values_mut() {
             if let Phase::Gathering { invited } = &mut room.phase {
                 invited.remove(&conn);
             }
         }
+        Some(player)
+    }
+
+    fn gone(&mut self, conn: ConnId) {
+        // Before the room or game hears of it, so that everyone hears of
+        // the departure first.
+        let Some(player) = self.take_off(conn) else {
+            return;
+        };
         match player.place {
             // A game that gives a seat back to a player gone meanwhile
             // hears that they dropped again.
@@ -334,7 +342,7 @@ impl Lobby {
             Place::Playing(id) => {
                 let room = &self.rooms[&id];
                 if let (Phase::Playing { game }, Some(seat)) = (&room.phase, room.seat_of(conn)) {
-                    let _ = game.send((GameInput::Dropped { seat }, None));
+                    let _ = game.send((conn, GameInput::Dropped { seat }, None));
                 }
             }
         }
@@ -660,7 +668,7 @@ impl Lobby {
                     login,
                     outbox,
                 };
-                let _ = game.send((GameInput::Watch(joining), None));
+                let _ = game.send((conn, GameInput::Watch(joining), None));
                 Place::Playing(id)
             }
         };
@@ -973,7 +981,7 @@ impl Lobby {
         input: impl FnOnce(SeatId) -> GameInput,
     ) -> Answer {
         let (game, seat) = self.seat_in_game(conn)?;
-        let _ = game.send((input(seat), Some(queued)));
+        let _ = game.send((conn, input(seat), Some(queued)));
         Ok(())
     }
 
@@ -987,7 +995,7 @@ impl Lobby {
     ) -> Answer {
         match self.seat_in_game(conn)? {
             (game, SeatId::Player(slot)) => {
-                let _ = game.send((input(slot), Some(queued)));
+                let _ = game.send((conn, input(slot), Some(queued)));
                 Ok(())
             }
             (_, SeatId::Watcher(_)) => Err(Refusal::NotNow),
@@ -1003,7 +1011,7 @@ impl Lobby {
     ) -> Answer {
         match self.seat_in_game(conn)? {
             (game, SeatId::Watcher(watcher)) => {
-                let _ = game.send((input(watcher), Some(queued)));
+                let _ = game.send((conn, input(watcher), Some(queued)));
                 Ok(())
             }
             (_, SeatId::Player(_)) => Err(Refusal::NotNow),
@@ -1022,21 +1030,15 @@ impl Lobby {
             return Err(Refusal::NotNow);
         };
         let outbox = player.outbox.clone();
-        let _ = game.send((
-            GameInput::Return {
-                conn,
-                token,
-                outbox,
-            },
-            None,
-        ));
+        let _ = game.send((conn, GameInput::Return { token, outbox }, None));
         self.players.get_mut(&conn).expect("a player").place = Place::Returning(id);
         Ok(())
     }
 
     /// A game gave `seat` back to this player or watcher: it is theirs
     /// from now on, and so is its login ([`Lobby::give_login_back`]). If
-    /// they are gone meanwhile, the seat is dropped again.
+    /// they are gone meanwhile, the seat is dropped again. A connection
+    /// that still had the seat is ended either way.
     fn returned(&mut self, id: RoomId, conn: ConnId, seat: SeatId) {
         let waiting = self
             .players
@@ -1048,8 +1050,12 @@ impl Lobby {
         let Phase::Playing { game } = &room.phase else {
             return;
         };
+        let Some(old) = room.conn_of(seat) else {
+            return;
+        };
         if !waiting {
-            let _ = game.send((GameInput::Dropped { seat }, None));
+            let _ = game.send((conn, GameInput::Dropped { seat }, None));
+            self.end_old_connection(old);
             return;
         }
         let outbox = self.players[&conn].outbox.clone();
@@ -1060,7 +1066,7 @@ impl Lobby {
                 else {
                     return;
                 };
-                let old = std::mem::replace(&mut member.conn, conn);
+                member.conn = conn;
                 member.outbox = outbox.clone();
                 if room.host == old {
                     room.host = conn;
@@ -1081,8 +1087,20 @@ impl Lobby {
             change: RoomChange::Entered,
             room: room.state(),
         });
+        self.end_old_connection(old);
         self.give_login_back(conn, login);
         self.move_player(conn, Place::Playing(id));
+    }
+
+    /// Ends the connection that had a seat until its player took it back
+    /// on another, if it is still here: the server had not noticed yet
+    /// that it was lost. If a client still reads it, the game is over for
+    /// that client, so that it does not take the seat back in its turn.
+    fn end_old_connection(&mut self, old: ConnId) {
+        if let Some(player) = self.take_off(old) {
+            player.outbox.send(&ServerMsg::GameEnded);
+            player.outbox.close();
+        }
     }
 
     /// Gives back the login of the seat a player took back with its token.
