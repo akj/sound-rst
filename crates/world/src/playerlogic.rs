@@ -70,7 +70,7 @@ pub(crate) struct Lookout {
 
 /// The allied units that have each square in view, during one player's
 /// perception update.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Lookouts {
     /// Whether they were found: if not, the units themselves are asked.
     found: bool,

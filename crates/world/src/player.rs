@@ -237,7 +237,7 @@ impl Hash for Remembrance {
 /// Where a unit that looks for an enemy to attack finds that its player
 /// knows of some, from each square where one has looked all around, as long
 /// as it stays so: during one turn, until something leaves the map.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LookedAround {
     /// The world's time and its count of departures.
     when: (i64, u64),

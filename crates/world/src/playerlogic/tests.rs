@@ -50,7 +50,12 @@ struct Fords {
 
 impl Fords {
     fn new() -> Fords {
-        let mut w = World::new(Rules::load(&[RULES]), AiScripts::load(&[""]), Vec::new(), 0);
+        let mut w = World::new(
+            Rules::load(&[RULES]).unwrap(),
+            AiScripts::load(&[""]),
+            Vec::new(),
+            0,
+        );
         w.load_and_build_map(FORDS).unwrap();
         let seats = ["me", "you"].map(|name| Controller::human(name, false));
         let players = w.populate_map(&seats, false, false).unwrap();
