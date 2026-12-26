@@ -46,7 +46,7 @@ pub fn layers(file: &str, the_mod: Option<&str>) -> Vec<String> {
             .join(name);
         assert!(
             !dir.join("mod.txt").exists(),
-            "{name} requires other mods, which the tests do not load"
+            "{name} has a mod.txt, which can require other mods: the tests do not load those"
         );
         let path = dir.join(file);
         if path.exists() {

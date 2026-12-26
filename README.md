@@ -479,7 +479,7 @@ The ladder plays each computer level against the level above it, 480 games on fo
 SWEEP_MOD=crazymod SWEEP_JOBS=8 cargo test --release -p soundrts-world --test ai_sweep ladder -- --ignored --nocapture
 ```
 
-`SWEEP_JOBS` is how many games it plays at once. Leave out `SWEEP_MOD` to play the game's own rules. The levels were tuned on those, so a mod can miss the ladder's bars. With a mod of several factions, the ladder also says how often each faction won, and how many other factions it met. Most maps draw the same factions from a seed, so to compare the factions well, play more seeds of one pair of levels: add `SWEEP_SEEDS=1-60 LADDER_PAIRS=2-3`. The top of `crates/world/tests/ai_sweep.rs` lists the other settings, and a second measurement, the sweep.
+`SWEEP_JOBS` is how many games it plays at once. Leave out `SWEEP_MOD` to play the game's own rules. The levels were tuned on those, so a mod can miss the ladder's bars. With a mod of several factions, the ladder also says how often each faction won, and how many other factions it met. Most maps draw the same factions from a seed, so to compare the factions better, play more seeds of one pair of levels: add `SWEEP_SEEDS=1-60 LADDER_PAIRS=2-3`. The win rate of a faction that met few others says little. The top of `crates/world/tests/ai_sweep.rs` lists the other settings, and a second measurement, the sweep.
 
 ## Release
 
