@@ -346,7 +346,7 @@ fn a_jump_lands_on_its_turn_and_says_nothing_of_the_stretch_skipped() {
     let said = jump(&mut h, &mut g, Key::RightBracket, Mods::SHIFT);
     assert_eq!(said, ["3 minutes 30 seconds of 3 minutes 30 seconds"]);
     assert_eq!(g.game.view().turn(), 700);
-    // A minute back replays from the start.
+    // A minute back.
     let said = jump(&mut h, &mut g, Key::LeftBracket, Mods::NONE);
     assert_eq!(said, ["2 minutes 30 seconds of 3 minutes 30 seconds"]);
     assert_eq!(g.game.view().turn(), 500);
@@ -359,6 +359,35 @@ fn a_jump_lands_on_its_turn_and_says_nothing_of_the_stretch_skipped() {
         "speed normal"
     );
     h.run_until_turn(&mut g, 3);
+}
+
+/// How many passes of the loop, 50 turns each, a jump takes tells from
+/// where it replayed.
+#[test]
+fn a_jump_back_replays_from_the_last_copy_before_where_it_goes() {
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let mut g = listening(&mut h, record_against("quiet", 1500));
+    h.run_until_turn(&mut g, 110);
+    assert_eq!(answer(&mut h, &mut g, Key::Space, Mods::SHIFT), "paused");
+    let start = g.game.view().turn();
+    assert!((101..150).contains(&start), "{start}");
+    // The turns gone since the pause, and the passes it took.
+    let mut jump = |key, mods| {
+        h.press(key, mods);
+        h.step(&mut g);
+        assert!(g.game.muted());
+        let mut passes = 0;
+        while g.game.muted() {
+            h.step(&mut g);
+            passes += 1;
+        }
+        (g.game.view().turn() - start, passes)
+    };
+    assert_eq!(jump(Key::RightBracket, Mods::SHIFT), (1000, 20));
+    assert_eq!(jump(Key::RightBracket, Mods::NONE), (1200, 4));
+    // From the copy of turn 1000, then from the start.
+    assert_eq!(jump(Key::LeftBracket, Mods::NONE), (1000, 3));
+    assert_eq!(jump(Key::LeftBracket, Mods::SHIFT), (0, 3));
 }
 
 /// The record of a training game on jl1 against a quiet computer, whose
@@ -548,6 +577,37 @@ fn a_record_that_breaks_part_way_stops_there_and_the_keys_still_answer() {
 }
 
 #[test]
+fn a_jump_to_where_a_record_breaks_says_the_same_each_time() {
+    let text = String::from_utf8(record_of(700).to_bytes()).unwrap();
+    let end = r#"{"end":700}"#;
+    // The cheat acts at once, and there is no player 99.
+    let bad = r#"{"turn":430,"commands":[[0,{"Cheat":"Resources"}],[99,"Quit"]]}"#;
+    let changed = text.replacen(end, &format!("{bad}\n{end}"), 1);
+    assert!(changed.contains(bad));
+    let (record, _) = Record::read(changed.as_bytes()).unwrap();
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let mut g = listening(&mut h, record);
+    h.key(&mut g, Key::Space, Mods::SHIFT);
+    for _ in 0..2 {
+        h.key(&mut g, Key::RightBracket, Mods::SHIFT);
+        while g.game.muted() {
+            h.step(&mut g);
+        }
+        assert_eq!(g.game.view().turn(), 430);
+        assert_eq!(
+            answer(&mut h, &mut g, Key::F3, Mods::NONE),
+            "2 minutes 9 seconds of 3 minutes 30 seconds , speed normal , paused"
+        );
+        assert_eq!(answer(&mut h, &mut g, Key::Z, Mods::NONE), "6 gold");
+        h.key(&mut g, Key::LeftBracket, Mods::SHIFT);
+        while g.game.muted() {
+            h.step(&mut g);
+        }
+        assert_eq!(g.game.view().turn(), 0);
+    }
+}
+
+#[test]
 fn the_listeners_keys_in_a_game_played_say_they_are_for_listening() {
     let (mut h, mut g) = crate::game::testing::training();
     for key in [Key::Equals, Key::Minus, Key::RightBracket, Key::LeftBracket] {
@@ -646,6 +706,30 @@ fn a_jump_past_the_players_departure_ends_with_its_result() {
     let from = h.utterances().len();
     h.finish(&mut g);
     assert_eq!(h.said_since(from)[0], "Defeat at 0 minutes 3 seconds");
+}
+
+#[test]
+fn a_jump_past_the_players_departure_into_damage_still_says_the_result() {
+    let text = String::from_utf8(quit_at_10(40).to_bytes()).unwrap();
+    let end = r#"{"end":40}"#;
+    let bad = r#"{"turn":30,"commands":[[99,"Quit"]]}"#;
+    let changed = text.replacen(end, &format!("{bad}\n{end}"), 1);
+    assert!(changed.contains(bad));
+    let (record, _) = Record::read(changed.as_bytes()).unwrap();
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let mut g = listening(&mut h, record);
+    let from = h.utterances().len();
+    h.press(Key::RightBracket, Mods::SHIFT);
+    while !g.game.end_loop {
+        h.step(&mut g);
+    }
+    h.finish(&mut g);
+    let said = h.said_since(from);
+    let damaged = said
+        .iter()
+        .position(|s| s == "the recording is damaged: it stops here")
+        .expect("the damage said");
+    assert_eq!(said[damaged + 1], "Defeat at 0 minutes 3 seconds");
 }
 
 #[test]

@@ -60,7 +60,7 @@ pub fn layers(file: &str, the_mod: Option<&str>) -> Vec<String> {
 }
 
 pub fn rules() -> Rules {
-    Rules::load(&[read("res/rules.txt")])
+    Rules::load(&[read("res/rules.txt")]).unwrap()
 }
 
 pub fn ai() -> AiScripts {

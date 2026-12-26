@@ -272,8 +272,8 @@ pub struct Creature {
     pub distance_to_goal: i64,
     /// Where the units it trains go, as the `rallying_point` order gave it.
     pub rallying_point: Option<TargetRef>,
-    /// The name of the group the unit joined.
-    pub group: Option<String>,
+    /// The name of the group the unit joined, shared with [`World::groups`](crate::World::groups).
+    pub group: Option<Arc<str>>,
     pub(crate) destination: Option<SquareId>,
     /// The speed on the current terrain.
     pub actual_speed: i64,

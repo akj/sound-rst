@@ -36,6 +36,8 @@ fn game_with_player(
     Resources::new(
         vec![game_root().join("res")],
         player.path().to_path_buf(),
+        "",
+        "",
         Some(language.into()),
         Arc::new(Parameters::default()),
         Log::silent(),
@@ -119,6 +121,8 @@ fn test_stack() -> Resources {
     Resources::new(
         vec![imported_tests_dir().join("res")],
         imported_tests_dir().join("no-player"),
+        "",
+        "",
         Some("en".into()),
         Arc::new(Parameters::default()),
         Log::silent(),

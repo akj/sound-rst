@@ -342,7 +342,7 @@ impl Replay {
             self.step_sounds.push(line);
         }
         // Synced before every sleep, so an error is logged at this time.
-        for e in self.log.take_errors() {
+        for e in self.log.take_kept() {
             self.emit(format!("exception {}", e.replace('\n', " ")));
         }
     }
@@ -621,7 +621,7 @@ fn recorded(sound: &str) -> String {
 /// The length as pygame's `Sound.get_length()` gives it with the mixer at
 /// 44100 Hz (a single precision division), in microseconds.
 fn length_us(sound: &Sound) -> i64 {
-    let frames = (sound.samples.len() / 2) as f64;
+    let frames = sound.frames() as f64;
     let frames_44100 = (frames * 44100.0 / f64::from(sound.sample_rate)).round();
     (f64::from(frames_44100 as f32 / 44100f32) * 1e6).round() as i64
 }

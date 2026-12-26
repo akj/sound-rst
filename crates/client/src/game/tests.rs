@@ -634,3 +634,93 @@ fn playing_as_another_player_starts_a_new_seat_at_once() {
     let told: Vec<_> = g.game.view().own_units().map(|u| u.id).collect();
     assert_eq!(told, theirs);
 }
+
+/// A battle on a server at fast 4, a turn every 75 ms, with more events in
+/// a turn than the loop has passes: each turn is told before the next
+/// comes, spread over its time, and the keys are answered meanwhile.
+#[test]
+fn the_news_of_a_large_battle_keeps_up_with_the_turns() {
+    use soundrts_protocol::game::SeatFrame;
+    use soundrts_world::events::Event;
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let server = h.join_fake_server("player", &[]);
+    let slots = [
+        slot(SlotPlayer::Human(Login::new("player").unwrap()), 1),
+        slot(SlotPlayer::Computer(Computer::Quiet(Skill::NORMAL)), 2),
+    ];
+    let mut stream = FakeStream::new(&mut h, "jl1", &slots, 0, 1);
+    let mut g = h.join_fake_game(&server, &stream, "jl1", Speed::Fast4);
+    let start = h.clock.now();
+    for n in 0..40 {
+        for mut frame in stream.turn(Vec::new()) {
+            if let SeatFrame::Change(c) = &mut frame {
+                // On a server, a speed told by the world changes nothing.
+                c.events.extend(vec![Event::Speed(1.0); 299]);
+                if n == 39 {
+                    c.events.push(Event::VoiceImportant(t("the last news")));
+                }
+            }
+            server.frame_at(start + 0.075 * f64::from(n), frame);
+        }
+    }
+    h.run_for(&mut g, 0.075 * 39.0);
+    let from = h.utterances().len();
+    h.run_for(&mut g, 0.075 / 2.0);
+    assert!(
+        g.game.has_pending_server_events(),
+        "the turn is spread over its time"
+    );
+    h.press(Key::Z, Mods::NONE);
+    h.step(&mut g);
+    assert_eq!(h.said_since(from), ["10 gold"]);
+    h.run_for(&mut g, 0.0375);
+    assert!(!g.game.has_pending_server_events(), "the last turn is told");
+    run_until_said(&mut h, &mut g, from, 2);
+    assert_eq!(h.said_since(from)[1], "the last news");
+}
+
+#[test]
+fn a_story_among_many_events_makes_those_after_it_wait() {
+    let (mut h, mut g) = training();
+    h.run_until_voice_idle(&mut g);
+    while g.game.has_pending_server_events() {
+        h.step(&mut g);
+    }
+    // A turn just taken, with its end still to come after all of these.
+    while !g.game.has_pending_server_events() {
+        h.step(&mut g);
+    }
+    let turn = g.game.srv_queue.len();
+    for _ in 0..1000 {
+        g.game.srv_queue.push_front(SrvEvent::Speed(1.0));
+    }
+    g.game.srv_queue.push_front(story(&["once upon a time"]));
+    h.step(&mut g);
+    assert!(g.game.world_waits());
+    h.run_for(&mut g, 0.5);
+    assert_eq!(g.game.srv_queue.len(), 1000 + turn);
+    while g.game.world_waits() {
+        h.step(&mut g);
+    }
+    // Then they have a turn's time, evenly.
+    h.run_for(&mut g, 0.15);
+    let left = g.game.srv_queue.len();
+    assert!((400..=550).contains(&left), "{left} left halfway");
+    h.run_for(&mut g, 0.16);
+    assert!(g.game.srv_queue.len() < 20, "{}", g.game.srv_queue.len());
+}
+
+#[test]
+fn nothing_after_the_players_leaving_is_handled() {
+    let (mut h, mut g) = training();
+    h.run_until_voice_idle(&mut g);
+    while g.game.has_pending_server_events() {
+        h.step(&mut g);
+    }
+    // Several events a pass.
+    g.game.srv_queue.push_back(SrvEvent::Quit);
+    g.game.srv_queue.extend(vec![SrvEvent::Speed(1.0); 1000]);
+    h.step(&mut g);
+    assert!(g.game.end_loop);
+    assert_eq!(g.game.srv_queue.len(), 1000);
+}

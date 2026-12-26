@@ -139,7 +139,7 @@ starting_units {units}
 starting_resources 100 100
 "
     ));
-    w.ai_scripts = crate::AiScripts::load(&[script]);
+    w.ai_scripts = crate::AiScripts::load(&[script]).into();
     let p = w
         .populate_map(&[Controller::computer_at("easy", skill)], false, false)
         .unwrap()[0];
@@ -251,7 +251,7 @@ starting_units farm
 starting_resources 0 0
 ",
     );
-    w.ai_scripts = crate::AiScripts::load(&["def easy\nget 10 peasant\n"]);
+    w.ai_scripts = crate::AiScripts::load(&["def easy\nget 10 peasant\n"]).into();
     let computer = Controller::computer_at("easy", skill);
     let human = Controller::human("someone", true);
     let players = w.populate_map(&[computer, human], false, false).unwrap();
@@ -333,7 +333,7 @@ player 50 50 a1 townhall barracks 3 farm 10 peasant
 computer_only 0 0 b1 3 footman
 ",
     );
-    w.ai_scripts = crate::AiScripts::load(&["def easy\nget 10 peasant\n"]);
+    w.ai_scripts = crate::AiScripts::load(&["def easy\nget 10 peasant\n"]).into();
     let computer = Controller::computer_at("easy", Skill::Level4);
     let p = w.populate_map(&[computer], false, false).unwrap()[0];
     let b1 = w.square_by_name("b1").unwrap();

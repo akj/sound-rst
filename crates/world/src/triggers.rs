@@ -808,7 +808,7 @@ impl World {
     }
 
     fn reset_group(&mut self, name: &str) {
-        if let Some(i) = self.groups.iter().position(|(n, _)| n == name) {
+        if let Some(i) = self.groups.iter().position(|(n, _)| **n == *name) {
             for u in self.groups[i].1.clone() {
                 // Only creatures join a group.
                 if let Some(c) = self.cm(u) {

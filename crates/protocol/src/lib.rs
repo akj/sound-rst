@@ -859,10 +859,10 @@ pub struct ChatLine {
 /// What happened to a seat of a game, told to every player in it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SeatChange {
-    /// The player's connection was lost. Their units keep their last
-    /// orders while the seat is held for them.
+    /// The server noticed that the player's connection was lost. Their
+    /// units keep their last orders while the seat is held for them.
     Dropped,
-    /// The player came back to the seat.
+    /// The player came back to the seat, after [`SeatChange::Dropped`].
     Returned,
     /// The player did not come back in time: they have quit the game.
     GivenUp,
@@ -1005,7 +1005,9 @@ pub enum ClientMsg {
     /// You leave the game: you quit it, and return to the lobby.
     LeaveGame,
     /// Takes back your seat of a game after your connection was
-    /// lost: from the lobby, with the token the game gave you.
+    /// lost: from the lobby, with the token the game gave you. If the
+    /// server has not noticed the loss, the old connection ends, told
+    /// [`ServerMsg::GameEnded`].
     ReturnToGame {
         room: RoomId,
         token: SeatToken,

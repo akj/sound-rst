@@ -118,7 +118,7 @@ Checked today, except the two throttles marked below. Size: medium. Changes the 
 
 - Any arrow or status key cuts the news being spoken. If it had played for more than one second it counts as heard and is never repeated. `voice.rs`, `give_up_current_if_partially_said`, line 335.
 - A game event handled more than 3 seconds late is discarded, speech and sound together. `game/mod.rs`, `EVENT_LIMIT`, line 59.
-- Events are handled one per loop pass, so the burst that follows a blocking message arrives late and falls under that 3 second rule.
+- Events are handled one per loop pass, or in about a turn's time when more wait, so the burst that follows a blocking message arrives late and falls under that 3 second rule.
 - Resource news expires after 1.5 seconds and is only said at round counts. From the review.
 - Attack alerts are limited to one every 10 seconds, and attacks older than 5 seconds are discarded while the limit is active. From the review.
 - The history keeps 200 messages and drops the oldest 100 at once.
@@ -226,7 +226,7 @@ Since pull request 54, the server runs the game and each client plays from what 
 
 ### M1. A dropped connection forfeits your army
 
-**Fixed** in pull requests 48 and 57, through a real server on 127.0.0.1; not tried over a real network. The server holds a dropped seat with its units on their last orders, for 90 seconds by default, and tells the client how long. The client connects again by itself, presents the seat's token and plays on from the whole current message; you hear "connection lost, trying to return" and then "back in the game". Tests in `crates/client/tests/returning.rs`: `a_game_on_a_server_survives_a_pulled_cable`, `a_client_whose_connection_is_cut_twice_returns_twice`, `a_client_that_returns_after_its_seat_was_given_up_hears_why`. Two loose ends are in N21. The simplest change below describes replaying turns; none are replayed.
+**Fixed** in pull requests 48 and 57, through a real server on 127.0.0.1; not tried over a real network. The server holds a dropped seat with its units on their last orders, for 90 seconds by default, and tells the client how long. The client connects again by itself, presents the seat's token and plays on from the whole current message; you hear "connection lost, trying to return" and then "back in the game". Tests in `crates/client/tests/returning.rs`: `a_game_on_a_server_survives_a_pulled_cable`, `a_client_whose_connection_is_cut_twice_returns_twice`, `a_client_that_returns_after_its_seat_was_given_up_hears_why`. A player who is back before the server notices the loss has the seat at once, and the others hear nothing (`a_player_on_another_network_is_back_before_the_server_notices_and_nobody_is_told`). Two loose ends are in N21. The simplest change below describes replaying turns; none are replayed.
 
 From the review. Size: large.
 
@@ -574,13 +574,13 @@ From the review. Size: medium each. Low priority.
 
 ### C6. Everything runs on one thread between a key and its speech
 
-**Partly fixed.** Speech has its own thread (pull request 11; `SpeechThread` in `crates/client/src/tts/worker.rs`; test `commands_reach_the_speaker_in_order_on_its_thread`). In a game on a server, the simulation runs on the server (pull request 54). Still on the key thread: the simulation turn in single player, and the first decoding of each sound (`get_sound` in `crates/client/src/sound_cache.rs` decodes a sound on first use). Nothing was timed.
+**Partly fixed.** Speech has its own thread (pull request 11; `SpeechThread` in `crates/client/src/tts/worker.rs`; test `commands_reach_the_speaker_in_order_on_its_thread`). In a game on a server, the simulation runs on the server (pull request 54). A long sound is decoded on its own thread while it plays, all but its first 0.7 seconds, which take up to 2 milliseconds on a fast computer (`DecoderThread` in `crates/client/src/audio.rs`; test `a_long_sound_is_handed_out_before_it_is_decoded_whole`). Still on the key thread: the simulation turn in single player.
 
-From the review; the delay is suspected and unmeasured. Size: small to measure.
+From the review; the delay of the turn is suspected and unmeasured. Size: small to measure.
 
-**Now.** A simulation turn, the call to the screen reader, and the first decoding of each sound all run on the thread that handles your keys. The original sent speech through a separate thread.
+**Now.** In single player, a simulation turn runs on the thread that handles your keys.
 
-**Simplest change.** Time the turn and the screen reader call in a late game. Decode sounds ahead of time in the background. Move the simulation to its own thread only if the numbers call for it.
+**Simplest change.** Time the turn in a late game. Move the simulation to its own thread only if the numbers call for it.
 
 ### C7. The game checks for input on a timer
 

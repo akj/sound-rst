@@ -54,25 +54,92 @@ pub struct Campaign {
     /// The mods the campaign switches to; `None` keeps the player's mods.
     pub mods: Option<String>,
     pub chapters: Vec<Chapter>,
+    /// Each numbered file or folder that is not a chapter, and why.
+    pub lost: Vec<String>,
 }
 
-/// The words after `keyword` on a line made only of `allowed` characters.
-fn header_line<'a>(
-    text: &'a str,
-    keyword: &str,
-    allowed: impl Fn(char) -> bool,
-) -> Option<&'a str> {
+/// The words after `keyword` on the first line that holds only what the line
+/// of that keyword can hold.
+pub fn header_line<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
     text.split('\n').find_map(|line| {
-        let rest = line.strip_prefix(keyword)?;
-        let value = rest.trim_start_matches([' ', '\t']);
-        (value.len() < rest.len() && !value.is_empty() && value.chars().all(&allowed))
-            .then_some(value)
+        let value = header_value(line, keyword)?;
+        value.chars().all(allowed_after(keyword)).then_some(value)
     })
 }
 
-/// Whether a line can hold `c` and name phrases, sounds and counts.
-pub fn is_name_char(c: char) -> bool {
-    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '/' | ' ')
+/// The words after `keyword`, if `line` starts with it and has some.
+fn header_value<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(keyword)?;
+    let value = rest.trim_start_matches([' ', '\t']);
+    (value.len() < rest.len() && !value.is_empty()).then_some(value)
+}
+
+/// What the line of a keyword can hold: names, sounds and counts, or for
+/// `mods` the name of a mod.
+fn allowed_after(keyword: &str) -> fn(char) -> bool {
+    match keyword {
+        "mods" => |c| c.is_ascii_alphanumeric() || c == ' ',
+        _ => |c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '/' | ' '),
+    }
+}
+
+/// Each line of `keywords` that [`header_line`] passes over: its number, and
+/// why.
+pub fn lines_passed_over(text: &str, keywords: &[&str]) -> Vec<(usize, String)> {
+    let mut read: Vec<&str> = Vec::new();
+    let mut found = Vec::new();
+    for (number, line) in (1_usize..).zip(text.split('\n')) {
+        let first = line.split_whitespace().next();
+        let Some(keyword) = first.filter(|w| keywords.contains(w)) else {
+            continue;
+        };
+        if line.trim() == keyword {
+            continue;
+        }
+        let Some(value) = header_value(line, keyword) else {
+            found.push((
+                number,
+                "it does not start at the start of the line".to_owned(),
+            ));
+            continue;
+        };
+        let allowed = allowed_after(keyword);
+        if let Some(c) = value.chars().find(|c| !allowed(*c)) {
+            let instead = match keyword {
+                "mods" => "; mods.txt can name any mods",
+                _ => "",
+            };
+            found.push((number, format!("it holds {}{instead}", in_words(c))));
+        } else if read.contains(&keyword) {
+            found.push((number, format!("only the first {keyword} line counts")));
+        } else {
+            read.push(keyword);
+        }
+    }
+    found
+}
+
+/// A character as a listener hears it: a screen reader can leave out a mark.
+fn in_words(c: char) -> String {
+    match c {
+        ';' => "a comment".to_owned(),
+        ',' => "a comma".to_owned(),
+        '\t' => "a tab".to_owned(),
+        '_' => "an underscore".to_owned(),
+        '-' => "a hyphen".to_owned(),
+        '\\' => "a backslash".to_owned(),
+        c if c.is_uppercase() => "a capital letter".to_owned(),
+        c => format!("the character {c}"),
+    }
+}
+
+/// The number of the chapter that a file with this name looks like.
+pub fn chapter_of(file: &str) -> Option<i64> {
+    let stem = file
+        .strip_suffix(".txt")
+        .or_else(|| file.strip_suffix(".zip"))?;
+    let is_number = stem.bytes().all(|b| b.is_ascii_digit());
+    is_number.then(|| stem.parse().ok()).flatten()
 }
 
 impl Campaign {
@@ -89,12 +156,12 @@ impl Campaign {
         } else {
             String::new()
         };
-        let words = |c: char| c.is_ascii_alphanumeric() || c == ' ';
-        let title = match header_line(&text, "title", is_name_char) {
+
+        let title = match header_line(&text, "title") {
             Some(t) => t.split(' ').filter_map(MsgPart::named).collect(),
             None => vec![MsgPart::literal(name.as_str())],
         };
-        let mut mods = match header_line(&text, "mods", words) {
+        let mut mods = match header_line(&text, "mods") {
             Some(m) => Some(m.to_owned()),
             None if text.split('\n').any(|l| l == "mods") => Some(String::new()),
             None => None,
@@ -108,21 +175,34 @@ impl Campaign {
             title,
             mods,
             chapters: Vec::new(),
+            lost: Vec::new(),
         };
-        campaign.chapters = campaign.read_chapters();
+        (campaign.chapters, campaign.lost) = campaign.read_chapters();
         campaign
     }
 
-    fn read_chapters(&self) -> Vec<Chapter> {
+    /// The chapters from 0 to the last before a number without a file, or a
+    /// file that is no map, and what is lost.
+    fn read_chapters(&self) -> (Vec<Chapter>, Vec<String>) {
         let mut chapters = Vec::new();
-        for number in 0.. {
+        let mut lost = Vec::new();
+        let mut read = Vec::new();
+        let name = &self.name;
+        for number in 0_i64.. {
             let mut filename = format!("{number}.txt");
             if !self.resources.isfile(&filename) {
                 filename = format!("{number}.zip");
                 if !self.resources.isfile(&filename) {
+                    let later = |f: &String| chapter_of(f).filter(|n| *n > number);
+                    if let Some(later) = self.resources.filenames().iter().filter_map(later).min() {
+                        lost.push(format!(
+                            "{name}: there is no chapter {number}, so chapter {later} is not in the campaign"
+                        ));
+                    }
                     break;
                 }
             }
+            read.push(filename.clone());
             let cutscene = filename
                 .ends_with(".txt")
                 .then(|| self.resources.read_text(&filename))
@@ -130,7 +210,7 @@ impl Campaign {
             match cutscene {
                 Some(text) if text.split_inclusive('\n').next() == Some("cut_scene_chapter\n") => {
                     let named = |keyword| -> Option<Msg> {
-                        let line = header_line(&text, keyword, is_name_char)?;
+                        let line = header_line(&text, keyword)?;
                         Some(line.split(' ').filter_map(MsgPart::named).collect())
                     };
                     let title = named("title").unwrap_or_else(|| nb2msg(number));
@@ -142,11 +222,15 @@ impl Campaign {
                     });
                 }
                 _ => {
-                    let Ok(bytes) = self.resources.open_binary(&filename) else {
-                        break;
-                    };
-                    let Ok(mut map) = Map::from_bytes(bytes, &filename) else {
-                        break;
+                    let read = self.resources.open_binary(&filename);
+                    let mut map = match read.and_then(|bytes| Map::from_bytes(bytes, &filename)) {
+                        Ok(map) => map,
+                        Err(e) => {
+                            lost.push(format!(
+                                "{name}/{filename}: {e}; it is not in the campaign, nor what comes after it"
+                            ));
+                            break;
+                        }
                     };
                     map.name = format!("{}/{number}", self.name);
                     chapters.push(Chapter::Mission {
@@ -156,7 +240,30 @@ impl Campaign {
                 }
             }
         }
-        chapters
+        // Files with a number that was passed, under another name.
+        let last = i64::try_from(chapters.len()).unwrap_or(i64::MAX);
+        for file in self.resources.filenames() {
+            if let Some(number) = chapter_of(&file).filter(|n| *n <= last && !read.contains(&file))
+            {
+                let chapter = read.iter().find(|f| chapter_of(f) == Some(number));
+                lost.push(match chapter {
+                    Some(chapter) => {
+                        format!("{name}/{file} is not in the campaign: {chapter} is chapter {number}")
+                    }
+                    None => format!(
+                        "{name}/{file} is not in the campaign: chapter {number} is {number}.txt or {number}.zip"
+                    ),
+                });
+            }
+        }
+        for folder in self.resources.dirnames() {
+            if folder.parse::<u32>().is_ok() {
+                lost.push(format!(
+                    "{name}/{folder} is not in the campaign: a chapter is a .txt or a .zip file, not a folder"
+                ));
+            }
+        }
+        (chapters, lost)
     }
 
     /// The name in `campaigns.ini`: the campaign's name with only letters,

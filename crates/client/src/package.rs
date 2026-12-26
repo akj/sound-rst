@@ -229,9 +229,11 @@ pub fn universal_newlines(s: &str) -> String {
     }
 }
 
-/// Decodes a text file of the game data.
+/// Decodes a text file of the game data. A text editor may begin the file
+/// with a byte order mark.
 pub fn decode_text(bytes: &[u8]) -> String {
-    universal_newlines(&String::from_utf8_lossy(bytes))
+    let text = String::from_utf8_lossy(bytes);
+    universal_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text))
 }
 
 impl Package {
@@ -452,6 +454,20 @@ impl Package {
         !(self.isfile("rules.txt") || self.isfile("ai.txt"))
     }
 
+    /// The mod `name` that this package holds, with the mods its `mod.txt`
+    /// requires.
+    pub fn into_mod(self, name: &str) -> Package {
+        let mut package = self.with_name(name);
+        if package.isfile("mod.txt")
+            && let Some(text) = package.read_text("mod.txt")
+            && let Some(mods) = text.lines().next().and_then(|l| l.strip_prefix("mods "))
+        {
+            let mods = mods.split(',').map(str::trim).filter(|m| !m.is_empty());
+            package.required_mods = mods.map(str::to_owned).collect();
+        }
+        package
+    }
+
     /// Names this package as a layer of the resource stack.
     pub fn with_name(mut self, name: &str) -> Package {
         self.name = name.to_owned();
@@ -621,15 +637,7 @@ impl PackageStack {
     pub fn find_mod(&self, name: &str) -> Option<Package> {
         let subdir = format!("mods/{name}");
         let package = self.0.iter().rev().find_map(|p| p.subpackage(&subdir))?;
-        let mut package = package.with_name(name);
-        if package.isfile("mod.txt")
-            && let Some(s) = package.read_text("mod.txt")
-            && let Some(rest) = s.strip_prefix("mods ")
-        {
-            // The line end stays on the last name, as it did upstream.
-            package.required_mods = rest.split(',').map(str::to_owned).collect();
-        }
-        Some(package)
+        Some(package.into_mod(name))
     }
 
     /// Every mod and soundpack of every package.
@@ -752,6 +760,7 @@ mod tests {
     #[test]
     fn text_gets_unix_line_ends() {
         assert_eq!(decode_text(b"a\r\nb\rc"), "a\nb\nc");
+        assert_eq!(decode_text("\u{feff}def a\n".as_bytes()), "def a\n");
     }
 
     /// `bytes` with the uncompressed size of every entry, in its local and
