@@ -233,7 +233,7 @@ fn the_folder_to_write_is_never_one_that_the_import_did_not_make() {
         ["text/en.txt"]
     );
     // What is not the original game is not imported as the game.
-    let error = soundrts_import::import_game(&package, &dir.path().join("game")).unwrap_err();
+    let error = soundrts_import::read_game(&package).unwrap_err();
     assert!(error.contains("is not the original's game"), "{error}");
 }
 

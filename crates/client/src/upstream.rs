@@ -3,9 +3,9 @@
 //!
 //! It is not part of this program, so the game fetches GitHub's zip of the
 //! commit into the player's folder. The zip comes from outside: every read
-//! is bounded, and only the three folders the game imports are extracted.
-//! The importer (`soundrts-import`) then converts them into the files the
-//! game reads.
+//! is bounded, and only the three folders the game imports are unpacked,
+//! in memory. The importer (`soundrts-import`) converts them, and only the
+//! files the game reads are written.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -15,15 +15,16 @@
 )]
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Cursor, ErrorKind, Read, Write};
+use std::io::{Cursor, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use soundrts_import::Files;
 use zip::ZipArchive;
 
 use crate::log::Log;
 use crate::notice;
-use crate::package::{confined, too_many_entries};
+use crate::package::too_many_entries;
 use crate::paths::{self, Paths};
 use crate::tts::{SpeechBackend, screen_reader_speech};
 
@@ -65,14 +66,14 @@ pub struct Limits {
     pub download: u64,
     /// Entries of the zip file, all folders included.
     pub entries: usize,
-    /// Bytes of one extracted file.
+    /// Bytes of one unpacked file.
     pub file: u64,
-    /// Bytes of all extracted files.
+    /// Bytes of all unpacked files.
     pub total: u64,
 }
 
 /// The limits of a real download, several times what the pinned commit
-/// needs (10 MB zipped, 876 files, 10 MB extracted).
+/// needs (10 MB zipped, 876 files, 10 MB unpacked).
 pub const LIMITS: Limits = Limits {
     download: 64 * 1024 * 1024,
     entries: 10_000,
@@ -119,11 +120,10 @@ pub fn fetch(player: &Path, progress: &mut dyn FnMut(u64)) -> Result<PathBuf, St
 }
 
 /// Installs the zip that `reader` gives as `<data>/<commit>` and returns
-/// that folder. The zip is extracted into `<data>/<commit>.original`, and
-/// imported from there into `<data>/<commit>.partial`, which becomes the
-/// data folder. Both are removed on any failure, so the data folder is
-/// complete or absent. Safe to rerun, also after a run that stopped
-/// halfway.
+/// that folder. The zip is unpacked and imported in memory. The result is
+/// written into `<data>/<commit>.partial`, which becomes the data folder,
+/// and is removed on any failure, so the data folder is complete or
+/// absent. Safe to rerun, also after a run that stopped halfway.
 ///
 /// One game installs at a time: a second is refused while the first works,
 /// and finds the data there afterwards. Data that is complete is never
@@ -138,17 +138,16 @@ pub fn install(
     progress: &mut dyn FnMut(u64),
 ) -> Result<PathBuf, String> {
     let target = data.join(commit);
-    let original = data.join(format!("{commit}.original"));
+    let partial = data.join(format!("{commit}.partial"));
     fs::create_dir_all(data).map_err(|e| format!("cannot make {}: {e}", data.display()))?;
     let _lock = lock(data)?;
     if paths::is_root(&target) {
         return Ok(target);
     }
-    remove_dir(&original)?;
     let result = read_limited(reader, limits.download, progress)
-        .and_then(|bytes| extract(bytes, &original, limits))
-        .and_then(|()| {
-            if !soundrts_import::is_original_game(&original) {
+        .and_then(|bytes| unpack(bytes, limits))
+        .and_then(|files| {
+            if !soundrts_import::are_original_game(&files) {
                 return Err("the download holds no res/rules.txt and res/ui/tts.txt".to_owned());
             }
             // At most what an install that failed left, or the data of
@@ -156,12 +155,11 @@ pub fn install(
             remove_dir(&target)?;
             // What an import that stopped left. This folder is the game's
             // own, and the lock is held.
-            remove_dir(&data.join(format!("{commit}.partial")))?;
-            soundrts_import::import_game(&original, &target).map(|_| ())
+            remove_dir(&partial)?;
+            soundrts_import::import_game(&files, &target).map(|_| ())
         });
-    let _ = fs::remove_dir_all(&original);
     if let Err(e) = result {
-        let _ = fs::remove_dir_all(data.join(format!("{commit}.partial")));
+        let _ = fs::remove_dir_all(&partial);
         return Err(e);
     }
     Ok(target)
@@ -251,10 +249,10 @@ fn top_of(name: &str) -> Option<&str> {
     safe.then_some(top)
 }
 
-/// Extracts the entries under `<top folder>/{res,mods,single}/` into
-/// `dest`, without the top folder. The limits hold for what is actually
-/// extracted, whatever sizes the zip states.
-fn extract(bytes: Vec<u8>, dest: &Path, limits: &Limits) -> Result<(), String> {
+/// The files under `<top folder>/{res,mods,single}/`, without the top
+/// folder. The limits hold for what is actually unpacked, whatever sizes
+/// the zip states.
+fn unpack(bytes: Vec<u8>, limits: &Limits) -> Result<Files, String> {
     let too_many = || format!("the download has more than {} entries", limits.entries);
     if too_many_entries(&bytes) {
         return Err(too_many());
@@ -277,68 +275,50 @@ fn extract(bytes: Vec<u8>, dest: &Path, limits: &Limits) -> Result<(), String> {
         }
     }
     let top = top.ok_or("the download is empty")?;
-    fs::create_dir_all(dest).map_err(|e| format!("cannot make {}: {e}", dest.display()))?;
+    let mut files = Files::new();
     let mut total: u64 = 0;
     for (i, name) in names.iter().enumerate() {
-        let Some(rest) = name
+        let Some(path) = name
             .strip_prefix(top)
             .and_then(|r| r.strip_prefix('/'))
             .filter(|r| r.split('/').next().is_some_and(|f| FOLDERS.contains(&f)))
         else {
             continue;
         };
-        let path =
-            confined(dest, rest).ok_or_else(|| format!("unsafe path in the download: {name}"))?;
         let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let make = |dir: &Path| {
-            fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))
-        };
-        if entry.is_dir() {
-            make(&path)?;
-            continue;
+        if !entry.is_dir() {
+            let content = read_entry(&mut entry, name, limits, &mut total)?;
+            files.insert(path.to_owned(), content);
         }
-        if let Some(parent) = path.parent() {
-            make(parent)?;
-        }
-        let mut file =
-            File::create(&path).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        copy_limited(&mut entry, &mut file, name, limits, &mut total)?;
     }
-    Ok(())
+    Ok(files)
 }
 
-/// Copies one entry, within the limit of a file and of the whole download.
-fn copy_limited(
+/// Reads one entry, within the limit of a file and of the whole download.
+fn read_entry(
     entry: &mut impl Read,
-    file: &mut File,
     name: &str,
     limits: &Limits,
     total: &mut u64,
-) -> Result<(), String> {
-    let mut buffer = vec![0_u8; 64 * 1024];
-    let mut written: u64 = 0;
-    loop {
-        let n = match entry.read(&mut buffer) {
-            Ok(0) => return Ok(()),
-            Ok(n) => n,
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("cannot extract {name}: {e}")),
-        };
-        let n64 = u64::try_from(n).unwrap_or(u64::MAX);
-        written = written.saturating_add(n64);
-        *total = total.saturating_add(n64);
-        if written > limits.file {
-            return Err(format!("{name} is larger than {} bytes", limits.file));
-        }
-        if *total > limits.total {
-            return Err(format!(
-                "the download expands to more than {} bytes",
-                limits.total
-            ));
-        }
-        file.write_all(buffer.get(..n).unwrap_or_default())
-            .map_err(|e| format!("cannot write {name}: {e}"))?;
+) -> Result<Vec<u8>, String> {
+    let left = limits.total.saturating_sub(*total);
+    let mut content = Vec::new();
+    entry
+        .take(limits.file.min(left).saturating_add(1))
+        .read_to_end(&mut content)
+        .map_err(|e| format!("cannot unpack {name}: {e}"))?;
+    let size = u64::try_from(content.len()).unwrap_or(u64::MAX);
+    if size > limits.file {
+        return Err(format!("{name} is larger than {} bytes", limits.file));
     }
+    if size > left {
+        return Err(format!(
+            "the download expands to more than {} bytes",
+            limits.total
+        ));
+    }
+    *total = total.saturating_add(size);
+    Ok(content)
 }
 
 /// What a normal start does when it finds no data.
@@ -462,6 +442,8 @@ pub fn fetch_data(cli_root: Option<&Path>) -> bool {
     clippy::arithmetic_side_effects
 )]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     const SMALL: Limits = Limits {
@@ -699,6 +681,34 @@ mod tests {
         assert_eq!(entries(&data), ["c0ffee", "install.lock"]);
         assert!(!root.join("res/stale.txt").exists());
         assert!(root.join("res/rules.txt").is_file());
+    }
+
+    #[test]
+    fn the_originals_files_are_not_written_to_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir_all(&data).unwrap();
+        // In the way of a folder to unpack the download into.
+        fs::write(data.join("c0ffee.original"), "in the way").unwrap();
+        install_bytes(&game_zip(), &data, &SMALL).unwrap();
+        assert_eq!(
+            entries(&data),
+            ["c0ffee", "c0ffee.original", "install.lock"]
+        );
+    }
+
+    #[test]
+    fn a_link_in_the_download_is_installed_as_a_file_that_holds_its_target() {
+        let mut w = zip::ZipWriter::new_append(Cursor::new(game_zip())).unwrap();
+        let options = zip::write::SimpleFileOptions::default();
+        w.add_symlink("soundrts-c0ffee/res/leak", "/etc", options)
+            .unwrap();
+        let bytes = w.finish().unwrap().into_inner();
+        let dir = tempfile::tempdir().unwrap();
+        let root = install_bytes(&bytes, &dir.path().join("data"), &SMALL).unwrap();
+        let leak = root.join("res/leak");
+        assert!(fs::symlink_metadata(&leak).unwrap().is_file());
+        assert_eq!(fs::read(leak).unwrap(), b"/etc");
     }
 
     #[test]

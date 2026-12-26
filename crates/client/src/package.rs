@@ -197,7 +197,7 @@ impl fmt::Debug for Package {
 /// `name` as a path under `root`: each part a plain name (not `..`, `.`,
 /// a drive or a stream), and no part below `root` a link. `None` when the
 /// name would leave the folder.
-pub(crate) fn confined(root: &Path, name: &str) -> Option<PathBuf> {
+fn confined(root: &Path, name: &str) -> Option<PathBuf> {
     let mut path = root.to_path_buf();
     let mut exists = true;
     for part in name.split(['/', '\\']).filter(|p| !p.is_empty()) {
