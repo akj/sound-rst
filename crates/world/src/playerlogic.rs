@@ -1138,3 +1138,6 @@ impl World {
         self.player_is_an_enemy_of_entity(p, self.e(o))
     }
 }
+
+#[cfg(test)]
+mod tests;
