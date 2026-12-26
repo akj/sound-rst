@@ -311,7 +311,8 @@ impl Lobby {
             .expect("fewer players than numbers")
     }
 
-    /// Takes a player off the server, and tells everyone.
+    /// Takes a player off the server, with their invitations, and tells
+    /// everyone.
     fn take_off(&mut self, conn: ConnId) -> Option<Player> {
         let player = self.players.remove(&conn)?;
         self.count_players();
@@ -319,6 +320,11 @@ impl Lobby {
         self.broadcast(LobbyChange::PlayerLeft {
             login: player.login.clone(),
         });
+        for room in self.rooms.values_mut() {
+            if let Phase::Gathering { invited } = &mut room.phase {
+                invited.remove(&conn);
+            }
+        }
         Some(player)
     }
 
@@ -328,11 +334,6 @@ impl Lobby {
         let Some(player) = self.take_off(conn) else {
             return;
         };
-        for room in self.rooms.values_mut() {
-            if let Phase::Gathering { invited } = &mut room.phase {
-                invited.remove(&conn);
-            }
-        }
         match player.place {
             // A game that gives a seat back to a player gone meanwhile
             // hears that they dropped again.

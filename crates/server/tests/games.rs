@@ -1032,8 +1032,8 @@ async fn a_player_not_back_in_time_has_quit() {
     let mut a = seats.pop().unwrap();
     let token = b.token.clone();
     let bob = b.player();
-    b.c.close().await;
     let dropped = Instant::now();
+    b.c.close().await;
     a.hear(news(1, SeatChange::Dropped)).await;
     a.hear(news(1, SeatChange::GivenUp)).await;
     let waited = dropped.elapsed();
