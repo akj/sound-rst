@@ -79,6 +79,12 @@ pub(crate) struct Lookouts {
     by_square: Vec<Vec<Lookout>>,
 }
 
+impl Lookouts {
+    fn on(&self, s: SquareId) -> &[Lookout] {
+        self.by_square.get(s.0 as usize).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl Lookout {
     fn sees(&self, u: &Seen) -> bool {
         square_of_distance(self.x, self.y, u.x, u.y) < self.sight2
@@ -166,11 +172,11 @@ impl World {
                 Some(list)
             }
         };
-        let cache = &mut self.plm(p).known_enemies_cache;
+        let cached = self.plm(p).known_enemies_cache.entry(place).or_default();
         if let Some(list) = found {
-            cache.insert(place, (time, list));
+            *cached = (time, list);
         }
-        &cache[&place].1
+        &cached.1
     }
 
     pub(crate) fn enemy_menace(&self, p: PlayerId, place: SquareId) -> i64 {
@@ -410,10 +416,7 @@ impl World {
         // An interior is never among the observed squares.
         let square = u.place.and_then(Place::square);
         if self.lookouts.found {
-            return Ok(square.is_some_and(|s| {
-                let lookouts = &self.lookouts.by_square[s.0 as usize];
-                lookouts.iter().any(|l| l.sees(&u))
-            }));
+            return Ok(square.is_some_and(|s| self.lookouts.on(s).iter().any(|l| l.sees(&u))));
         }
         for avp in self.pl(p).allied.clone() {
             for avu in self.potential_neighbors(avp, u.x, u.y) {
@@ -433,8 +436,7 @@ impl World {
     /// Whether it is known already that no allied unit sees anything on the
     /// square, or in no square.
     fn nobody_sees(&self, square: Option<SquareId>) -> bool {
-        self.lookouts.found
-            && square.is_none_or(|s| self.lookouts.by_square[s.0 as usize].is_empty())
+        self.lookouts.found && square.is_none_or(|s| self.lookouts.on(s).is_empty())
     }
 
     /// Finds the allied units that have each square in view, for
@@ -480,7 +482,9 @@ impl World {
                         squares
                     };
                     for s in squares {
-                        self.lookouts.by_square[s.0 as usize].push(lookout);
+                        if let Some(l) = self.lookouts.by_square.get_mut(s.0 as usize) {
+                            l.push(lookout);
+                        }
                     }
                 }
             }
@@ -489,13 +493,15 @@ impl World {
         Ok(())
     }
 
-    /// `None` for a unit whose imperative `go` aims at something that
-    /// closes an exit: that is its enemy, and for no other unit of its
-    /// player.
+    /// `None` for a unit with an imperative order that aims at something
+    /// that closes an exit: if the order is `go`, that is its enemy even if
+    /// it is its own side's gate, which lets the other units of its player
+    /// through. This is a precaution: an imperative `go` toward a unit is
+    /// taken as `attack` (see [`World::imperative_go`]).
     fn outlook(&self, e: &Entity) -> Res<Option<Outlook>> {
-        let aims_at_a_wall = e.has_imperative_orders()
-            && matches!(e.orders()[0].target(), Some(Target::Entity(t))
-                if self.e(*t).blocked_exit().is_some());
+        let first = e.orders().first().filter(|o| o.is_imperative);
+        let aims_at_a_wall = matches!(first.and_then(|o| o.target()), Some(Target::Entity(t))
+            if self.e(*t).blocked_exit().is_some());
         Ok(if aims_at_a_wall {
             None
         } else {
@@ -511,7 +517,9 @@ impl World {
     /// Whether something closes an exit of the square, on either side.
     fn is_beside_a_wall(&self, s: SquareId) -> bool {
         let exits = &self.square(s).exits;
-        exits.iter().any(|&x| self.exit_blockers(x).next().is_some())
+        exits
+            .iter()
+            .any(|&x| self.exit_blockers(x).next().is_some())
     }
 
     pub(crate) fn update_perception_and_memory(&mut self, p: PlayerId) -> Res {
@@ -680,7 +688,9 @@ impl World {
             return;
         }
         let snapshot = Arc::new(self.e(o).clone());
-        self.plm(p).memory.insert(o, Remembrance::new(time, snapshot));
+        self.plm(p)
+            .memory
+            .insert(o, Remembrance::new(time, snapshot));
     }
 
     /// Whether the player remembers the entity.
