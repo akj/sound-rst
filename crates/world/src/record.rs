@@ -1,8 +1,8 @@
 //! The record of a game: what it was built from, then the commands of each
 //! turn that had any, in the order the host ran them, each with its player.
-//! Nothing else: no state, no events, no digests. A [`Host`] keeps the
-//! record of its game as it runs ([`Host::record`]), and a host is built
-//! again from a record by replaying it ([`Host::replay`]). A saved game and
+//! Nothing else: no state, no events, no digests. A [`Host`] built with
+//! [`Host::new`] keeps the record of its game as it runs
+//! ([`Host::record`]), and a host is built again from a record by replaying it ([`Host::replay`]). A saved game and
 //! a server's record of a game are both a record.
 //!
 //! A record replays only on the version of the simulation that made it
@@ -118,9 +118,33 @@ pub struct Record {
     turns_run: u64,
 }
 
+/// What a [`Host`] tells of its game as it runs, enough to play it again.
+/// A [`Record`] keeps all of it, and `None` keeps nothing.
+pub trait Recorder {
+    /// The host has taken a command, for the next step.
+    fn command(&mut self, player: PlayerId, command: &Command);
+
+    /// The host runs a step.
+    fn step(&mut self);
+}
+
+impl<R: Recorder> Recorder for Option<R> {
+    fn command(&mut self, player: PlayerId, command: &Command) {
+        if let Some(r) = self {
+            r.command(player, command);
+        }
+    }
+
+    fn step(&mut self) {
+        if let Some(r) = self {
+            r.step();
+        }
+    }
+}
+
 impl Record {
     /// The record of a game just built from `setup`.
-    pub(crate) fn new(setup: GameSetup) -> Record {
+    pub fn new(setup: GameSetup) -> Record {
         Record {
             setup,
             turns: Vec::new(),
@@ -161,9 +185,11 @@ impl Record {
         self.turns.truncate(self.index_of(turns_run));
         self.turns_run = turns_run;
     }
+}
 
-    /// Notes a command the host has taken, for the next step.
-    pub(crate) fn push(&mut self, player: PlayerId, command: Command) {
+impl Recorder for Record {
+    fn command(&mut self, player: PlayerId, command: &Command) {
+        let command = command.clone();
         match self.turns.last_mut() {
             Some(t) if t.number == self.turns_run => t.commands.push((player, command)),
             _ => self.turns.push(RecordedTurn {
@@ -173,8 +199,7 @@ impl Record {
         }
     }
 
-    /// Notes a step.
-    pub(crate) fn step(&mut self) {
+    fn step(&mut self) {
         self.turns_run = self.turns_run.saturating_add(1);
     }
 }

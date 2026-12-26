@@ -10,7 +10,7 @@ use crate::events::Event;
 use crate::message::{GameEnd, GameStart, TurnMessage};
 use crate::nofloat::PRECISION;
 use crate::player::ControllerKind;
-use crate::record::Record;
+use crate::record::{Record, Recorder};
 use crate::setup::{BuildError, GameSetup};
 use crate::world::World;
 
@@ -29,19 +29,21 @@ use crate::world::World;
 /// Nothing steps the host on its own: the game loop and the tests call
 /// [`Host::step`] when a turn is due.
 ///
-/// The host keeps the record of its game ([`Host::record`]): every command
-/// it takes, where it took it, and every step. A cheat that acts at once is
-/// recorded where it took effect, among the commands of the next step.
+/// The host tells its [`Recorder`] every command it takes, where it took
+/// it, and every step. A cheat that acts at once is recorded where it took
+/// effect, among the commands of the next step. Who builds the host chooses
+/// the recorder: with [`Host::new`] it is the whole [`Record`] of the game,
+/// and with [`Host::with_recorder`] it can be `None`, which keeps nothing.
 ///
 /// What a seat is told is plain data, as a host over a network would send
 /// it: [`Host::game_start`] once, a [`TurnMessage`] with each step, and
 /// [`Host::game_end`] when the game is over for the seat.
-pub struct Host {
+pub struct Host<R = Record> {
     pub(crate) world: World,
     start: Arc<GameStart>,
     seats: Vec<PlayerId>,
     warnings: Vec<String>,
-    record: Record,
+    record: R,
 }
 
 /// What a step gives back.
@@ -113,16 +115,32 @@ fn acts_at_once(cheat: &Cheat) -> bool {
 }
 
 impl Host {
-    /// Builds the game of a set-up. The warnings
-    /// of building wait for [`Host::drain_warnings`] or the first step.
+    /// Builds the game of a set-up, and keeps its record. The warnings of
+    /// building wait for [`Host::drain_warnings`] or the first step.
     pub fn new(setup: &GameSetup) -> Result<Host, BuildError> {
+        Host::with_recorder(setup, Record::new(setup.clone()))
+    }
+
+    /// Goes back to when `turn` turns of this game had run: `world` as it
+    /// was then.
+    pub(crate) fn go_back(&mut self, turn: u64, world: World) {
+        self.world = world;
+        self.warnings.clear();
+        self.record.back_to(turn);
+    }
+}
+
+impl<R: Recorder> Host<R> {
+    /// Builds the game of a set-up, as [`Host::new`] does, for `record` to
+    /// note.
+    pub fn with_recorder(setup: &GameSetup, record: R) -> Result<Host<R>, BuildError> {
         let (world, seats) = setup.build_world()?;
         Ok(Host {
             start: Arc::new(GameStart::of(&world)),
             world,
             seats,
             warnings: Vec::new(),
-            record: Record::new(setup.clone()),
+            record,
         })
     }
 
@@ -136,7 +154,7 @@ impl Host {
     /// After such a cheat, returns what the seat is told of the game now:
     /// after [`Cheat::PlayAs`], the seat it plays as.
     /// A command naming a player or a square the game does not have is
-    /// refused, with a warning (see [`Host::check`]). The record keeps
+    /// refused, with a warning (see [`Host::check`]). The recorder is told
     /// every command taken, in the order taken.
     #[must_use = "a cheat carried out at once changes what the seat is told now"]
     pub fn queue(&mut self, player: PlayerId, command: Command) -> Option<TurnMessage> {
@@ -148,10 +166,10 @@ impl Host {
             && acts_at_once(cheat)
         {
             let seat = self.cheat_at_once(player, cheat);
-            self.record.push(player, command);
+            self.record.command(player, &command);
             return Some(self.message(seat));
         }
-        self.record.push(player, command.clone());
+        self.record.command(player, &command);
         self.world.queue(player, command);
         None
     }
@@ -271,18 +289,15 @@ impl Host {
         }
     }
 
-    /// Goes back to when `turn` turns of this game had run: `world` as it
-    /// was then.
-    pub(crate) fn go_back(&mut self, turn: u64, world: World) {
-        self.world = world;
-        self.warnings.clear();
-        self.record.back_to(turn);
+    /// What the recorder has of the game so far: for a [`Record`], what
+    /// the game was built from, every command taken and every step.
+    pub fn record(&self) -> &R {
+        &self.record
     }
 
-    /// The record of the game so far: what it was built from, every
-    /// command taken and every step.
-    pub fn record(&self) -> &Record {
-        &self.record
+    /// Ends the game, and gives what the recorder has of it.
+    pub fn into_record(self) -> R {
+        self.record
     }
 
     /// What every seat is sent once, when the game starts.

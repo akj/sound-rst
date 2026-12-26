@@ -20,9 +20,9 @@
 //! check: they stay with one player still in the game, and pass on when
 //! that player's seat is gone ([`Game::hand_on_host`]).
 //!
-//! The host records every command it runs. When the game ends, or is
-//! stopped, the server writes its record to the folder its settings name,
-//! if they name one ([`keep_record`]). A turn that panics is recorded too,
+//! If the server's settings name a folder for records, the host records
+//! the commands it runs ([`Kept`]), and the server writes the record there
+//! when the game ends or is stopped ([`keep_record`]). A turn that panics is recorded too,
 //! so that the record replays to the panic; a turn that runs past its
 //! budget runs on with the host, and its game is not recorded.
 #![deny(
@@ -45,7 +45,8 @@ use soundrts_protocol::{
     StopReason,
 };
 use soundrts_world::{
-    Command, Event, GameSetup, Host, PlayerId, Record, SeatTurn, SquareId, TurnMessage,
+    Command, Event, GameSetup, Order, PlayerId, Record, RecordedTurn, Recorder, SeatTurn, SquareId,
+    TurnMessage,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
@@ -83,6 +84,72 @@ pub(crate) struct Settings {
     pub overruns: Overruns,
     /// Where the game's record goes; `None` keeps none.
     pub records: Option<Arc<Path>>,
+}
+
+/// The host of a game on the server: it keeps a record only if there is a
+/// folder to write it to.
+type Host = soundrts_world::Host<Option<Kept>>;
+
+/// The most memory the commands of one game's record take, in bytes. Eight
+/// players who each choose 40 units and give them an order every second
+/// reach it after more than three hours.
+const MAX_KEPT_BYTES: usize = 32 * 1024 * 1024;
+
+/// The record of a game, and the folder it will be written to. Once its
+/// commands would take more than [`MAX_KEPT_BYTES`], nothing more is
+/// recorded and the game goes on: the record is then the game up to there,
+/// as if it had been saved.
+struct Kept {
+    dir: Arc<Path>,
+    record: Record,
+    /// The bytes that more commands may take; `None` once the record has
+    /// stopped.
+    left: Option<usize>,
+}
+
+impl Kept {
+    fn new(dir: Arc<Path>, setup: GameSetup, max_bytes: usize) -> Kept {
+        Kept {
+            dir,
+            record: Record::new(setup),
+            left: Some(max_bytes),
+        }
+    }
+}
+
+impl Recorder for Kept {
+    fn command(&mut self, player: PlayerId, command: &Command) {
+        self.left = self
+            .left
+            .and_then(|left| left.checked_sub(recorded_bytes(command)));
+        if self.left.is_some() {
+            self.record.command(player, command);
+        }
+    }
+
+    fn step(&mut self) {
+        if self.left.is_some() {
+            self.record.step();
+        }
+    }
+}
+
+/// The memory a command takes in a record, in bytes, as if it were the
+/// only one of its turn.
+fn recorded_bytes(command: &Command) -> usize {
+    let listed = match command {
+        Command::Control(units) => std::mem::size_of_val(units.as_slice()),
+        Command::Order { order, .. } => match order {
+            Order::Keyword(o) => o.type_name().map_or(0, str::len),
+            Order::Default(_) => 0,
+            Order::ResetGroup(name) | Order::JoinGroup(name) => name.len(),
+        },
+        // A game with others takes no cheat.
+        Command::Speed(_) | Command::Quit | Command::Cheat(_) => 0,
+    };
+    size_of::<RecordedTurn>()
+        .saturating_add(size_of::<(PlayerId, Command)>())
+        .saturating_add(listed)
 }
 
 /// The most records of games the server keeps in its records folder: the
@@ -458,7 +525,7 @@ async fn run(
     let rules = RulesHash::of(&setup.rules);
     #[cfg(feature = "fault-injection")]
     let setup_rules: String = setup.rules.chars().take(64).collect();
-    let mut host = match build(setup, settings.load_budget, &settings.overruns).await {
+    let mut host = match build(setup, &settings).await {
         Ok(host) => host,
         Err(refusal) => return Ending::NotBuilt(refusal),
     };
@@ -530,7 +597,7 @@ async fn run(
                 match within(budget, &game.settings.overruns, work).await {
                     Ok((h, Err(_panic))) => {
                         warn!(room = room.0, turn = game.turn, "the game failed in a turn");
-                        keep_record(room, game.settings.records.clone(), &h).await;
+                        keep_record(room, h).await;
                         return Ending::Stopped(StopReason::Crashed);
                     }
                     Ok((h, Ok(deliveries))) => {
@@ -564,18 +631,24 @@ async fn run(
         game.hand_on_host();
     }
     info!(room = room.0, turns = game.turn, "game over");
-    keep_record(room, game.settings.records.clone(), &host).await;
+    keep_record(room, host).await;
     Ending::Over
 }
 
-/// Writes the record of the game of `host` to `records`, on a blocking
+/// Writes the record of the game of `host`, if it kept one, on a blocking
 /// thread, and removes the oldest beyond [`RECORDS_KEPT`]. What goes wrong
 /// is logged.
-async fn keep_record(room: RoomId, records: Option<Arc<Path>>, host: &Host) {
-    let Some(dir) = records else {
+async fn keep_record(room: RoomId, host: Host) {
+    let Some(Kept { dir, record, left }) = host.into_record() else {
         return;
     };
-    let record = host.record().clone();
+    if left.is_none() {
+        let turn = record.turns_run();
+        warn!(
+            room = room.0,
+            turn, "the game's record is full: it stops at this turn"
+        );
+    }
     let written = tokio::task::spawn_blocking(move || write_record(&dir, room, &record)).await;
     match written {
         Ok(Ok(path)) => info!(room = room.0, path = %path.display(), "game recorded"),
@@ -672,18 +745,16 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
-/// Builds the game on a blocking thread, within `budget`.
-async fn build(
-    setup: GameSetup,
-    budget: Duration,
-    overruns: &Overruns,
-) -> Result<Host, StartRefusal> {
+/// Builds the game on a blocking thread, within its budget.
+async fn build(setup: GameSetup, settings: &Settings) -> Result<Host, StartRefusal> {
+    let records = settings.records.clone();
     let work = move || {
         #[cfg(feature = "fault-injection")]
         fault::while_building(fault::of(&setup.rules));
-        Host::new(&setup)
+        let kept = records.map(|dir| Kept::new(dir, setup.clone(), MAX_KEPT_BYTES));
+        Host::with_recorder(&setup, kept)
     };
-    match within(budget, overruns, work).await {
+    match within(settings.load_budget, &settings.overruns, work).await {
         Ok(Ok(host)) => Ok(host),
         Ok(Err(error)) => {
             match ChatText::clean(&error.to_string()).or_else(|| ChatText::clean("?")) {
@@ -1659,8 +1730,8 @@ mod tests {
     }
 
     /// Andrew and Bob on jl2, with an easy computer.
-    fn host() -> Host {
-        let setup = GameSetup::multiplayer(
+    fn setup() -> GameSetup {
+        GameSetup::multiplayer(
             read("res/rules.txt"),
             read("res/ai.txt"),
             read("res/multi/jl2.txt"),
@@ -1670,8 +1741,11 @@ mod tests {
                 Controller::human("bob", true),
                 Controller::computer("easy"),
             ],
-        );
-        Host::new(&setup).unwrap()
+        )
+    }
+
+    fn host() -> Host {
+        Host::with_recorder(&setup(), None).unwrap()
     }
 
     /// Andrew's seat, Bob's, and `watchers` watchers following Andrew,
@@ -1810,5 +1884,27 @@ mod tests {
             assert!(dir.path().join(name(i)).exists(), "{i}");
         }
         assert!(dir.path().join("notes.txt").exists());
+    }
+
+    #[test]
+    fn a_full_record_stops_and_replays_to_there_while_the_game_goes_on() {
+        // Room for two of these commands, and not for a third.
+        let choice = Command::Control(vec![soundrts_world::EntityId(1); 1000]);
+        let kept = Kept::new(Path::new("").into(), setup(), 10_000);
+        let mut host = Host::with_recorder(&setup(), Some(kept)).unwrap();
+        let me = host.seats()[0];
+        for command in [&choice, &choice, &choice, &Command::Quit] {
+            play_turn(&mut host, vec![(me, command.clone())], Vec::new());
+        }
+        // The game took the command after the record stopped.
+        assert_eq!(host.message(me).state.defeated, [me]);
+
+        let record = host.into_record().unwrap().record;
+        let turns: Vec<_> = record.turns().iter().map(|t| t.number()).collect();
+        assert_eq!(turns, [0, 1]);
+        assert_eq!(record.turns_run(), 2);
+        let replayed =
+            soundrts_world::Host::replay(&record, |_| std::ops::ControlFlow::Continue(()));
+        assert_eq!(replayed.unwrap().record(), &record);
     }
 }
