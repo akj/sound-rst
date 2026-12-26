@@ -361,7 +361,6 @@ impl News {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parts {
     All,
-    Texts,
     Sounds,
 }
 
@@ -385,9 +384,7 @@ pub fn translate_and_collapse(parts: &[Kept], sounds: &Sounds, which: Parts) -> 
         match spoken {
             Spoken::Sound(s) => {
                 after_text = false;
-                if which != Parts::Texts {
-                    result.push(Spoken::Sound(s));
-                }
+                result.push(Spoken::Sound(s));
             }
             Spoken::Text(_) if which == Parts::Sounds => {}
             Spoken::Text(t) => {

@@ -14,6 +14,7 @@ use soundrts::message::{Category, News, Policy};
 use soundrts::parameters::Parameters;
 use soundrts::saves::{InterfaceState, Slot as SaveSlot, list_saves, write_save};
 use soundrts::session::Session;
+use soundrts::sound_cache::Spoken;
 use soundrts::testkit::{AudioEvent, FakeServer, Harness, Script, game_root, snapshot};
 use soundrts_protocol::{
     ContentHash, LobbyChange, Login, RoomChange, RoomId, RoomState, RoomSummary, ServerMsg, Speed,
@@ -289,12 +290,21 @@ fn news_keeps_a_recording_of_the_map_it_was_made_on() {
     std::fs::copy(recording, folder.join("isle.ogg")).unwrap();
     let map = h.multiplayer_map("xisle");
     h.client.res.set_map(Some(&map));
-    let song = News::new(Category::Production, named("song/isle"));
+    // A message can name it many times: it is opened once.
+    let song = named("song/isle song/isle");
+    let kept = soundrts::message::keep(&song, &h.client.sounds);
+    let song = News::new(Category::Production, song);
     h.client.voice.news(song, Policy::Log);
     h.client.res.set_map(None);
     let mut params = Parameters::default();
     params.volume.insert("song/isle".to_owned(), 0.25);
     h.client.sounds.update_volumes(Arc::new(params));
+    let spoken: Vec<Spoken> = kept
+        .iter()
+        .filter_map(|k| h.client.sounds.spoken(k))
+        .collect();
+    assert_eq!(spoken.len(), 2);
+    assert_eq!(spoken[0], spoken[1]);
     h.client.voice.previous();
     let volumes: Vec<(String, f32)> = h
         .audio

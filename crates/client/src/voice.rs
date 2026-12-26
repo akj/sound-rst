@@ -221,22 +221,18 @@ impl VoiceChannel {
     /// The words of a message as the speech device gets them, without its
     /// recorded sounds.
     fn words(&self, parts: &[Kept]) -> String {
-        // A recording without words has nothing to add, and is not opened.
-        let no_words = |k: &&Kept| {
-            matches!(
-                k,
+        let texts: Vec<String> = parts
+            .iter()
+            .filter_map(|part| match part {
+                Kept::Text(t) => Some(t.to_string()),
+                // It has nothing to add, and is not opened.
                 Kept::Sound {
-                    otherwise: None,
-                    ..
-                }
-            )
-        };
-        let parts: Vec<Kept> = parts.iter().filter(|k| !no_words(k)).cloned().collect();
-        let texts: Vec<String> = translate_and_collapse(&parts, &self.sounds, Parts::Texts)
-            .into_iter()
-            .filter_map(|s| match s {
-                Spoken::Text(t) => Some(t),
-                Spoken::Sound(_) => None,
+                    otherwise: None, ..
+                } => None,
+                Kept::Sound { .. } => match self.sounds.spoken(part)? {
+                    Spoken::Text(t) => Some(t),
+                    Spoken::Sound(_) => None,
+                },
             })
             .collect();
         texts.join(" ")

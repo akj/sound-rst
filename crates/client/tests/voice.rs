@@ -49,6 +49,13 @@ fn log(h: &Harness) -> Vec<(String, Heard)> {
 }
 
 #[test]
+fn a_null_character_does_not_silence_the_words_around_it() {
+    let mut h = Harness::new("en", Script::new());
+    h.client.voice.item(&t("The Isle\0of Skye"));
+    assert_eq!(h.spoken(), ["The Isle of Skye"]);
+}
+
+#[test]
 fn newer_news_about_a_subject_replaces_the_unheard_news_about_it_and_not_another() {
     let mut h = Harness::new("en", Script::new());
     let v = &mut h.client.voice;

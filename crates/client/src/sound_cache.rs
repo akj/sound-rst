@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use soundrts_world::msg::{Cue, MsgPart, Pause, Phrase, is_name};
 
@@ -149,6 +149,9 @@ pub struct SoundCache {
     sounds: HashMap<String, Recording>,
     /// Started by the first long sound.
     decoder: Option<DecoderThread>,
+    /// The recordings of a map or a campaign that is gone, opened again and
+    /// still in use: a message can name one many times.
+    reopened: Vec<(Kept, Weak<SoundBuffer>)>,
     /// The names that named nothing, each reported once.
     missing: HashSet<String>,
     params: Arc<Parameters>,
@@ -174,6 +177,7 @@ impl SoundCache {
             rank: HashMap::new(),
             sounds: HashMap::new(),
             decoder: None,
+            reopened: Vec::new(),
             missing: HashSet::new(),
             params,
             log,
@@ -399,10 +403,14 @@ impl SoundCache {
         let loaded = |r: &Recording| r.package == *package && r.path == *path;
         let sound = if self.sounds.get(name).is_some_and(loaded) {
             self.get_sound(name, false)
+        } else if let Some(sound) = self.reopened(kept) {
+            sound.set_volume(self.params.sound_volume(name, &sound.mod_name));
+            Some(sound)
         } else {
             match self.open(name, &Recording::new(package, path.clone())) {
                 Ok((sound, rest)) => {
                     self.decode(rest);
+                    self.reopened.push((kept.clone(), Arc::downgrade(&sound)));
                     Some(sound)
                 }
                 Err(e) => {
@@ -415,6 +423,13 @@ impl SoundCache {
         };
         let words = || otherwise.map(|t| Spoken::Text(t.to_owned()));
         sound.map(Spoken::Sound).or_else(words)
+    }
+
+    /// A recording opened again that is still in use.
+    fn reopened(&mut self, kept: &Kept) -> Option<Sound> {
+        self.reopened.retain(|(_, sound)| sound.strong_count() > 0);
+        let (_, sound) = self.reopened.iter().find(|(k, _)| k == kept)?;
+        sound.upgrade()
     }
 
     /// What a message part becomes now: words to speak or a sound to play.
