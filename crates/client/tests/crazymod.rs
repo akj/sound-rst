@@ -56,8 +56,7 @@ fn check(h: &Harness) {
     // language files each line that is not `name = words`.
     assert_eq!(complaints(h), Vec::<String>::new(), "{language}");
 
-    let rules = Rules::load(&[h.client.res.rules_text()]);
-    assert_eq!(rules.warnings, Vec::<String>::new());
+    let rules = Rules::load(&[h.client.res.rules_text()]).unwrap();
     let style = h.client.res.style();
     let (mut untitled, mut unresolved) = (Vec::new(), Vec::new());
     for name in rules

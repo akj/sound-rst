@@ -229,9 +229,11 @@ pub fn universal_newlines(s: &str) -> String {
     }
 }
 
-/// Decodes a text file of the game data.
+/// Decodes a text file of the game data. A text editor may begin the file
+/// with a byte order mark.
 pub fn decode_text(bytes: &[u8]) -> String {
-    universal_newlines(&String::from_utf8_lossy(bytes))
+    let text = String::from_utf8_lossy(bytes);
+    universal_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text))
 }
 
 impl Package {
@@ -752,6 +754,7 @@ mod tests {
     #[test]
     fn text_gets_unix_line_ends() {
         assert_eq!(decode_text(b"a\r\nb\rc"), "a\nb\nc");
+        assert_eq!(decode_text("\u{feff}def a\n".as_bytes()), "def a\n");
     }
 
     /// `bytes` with the uncompressed size of every entry, in its local and

@@ -3051,7 +3051,6 @@ damage_bonus 4
 splash 1
 damage_radius 2
 is_invisible 1
-target_types ground air
 airground_type air
 sight_range 1
 transport_volume 99

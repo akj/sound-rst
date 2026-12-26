@@ -28,7 +28,7 @@ fn joined(paths: &[&str]) -> String {
 
 fn build(rules: &str, ai: &str, map: &str, seed: i64) -> Result<World, String> {
     let mut w = World::new(
-        Rules::load(&[rules]),
+        Rules::load(&[rules]).unwrap(),
         AiScripts::load(&[ai]),
         multiplayer_default_triggers(),
         seed,
@@ -37,10 +37,10 @@ fn build(rules: &str, ai: &str, map: &str, seed: i64) -> Result<World, String> {
     Ok(w)
 }
 
-/// The cross-references of the original's rules and of each of its mods
-/// and campaigns with rules all name types: they load with no warning.
+/// The original's rules, and each of its mods and campaigns with rules,
+/// have no mistake: none is refused.
 #[test]
-fn the_rules_of_the_original_and_its_mods_load_without_a_warning() {
+fn the_rules_of_the_original_and_its_mods_load() {
     let layers = [
         "mods/orc/rules.txt",
         "mods/flyingtownhall/rules.txt",
@@ -48,11 +48,57 @@ fn the_rules_of_the_original_and_its_mods_load_without_a_warning() {
         "single/orc/rules.txt",
     ];
     let base = common::read("res/rules.txt");
-    assert_eq!(Rules::load(&[&base]).warnings, Vec::<String>::new());
+    assert_eq!(Rules::load(&[&base]).err(), None);
     for layer in layers {
         let rules = Rules::load(&[base.clone(), common::read(layer)]);
-        assert_eq!(rules.warnings, Vec::<String>::new(), "{layer}");
+        assert_eq!(rules.err(), None, "{layer}");
     }
+}
+
+/// A mod gives a class of the game another kind, or derives a class of its
+/// own from one: when that is a mistake, it is told in the mod's file, not
+/// in the game's, which is right.
+#[test]
+fn a_mistake_of_a_mod_is_never_told_in_a_file_of_the_game() {
+    let base = common::read("res/rules.txt");
+    let game = Rules::load(&[&base]).unwrap();
+    // Each kind, with a class of the game that is of it.
+    let kinds = [
+        ("worker", "peasant"),
+        ("soldier", "footman"),
+        ("building", "farm"),
+        ("effect", "meteors"),
+        ("deposit", "wood"),
+        ("upgrade", "melee_weapon"),
+        ("ability", "a_recall"),
+        ("faction", "human_faction"),
+    ];
+    let mut refused = 0;
+    for name in game.classnames() {
+        for (kind, of_it) in kinds {
+            for layer in [
+                format!("def {name}\nclass {kind}\n"),
+                format!("def {name}\nclass {kind}\nis_a {of_it}\n"),
+                format!("def new\nclass {kind}\nis_a {name}\n"),
+            ] {
+                if let Err(e) = Rules::load(&[&base, &layer]) {
+                    refused += 1;
+                    assert!(e.contains("text 2, line "), "{layer}{e}");
+                }
+            }
+        }
+    }
+    assert!(refused > 0);
+    // The keep and the castle derive from the town hall.
+    assert_eq!(
+        Rules::load(&[&base, "def townhall\nmana_cost 4\n"])
+            .err()
+            .as_deref(),
+        Some(
+            "the rules are refused: text 2, line 2: error in townhall.mana_cost: a building has no \
+             such property"
+        )
+    );
 }
 
 fn multiplayer_maps() -> Vec<String> {
@@ -443,7 +489,7 @@ fn a_timer_runs_at_the_second_its_number_gives() {
 #[test]
 fn a_default_trigger_naming_nothing_is_refused_with_its_words() {
     let mut w = World::new(
-        Rules::load(&[joined(&["res/rules.txt"])]),
+        Rules::load(&[joined(&["res/rules.txt"])]).unwrap(),
         AiScripts::load(&[joined(&["res/ai.txt"])]),
         vec![soundrts_world::DefaultTrigger {
             owners: "players".to_owned(),

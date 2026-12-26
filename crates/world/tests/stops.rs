@@ -24,7 +24,7 @@ const COMMITTED: &[(&str, Counts)] = &[
     // file                   inv unwrap expect index
     ("ai.rs",                 [  0,  0,  0,  4]),
     ("ai/door.rs",            [  0,  0,  2,  0]),
-    ("map.rs",                [  0,  0,  7,  2]),
+    ("map.rs",                [  0,  0,  7,  1]),
     ("nofloat.rs",            [  0,  0,  0,  3]),
     ("orders.rs",             [ 17,  0, 13,  3]),
     ("pathfinding.rs",        [  1,  0,  0,  3]),

@@ -280,7 +280,7 @@ mod tests {
     /// The warnings of loading the scripts of the layers, then of planning
     /// each with the rules.
     fn warnings(rules: &[&str], ai: &[&str]) -> Vec<String> {
-        let rules = Rules::load(&rules.iter().map(|f| read(f)).collect::<Vec<_>>());
+        let rules = Rules::load(&rules.iter().map(|f| read(f)).collect::<Vec<_>>()).unwrap();
         let ai = AiScripts::load(&ai.iter().map(|f| read(f)).collect::<Vec<_>>());
         let mut warnings = ai.warnings.clone();
         for name in ai.names() {
@@ -414,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_unit_the_rules_lack_is_left_out_of_its_line_with_a_warning() {
-        let rules = Rules::load(&[read("res/rules.txt")]);
+        let rules = Rules::load(&[read("res/rules.txt")]).unwrap();
         let mut warnings = Vec::new();
         let lines = vec!["get 5 dancer 2 footman".to_owned()];
         let plan = Script::parse("s", lines, &mut warnings).plan(&rules, &mut warnings);

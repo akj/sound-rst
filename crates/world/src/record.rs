@@ -166,7 +166,7 @@ impl Record {
 /// Why a record cannot be replayed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayError {
-    /// The game cannot be built from the set-up: the map's error.
+    /// The game cannot be built from the set-up: what is wrong with its rules or its map.
     Build(String),
     /// The game refused a command of the record: it is not a record this
     /// game made, or it was changed.
@@ -261,7 +261,9 @@ pub struct Replayer<R: std::borrow::Borrow<Record>> {
 impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// The game of `record` built from its set-up, before its first turn.
     pub fn new(record: R) -> Result<Replayer<R>, ReplayError> {
-        let host = guarded(|| Host::new(&record.borrow().setup).map_err(ReplayError::Build))?;
+        let host = guarded(|| {
+            Host::new(&record.borrow().setup).map_err(|e| ReplayError::Build(e.to_string()))
+        })?;
         Ok(Replayer {
             record,
             host,

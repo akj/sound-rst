@@ -643,7 +643,7 @@ fn a_game_whose_rules_differ_from_the_players_is_not_played() {
         let stream = FakeStream::with_rules(h, "jl1", &two_slots(), 0, 1, peasant_after_footman);
         // What the check prevents: read with the player's own rules, the
         // stream passes every other check, and names peasants footmen.
-        let ours = Rules::load(&[h.client.res.rules_text()]);
+        let ours = Rules::load(&[h.client.res.rules_text()]).unwrap();
         let game = &stream.host().game_start().rules;
         assert_eq!(ours.types().len(), game.types().len());
         let peasant = game.type_id("peasant").unwrap();

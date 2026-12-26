@@ -11,7 +11,7 @@ use crate::message::{GameEnd, GameStart, TurnMessage};
 use crate::nofloat::PRECISION;
 use crate::player::ControllerKind;
 use crate::record::Record;
-use crate::setup::GameSetup;
+use crate::setup::{BuildError, GameSetup};
 use crate::world::World;
 
 /// The host of one game. It owns the world: everything that changes the
@@ -114,9 +114,9 @@ enum AtOnce {
 }
 
 impl Host {
-    /// Builds the game of a set-up. The error is the map's. The warnings
+    /// Builds the game of a set-up. The warnings
     /// of building wait for [`Host::drain_warnings`] or the first step.
-    pub fn new(setup: &GameSetup) -> Result<Host, String> {
+    pub fn new(setup: &GameSetup) -> Result<Host, BuildError> {
         let (world, seats) = setup.build_world()?;
         Ok(Host {
             start: Arc::new(GameStart::of(&world)),

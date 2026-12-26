@@ -76,7 +76,7 @@ fn make_world(case: &Case) -> World {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let rules = Rules::load(&[joined(&case.rules)]);
+    let rules = Rules::load(&[joined(&case.rules)]).unwrap();
     let ai = AiScripts::load(&[joined(&case.ai)]);
     let triggers = if case.triggers == "multiplayer" {
         multiplayer_default_triggers()
