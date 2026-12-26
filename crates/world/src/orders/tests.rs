@@ -1321,7 +1321,9 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
     let uid = |w: &World, u: EntityId| w.e(u).orders()[0].uid;
     // The first to arrive finds the limit reached, and the payment is
     // given back.
-    let farm = w.rules.unit_type_mut("farm").unwrap();
+    let farm = std::sync::Arc::make_mut(&mut w.rules)
+        .unit_type_mut("farm")
+        .unwrap();
     farm.stats.count_limit = 1;
     entity_events(&mut w, me);
     assert_eq!(w.order_execute(first, uid(&w, first)), Ok(()));
@@ -1329,7 +1331,11 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
     assert!(entity_events(&mut w, me).contains(&refused));
     assert_eq!(w.pl(me).resources, before);
     // The second arrives once the limit allows it, and pays for the site.
-    w.rules.unit_type_mut("farm").unwrap().stats.count_limit = 2;
+    std::sync::Arc::make_mut(&mut w.rules)
+        .unit_type_mut("farm")
+        .unwrap()
+        .stats
+        .count_limit = 2;
     assert_eq!(w.order_execute(second, uid(&w, second)), Ok(()));
     assert_eq!(all(&w, me, "buildingsite").len(), 1);
     assert_eq!(w.pl(me).resources, paid);

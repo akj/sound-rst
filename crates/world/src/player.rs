@@ -341,7 +341,7 @@ impl Upgrades {
 }
 
 /// The end of a local human's turn, as the world records it for the host.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct EndOfTurn {
     /// How many of the player's events came before it.
     pub(crate) after_events: usize,
@@ -350,6 +350,7 @@ pub(crate) struct EndOfTurn {
 }
 
 /// A player of the game.
+#[derive(Clone)]
 pub struct Player {
     /// The id in the text protocol (players share the entity counter).
     pub obj_id: u32,

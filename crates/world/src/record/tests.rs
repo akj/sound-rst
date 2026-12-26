@@ -183,6 +183,71 @@ fn a_record_replayed_a_turn_at_a_time_tells_each_seat_what_it_was_told_live() {
     assert_eq!(replayer.game_end(me).unwrap(), live.game_end(me));
 }
 
+/// A person and three computers, every one alone, on m1, with the rules
+/// and the computers of CrazyMod.
+fn crazymod() -> GameSetup {
+    let mut controllers = vec![Controller::human("me", true)];
+    controllers.extend(["aggressive", "easy", "ai2"].map(Controller::computer));
+    for (i, faction) in ["traditional", "undead", "elf", "orc"].iter().enumerate() {
+        controllers[i].alliance = Some(i.to_string());
+        controllers[i].faction = (*faction).to_owned();
+    }
+    let layers = |file: &str| {
+        let the_mod = format!("../../data/mods/crazymod/{file}");
+        [read(&format!("res/{file}")), read(&the_mod)].join("\n")
+    };
+    GameSetup {
+        rules: layers("rules.txt"),
+        ai: layers("ai.txt"),
+        map: read("res/multi/m1.txt"),
+        controllers,
+        ..setup()
+    }
+}
+
+/// From a copy, the game is the one replayed from the start: the same
+/// world, and the same told to every seat of every turn after.
+#[test]
+fn a_replay_that_goes_back_or_on_tells_every_seat_what_it_was_told_live() {
+    for setup in [setup(), crazymod()] {
+        let turns = 900;
+        let mut live = Host::new(&setup).unwrap();
+        let seats = live.seats().to_vec();
+        let mut told = Vec::new();
+        for turn in 0..turns {
+            give(&mut live, seats[0], turn);
+            told.push((live.step_seats(&seats), live.world().digest_u64()));
+        }
+        let mut replayer = Replayer::new(live.record()).unwrap();
+        while !replayer.is_over() {
+            replayer.step_seats(&[]).unwrap();
+        }
+        // A minute is 200 turns. The copy of turn 800 is gone to twice:
+        // what is played from a copy does not change it.
+        for (target, lands) in [(899, 800), (450, 400), (150, 0), (870, 800), (600, 600)] {
+            replayer.seek(target).unwrap();
+            assert_eq!(replayer.turns_run(), lands);
+            for (turn, (seat_turns, digest)) in told.iter().enumerate().skip(lands as usize) {
+                if replayer.turns_run() == lands + 130 {
+                    break;
+                }
+                let again = replayer.step_seats(&seats).unwrap();
+                assert_eq!(replayer.host().world().digest_u64(), *digest, "turn {turn}");
+                assert_eq!(again.len(), seats.len());
+                for (a, b) in again.iter().zip(seat_turns) {
+                    assert_eq!(a.end_of_turn, b.end_of_turn, "turn {turn}");
+                    assert_eq!(a.then, b.then, "turn {turn}");
+                    assert_eq!(a.message, b.message, "turn {turn}");
+                }
+            }
+        }
+        // Nearer than any copy: the replay stays where it is.
+        replayer.seek(750).unwrap();
+        assert_eq!(replayer.turns_run(), 730);
+        assert_eq!(&replayer.into_host().unwrap().record(), &live.record());
+    }
+}
+
 #[test]
 fn a_record_replayed_a_turn_at_a_time_stops_at_a_refused_command_for_good() {
     let (host, _) = play(30);
@@ -200,6 +265,12 @@ fn a_record_replayed_a_turn_at_a_time_stops_at_a_refused_command_for_good() {
     assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
     assert_eq!(replayer.message(me).map(|_| ()), refused);
     assert_eq!(replayer.turns_run(), 5);
+    // Going back, the replay goes on to the same command.
+    replayer.seek(2).unwrap();
+    for _ in 0..5 {
+        replayer.step_seats(&[]).unwrap();
+    }
+    assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
 }
 
 #[test]

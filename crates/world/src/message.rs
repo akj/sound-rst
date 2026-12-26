@@ -333,7 +333,7 @@ impl GameStart {
             })
             .collect();
         GameStart {
-            rules: w.rules.clone(),
+            rules: Rules::clone(&w.rules),
             map: GameMap {
                 square_width: w.square_width(),
                 squares,

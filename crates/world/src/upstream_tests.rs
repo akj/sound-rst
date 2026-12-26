@@ -458,7 +458,10 @@ starting_resources 10 10
     }
 
     fn set_rule(w: &mut World, t: &str, f: impl FnOnce(&mut crate::rules::Stats)) {
-        f(&mut w.rules.unit_type_mut(t).unwrap().stats);
+        f(&mut std::sync::Arc::make_mut(&mut w.rules)
+            .unit_type_mut(t)
+            .unwrap()
+            .stats);
     }
 
     fn run_until_idle(w: &mut World, units: &[EntityId], n: usize) {
@@ -772,7 +775,7 @@ starting_resources 10 10
     fn set_up(alliance: (&str, &str), cloak: bool, map_name: &str, ai: (&str, &str)) -> Setup {
         let mut w = world(&format!("soundrts/tests/{map_name}.txt"));
         if cloak {
-            w.rules
+            std::sync::Arc::make_mut(&mut w.rules)
                 .unit_type_mut("new_flyingmachine")
                 .unwrap()
                 .stats
@@ -1237,7 +1240,11 @@ starting_resources 10 10
     fn computer_test_offensive_not_smart_unit_must_always_attack2() {
         let mut s = set_up(("1", "2"), false, "jl1_extended", ("timers", "timers"));
         let w = &mut s.w;
-        w.rules.unit_type_mut("footman").unwrap().stats.speed = 10 * PRECISION;
+        std::sync::Arc::make_mut(&mut w.rules)
+            .unit_type_mut("footman")
+            .unwrap()
+            .stats
+            .speed = 10 * PRECISION;
         let p = find(w, s.cp, "peasant", 0).unwrap();
         let pp = place_of(w, p);
         let n0 = w.square(pp).neighbors[0];

@@ -346,7 +346,7 @@ fn a_jump_lands_on_its_turn_and_says_nothing_of_the_stretch_skipped() {
     let said = jump(&mut h, &mut g, Key::RightBracket, Mods::SHIFT);
     assert_eq!(said, ["3 minutes 30 seconds of 3 minutes 30 seconds"]);
     assert_eq!(g.game.view().turn(), 700);
-    // A minute back replays from the start.
+    // A minute back.
     let said = jump(&mut h, &mut g, Key::LeftBracket, Mods::NONE);
     assert_eq!(said, ["2 minutes 30 seconds of 3 minutes 30 seconds"]);
     assert_eq!(g.game.view().turn(), 500);
@@ -359,6 +359,37 @@ fn a_jump_lands_on_its_turn_and_says_nothing_of_the_stretch_skipped() {
         "speed normal"
     );
     h.run_until_turn(&mut g, 3);
+}
+
+/// How many passes of the loop, 50 turns each, a jump takes tells from
+/// where it replayed.
+#[test]
+fn a_jump_back_replays_a_minute_at_most_however_far_the_game_has_got() {
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let mut g = listening(&mut h, record_against("quiet", 1500));
+    h.run_until_turn(&mut g, 110);
+    assert_eq!(answer(&mut h, &mut g, Key::Space, Mods::SHIFT), "paused");
+    let start = g.game.view().turn();
+    assert!((101..150).contains(&start), "{start}");
+    // The turns gone since the pause, and the passes it took.
+    let mut jump = |key, mods| {
+        h.press(key, mods);
+        h.step(&mut g);
+        assert!(g.game.muted());
+        let mut passes = 0;
+        while g.game.muted() {
+            h.step(&mut g);
+            passes += 1;
+        }
+        (g.game.view().turn() - start, passes)
+    };
+    assert_eq!(jump(Key::RightBracket, Mods::SHIFT), (1000, 20));
+    assert_eq!(jump(Key::RightBracket, Mods::NONE), (1200, 4));
+    // From the copy of turn 1000, then from the start.
+    assert_eq!(jump(Key::LeftBracket, Mods::NONE), (1000, 3));
+    assert_eq!(jump(Key::LeftBracket, Mods::SHIFT), (0, 3));
+    // On again, over what was already replayed.
+    assert_eq!(jump(Key::RightBracket, Mods::SHIFT), (1000, 3));
 }
 
 /// The record of a training game on jl1 against a quiet computer, whose

@@ -24,7 +24,7 @@ pub enum Node {
 type Graph = BTreeMap<Node, Vec<(Node, i64)>>;
 
 /// The path graphs of the three layers.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 pub struct Graphs {
     ground: Graph,
     air: Graph,
@@ -32,7 +32,7 @@ pub struct Graphs {
 }
 
 /// The result of a shortest path search.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum PathResult {
     /// The next exit or square and the distance, or `None` and [`INF`].
     Next(Option<Node>, i64),
@@ -62,7 +62,7 @@ pub(crate) enum Forests {
 
 /// The results computed during the current world time. The original keeps
 /// them until the time changes, even if exits get blocked meanwhile.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Hash)]
 pub struct PathCache {
     time: Option<i64>,
     results: BTreeMap<CacheKey, PathResult>,

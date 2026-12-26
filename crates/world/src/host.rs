@@ -37,7 +37,7 @@ use crate::world::World;
 /// it: [`Host::game_start`] once, a [`TurnMessage`] with each step, and
 /// [`Host::game_end`] when the game is over for the seat.
 pub struct Host {
-    world: World,
+    pub(crate) world: World,
     start: Arc<GameStart>,
     seats: Vec<PlayerId>,
     warnings: Vec<String>,
@@ -258,6 +258,14 @@ impl Host {
                 message: Arc::new(self.message(seat)),
             },
         }
+    }
+
+    /// Goes to another turn of the same game, back or on: `world` as it
+    /// was then, and the record of the game up to then.
+    pub(crate) fn go_to(&mut self, world: World, record: Record) {
+        self.world = world;
+        self.warnings.clear();
+        self.record = record;
     }
 
     /// The record of the game so far: what it was built from, every

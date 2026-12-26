@@ -40,9 +40,12 @@
     clippy::arithmetic_side_effects
 )]
 
+mod copies;
+
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use self::copies::Copies;
 use crate::command::Command;
 use crate::entity::PlayerId;
 use crate::host::{Host, SeatTurn};
@@ -146,6 +149,27 @@ impl Record {
             .saturating_mul(VIRTUAL_TIME_INTERVAL.unsigned_abs())
     }
 
+    /// The index in the turns of the first whose commands were given once
+    /// `turns_run` turns had run, or later.
+    fn index_of(&self, turns_run: u64) -> usize {
+        self.turns.partition_point(|t| t.number < turns_run)
+    }
+
+    /// The record as it was once `turns_run` turns had run, before any
+    /// command of the next.
+    fn up_to(&self, turns_run: u64) -> Record {
+        Record {
+            setup: self.setup.clone(),
+            turns: self
+                .turns
+                .iter()
+                .take(self.index_of(turns_run))
+                .cloned()
+                .collect(),
+            turns_run,
+        }
+    }
+
     /// Notes a command the host has taken, for the next step.
     pub(crate) fn push(&mut self, player: PlayerId, command: Command) {
         match self.turns.last_mut() {
@@ -212,7 +236,7 @@ impl Host {
         let run = || -> Result<Host, ReplayError> {
             let mut replayer = Replayer::new(record)?;
             while !replayer.is_over() {
-                replayer.step_seats(&[])?;
+                replayer.run_turn(&[])?;
                 if after_step(replayer.host()).is_break() {
                     return Err(ReplayError::Stopped);
                 }
@@ -242,18 +266,22 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, ReplayError>) -> Result<T, ReplayErr
 /// for were told, as a host serving those seats would. Nothing of a seat
 /// not asked for is kept.
 ///
+/// It keeps copies of the game as it goes (`copies`), so that going back
+/// ([`Replayer::seek`]) does not replay the whole game.
+///
 /// `R` holds the record: a reference, or a shared record that outlives
 /// the replayer.
 ///
 /// A command the game refuses, or a failure of the simulation, is an
 /// error, never a panic; the host is left as the error left it, so every
-/// later call is that error again.
+/// later call is that error again, until a seek goes back.
 pub struct Replayer<R: std::borrow::Borrow<Record>> {
     record: R,
     host: Host,
     /// The index in the record's turns of the next turn whose commands are
     /// not queued yet.
     next: usize,
+    copies: Copies,
     /// Why the replay cannot go on.
     broken: Option<ReplayError>,
 }
@@ -266,6 +294,7 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
             record,
             host,
             next: 0,
+            copies: Copies::new(),
             broken: None,
         })
     }
@@ -275,7 +304,7 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// record was made. Steps what is left of the record first.
     pub fn into_host(mut self) -> Result<Host, ReplayError> {
         while !self.is_over() {
-            self.step_seats(&[])?;
+            self.run_turn(&[])?;
         }
         self.check()?;
         self.queue_turn()?;
@@ -302,10 +331,40 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
         self.turns_run() >= self.record().turns_run()
     }
 
+    /// Goes as near before turn `target`, a number of turns run, as can be
+    /// without running a turn: to the last copy up to there, or to the
+    /// start of the game, unless the game is already nearer. The turns
+    /// left are run with [`Replayer::step_seats`]. An error leaves the
+    /// replay where it was.
+    pub fn seek(&mut self, target: u64) -> Result<(), ReplayError> {
+        let here = self.turns_run();
+        match self.copies.before(target) {
+            Some((turn, world)) if target < here || here < turn => {
+                let record = self.record.borrow();
+                self.host.go_to(world.clone(), record.up_to(turn));
+            }
+            None if target < here => {
+                let setup = &self.record.borrow().setup;
+                self.host = guarded(|| Host::new(setup).map_err(ReplayError::Build))?;
+            }
+            _ => return Ok(()),
+        }
+        self.next = self.record().index_of(self.turns_run());
+        self.broken = None;
+        Ok(())
+    }
+
     /// Queues the commands the record gives before the next turn, runs
     /// it, and gives each of `seats` what it was told, as
     /// [`Host::step_seats`] does. Once the record is over, nothing is run.
     pub fn step_seats(&mut self, seats: &[PlayerId]) -> Result<Vec<SeatTurn>, ReplayError> {
+        let turns = self.run_turn(seats)?;
+        self.copies.passed(self.turns_run(), &self.host.world);
+        Ok(turns)
+    }
+
+    /// As [`Replayer::step_seats`], keeping no copy.
+    fn run_turn(&mut self, seats: &[PlayerId]) -> Result<Vec<SeatTurn>, ReplayError> {
         self.check()?;
         if self.is_over() {
             return Ok(Vec::new());

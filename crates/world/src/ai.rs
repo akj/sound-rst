@@ -2125,7 +2125,7 @@ starting_resources 100 100
 "
             ),
         );
-        w.ai_scripts = crate::AiScripts::load(&[script]);
+        w.ai_scripts = crate::AiScripts::load(&[script]).into();
         let p = w
             .populate_map(&[crate::Controller::computer("easy")], false, false)
             .unwrap()[0];
@@ -2255,7 +2255,10 @@ starting_squares a1
         let (mut w, p) = scripted("def easy\n", "townhall 2 peasant");
         let gold = deposit_on_a1(&w);
         let goldmine = w.e(gold).type_name.to_string();
-        w.rules.unit_type_mut(&goldmine).unwrap().resource_type = Some(7);
+        std::sync::Arc::make_mut(&mut w.rules)
+            .unit_type_mut(&goldmine)
+            .unwrap()
+            .resource_type = Some(7);
         let d = Some(Mark::of(crate::entity::Target::Entity(gold)));
         let priority = format!("{:?}", w.door(p).deposit_priority(&d));
         assert_eq!(priority, format!("(0, 0, Some({gold:?}))"));
@@ -2293,7 +2296,7 @@ starting_squares a1
     fn a_warehouse_inside_a_unit_is_not_reached() {
         let (mut w, p) = scripted("def easy\n", "2 peasant");
         let footman = w.rules.type_id("footman").unwrap();
-        w.rules
+        std::sync::Arc::make_mut(&mut w.rules)
             .unit_type_mut("footman")
             .unwrap()
             .storable_resource_types = vec![0];

@@ -11,10 +11,11 @@
 //! to the fastest pace, where the turns are replayed silently, as when
 //! loading, and only how far it has got is said. A pause stops the turns;
 //! the keys still answer. A jump replays silently and fast to a minute or
-//! five ahead, or from the start to a minute or five back, then says
-//! where the replay is. Nothing of the stretch skipped is said: the news
-//! waiting is kept in the log unheard, and the interface starts again
-//! from what the player followed knows there.
+//! five ahead or back, from the nearest copy of the game that the replay
+//! kept on its way ([`Replayer::seek`]), then says where the replay is.
+//! Nothing of the stretch skipped is said: the news waiting is kept in the
+//! log unheard, and the interface starts again from what the player
+//! followed knows there.
 //!
 //! When the record ends, the listener hears it, then the result and the
 //! score of the player followed. A turn the record cannot replay stops the
@@ -140,8 +141,6 @@ pub(crate) enum Keep {
 /// A record being listened to: the game replayed so far, and the
 /// listener's clock.
 pub(crate) struct Replay {
-    /// The record, which a jump back replays again from its start.
-    record: Arc<Record>,
     replayer: Replayer<Arc<Record>>,
     /// Whether the file was cut short: its end is not the game's.
     completeness: Completeness,
@@ -169,7 +168,7 @@ impl Replay {
         completeness: Completeness,
         keep: Keep,
     ) -> Result<Replay, ReplayError> {
-        let replayer = Replayer::new(Arc::clone(&record))?;
+        let replayer = Replayer::new(record)?;
         let controllers = &replayer.record().setup().controllers;
         let people = replayer
             .host()
@@ -180,7 +179,6 @@ impl Replay {
             .map(|(&p, _)| p)
             .collect();
         Ok(Replay {
-            record,
             replayer,
             completeness,
             pace: Pace::Normal,
@@ -625,8 +623,8 @@ impl GameInterface {
     }
 
     /// The listener goes `minutes` of game time forward, or back below 0,
-    /// from where the replay is or is going: forward by replaying silently
-    /// and fast, back by replaying again from the start. The news waiting
+    /// from where the replay is or is going, by replaying silently and
+    /// fast from the nearest copy of the game before it. The news waiting
     /// is kept in the log unheard; once there, the listener hears where
     /// the replay is. Anyone else hears that only a listener can.
     pub(crate) fn listen_jump(&mut self, cx: &mut Client, minutes: i64) {
@@ -644,11 +642,8 @@ impl GameInterface {
             cx.voice.item(&msg(Phrase::RecordingDamaged));
             return;
         }
-        if target < r.replayer.turns_run() {
-            match Replayer::new(Arc::clone(&r.record)) {
-                Ok(replayer) => r.replayer = replayer,
-                Err(e) => return self.recording_broke(cx, &e),
-            }
+        if let Err(e) = r.replayer.seek(target) {
+            return self.recording_broke(cx, &e);
         }
         let from = r.replayer.turns_run();
         r.run = Run::Jumping { target, from };

@@ -71,7 +71,7 @@ pub(crate) enum TPlace {
 /// is given once, by [`World::get_next_id`], so a new entity always comes
 /// last; an id that named an entity which is no longer stored names
 /// nothing, for ever.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entities {
     /// The entities, in increasing order of id.
     slots: Vec<Entity>,
@@ -177,11 +177,13 @@ impl Marker<'_> {
     }
 }
 
-/// The game world.
+/// The game world. A clone plays on as the original would, apart from it:
+/// they share only what no turn changes.
+#[derive(Clone)]
 pub struct World {
     /// The rules of this game. Tests change them; a game does not.
-    pub rules: Rules,
-    pub ai_scripts: AiScripts,
+    pub rules: Arc<Rules>,
+    pub ai_scripts: Arc<AiScripts>,
     pub(crate) default_triggers: Vec<DefaultTrigger>,
     pub seed: i64,
     /// Whether `toggle_cheatmode` and `cmd` commands run. Off by default:
@@ -215,7 +217,7 @@ pub struct World {
     pub ex_players: Vec<PlayerId>,
     harm_target_types: BTreeMap<(TypeId, TypeId), bool>,
     /// The map definition as parsed.
-    pub map: MapDef,
+    pub map: Arc<MapDef>,
     pub(crate) collision_ground: CollisionMatrix,
     pub(crate) collision_air: CollisionMatrix,
     pub(crate) graphs: Graphs,
@@ -299,6 +301,33 @@ impl Hash for World {
         collision_air.hash(state);
         previous_slow_update.hash(state);
         groups.hash(state);
+    }
+}
+
+impl World {
+    /// The bytes a clone of this world takes, at most or nearly: its
+    /// entities as stored, and the bytes that the hash of everything a
+    /// clone does not share takes in.
+    pub(crate) fn copy_size(&self) -> u64 {
+        #[derive(Default)]
+        struct Count(u64);
+        impl Hasher for Count {
+            fn write(&mut self, bytes: &[u8]) {
+                self.0 = self.0.saturating_add(bytes.len() as u64);
+            }
+            fn finish(&self) -> u64 {
+                self.0
+            }
+        }
+        let mut count = Count(size_of_val(self.entities.slots.as_slice()) as u64);
+        self.hash(&mut count);
+        // What the hash of a world leaves out, and a long or hostile game
+        // can make large.
+        self.entities.index.hash(&mut count);
+        self.harm_target_types.hash(&mut count);
+        self.graphs.hash(&mut count);
+        self.path_cache.hash(&mut count);
+        count.finish()
     }
 }
 
@@ -392,8 +421,8 @@ impl World {
         seed: i64,
     ) -> World {
         let mut w = World {
-            rules,
-            ai_scripts,
+            rules: Arc::new(rules),
+            ai_scripts: Arc::new(ai_scripts),
             default_triggers,
             seed,
             allow_cheatmode: false,
@@ -416,7 +445,7 @@ impl World {
             players: Vec::new(),
             ex_players: Vec::new(),
             harm_target_types: BTreeMap::new(),
-            map: MapDef::default(),
+            map: Arc::default(),
             collision_ground: CollisionMatrix::default(),
             collision_air: CollisionMatrix::default(),
             graphs: Graphs::default(),
