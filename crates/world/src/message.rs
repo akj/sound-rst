@@ -333,7 +333,7 @@ impl GameStart {
             })
             .collect();
         GameStart {
-            rules: w.rules.clone(),
+            rules: Rules::clone(&w.rules),
             map: GameMap {
                 square_width: w.square_width(),
                 squares,
@@ -420,7 +420,7 @@ impl World {
         let mut seen: Vec<&str> = Vec::new();
         let mut groups = Vec::new();
         for (name, units) in &self.groups {
-            if seen.contains(&name.as_str()) {
+            if seen.contains(&&**name) {
                 continue;
             }
             seen.push(name);
@@ -434,7 +434,7 @@ impl World {
                 })
                 .collect();
             if !units.is_empty() {
-                groups.push((name.clone(), units));
+                groups.push((name.to_string(), units));
             }
         }
         SeatState {

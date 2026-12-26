@@ -377,7 +377,7 @@ fn compare(t: &mut Tally, w: &World, v: &Truth, s: &SeatView, kept: &Kept, label
             t.same("allied", (p, q), v.allied(p, q), s.allied(p, q));
         }
     }
-    let mut names: Vec<&str> = w.groups.iter().map(|(n, _)| n.as_str()).collect();
+    let mut names: Vec<&str> = w.groups.iter().map(|(n, _)| &**n).collect();
     names.push("no such group");
     for n in names {
         if !v.recallable_group(n).is_empty() {

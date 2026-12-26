@@ -71,7 +71,7 @@ pub(crate) enum TPlace {
 /// is given once, by [`World::get_next_id`], so a new entity always comes
 /// last; an id that named an entity which is no longer stored names
 /// nothing, for ever.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Entities {
     /// The entities, in increasing order of id.
     slots: Vec<Entity>,
@@ -177,11 +177,13 @@ impl Marker<'_> {
     }
 }
 
-/// The game world.
+/// The game world. A clone plays on as the original would, apart from it:
+/// they share only what no turn changes.
+#[derive(Clone)]
 pub struct World {
     /// The rules of this game. Tests change them; a game does not.
-    pub rules: Rules,
-    pub ai_scripts: AiScripts,
+    pub rules: Arc<Rules>,
+    pub ai_scripts: Arc<AiScripts>,
     pub(crate) default_triggers: Vec<DefaultTrigger>,
     pub seed: i64,
     /// Whether `toggle_cheatmode` and `cmd` commands run. Off by default:
@@ -215,7 +217,7 @@ pub struct World {
     pub ex_players: Vec<PlayerId>,
     harm_target_types: BTreeMap<(TypeId, TypeId), bool>,
     /// The map definition as parsed.
-    pub map: MapDef,
+    pub map: Arc<MapDef>,
     pub(crate) collision_ground: CollisionMatrix,
     pub(crate) collision_air: CollisionMatrix,
     pub(crate) graphs: Graphs,
@@ -225,7 +227,7 @@ pub struct World {
     previous_slow_update: i64,
     /// Groups joined with `join_group`, shared by all players as in the
     /// original (where the dict is a class attribute).
-    pub groups: Vec<(String, Vec<EntityId>)>,
+    pub groups: Vec<(Arc<str>, Vec<EntityId>)>,
     pending_commands: Vec<(PlayerId, Command)>,
     warnings: Vec<String>,
 }
@@ -392,8 +394,8 @@ impl World {
         seed: i64,
     ) -> World {
         let mut w = World {
-            rules,
-            ai_scripts,
+            rules: Arc::new(rules),
+            ai_scripts: Arc::new(ai_scripts),
             default_triggers,
             seed,
             allow_cheatmode: false,
@@ -416,7 +418,7 @@ impl World {
             players: Vec::new(),
             ex_players: Vec::new(),
             harm_target_types: BTreeMap::new(),
-            map: MapDef::default(),
+            map: Arc::default(),
             collision_ground: CollisionMatrix::default(),
             collision_air: CollisionMatrix::default(),
             graphs: Graphs::default(),
@@ -533,6 +535,13 @@ impl World {
     /// left it and that something still names (see [`Names`]).
     pub fn entities(&self) -> impl Iterator<Item = &Entity> {
         self.entities.iter()
+    }
+
+    /// How many entities the world holds: those stored, and the copy of one
+    /// that each player who remembers it has.
+    pub(crate) fn entities_held(&self) -> usize {
+        let remembered = self.players_arena.iter().map(|p| p.memory.len());
+        remembered.fold(self.entities.slots.len(), usize::saturating_add)
     }
 
     /// Whether the map has a square of this id.
@@ -1024,6 +1033,15 @@ impl World {
     pub(crate) fn push(&mut self, p: PlayerId, event: Event) {
         if self.pl(p).is_local_human() {
             self.plm(p).events.push(event);
+        }
+    }
+
+    /// Forgets what no player was told yet: the events and the ends of
+    /// their turns.
+    pub(crate) fn forget_untold(&mut self) {
+        for p in &mut self.players_arena {
+            p.drain_events();
+            p.end_of_turn = None;
         }
     }
 

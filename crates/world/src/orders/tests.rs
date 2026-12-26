@@ -570,6 +570,23 @@ fn units_upgraded_take_the_place_of_the_old_ones_where_the_player_named_them() {
     assert_eq!(w.c(first).unwrap().group.as_deref(), Some("6"));
 }
 
+/// A command of a stranger's record can be of a megabyte: a group's name
+/// stored for each unit, in each copy of the game, took gigabytes.
+#[test]
+fn a_hostile_name_of_a_group_is_stored_once() {
+    let (mut w, a, _) = two_humans("");
+    w.queue_command(a, "cmd add_units a1 2 archer");
+    w.update();
+    let archers = all(&w, a, "archer");
+    order(&mut w, a, &archers, "join_group 6");
+    w.update();
+    let name = |w: &World, unit| w.c(unit).unwrap().group.clone().unwrap();
+    let first = name(&w, archers[0]);
+    assert_eq!(&*first, "6");
+    assert!(std::sync::Arc::ptr_eq(&first, &name(&w, archers[1])));
+    assert!(std::sync::Arc::ptr_eq(&first, &w.groups[0].0));
+}
+
 #[test]
 fn a_building_upgraded_keeps_its_rallying_point() {
     let (mut w, a, _) = two_humans("");
@@ -1320,7 +1337,9 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
     let uid = |w: &World, u: EntityId| w.e(u).orders()[0].uid;
     // The first to arrive finds the limit reached, and the payment is
     // given back.
-    let farm = w.rules.unit_type_mut("farm").unwrap();
+    let farm = std::sync::Arc::make_mut(&mut w.rules)
+        .unit_type_mut("farm")
+        .unwrap();
     farm.stats.count_limit = 1;
     entity_events(&mut w, me);
     assert_eq!(w.order_execute(first, uid(&w, first)), Ok(()));
@@ -1328,7 +1347,11 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
     assert!(entity_events(&mut w, me).contains(&refused));
     assert_eq!(w.pl(me).resources, before);
     // The second arrives once the limit allows it, and pays for the site.
-    w.rules.unit_type_mut("farm").unwrap().stats.count_limit = 2;
+    std::sync::Arc::make_mut(&mut w.rules)
+        .unit_type_mut("farm")
+        .unwrap()
+        .stats
+        .count_limit = 2;
     assert_eq!(w.order_execute(second, uid(&w, second)), Ok(()));
     assert_eq!(all(&w, me, "buildingsite").len(), 1);
     assert_eq!(w.pl(me).resources, paid);
