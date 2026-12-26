@@ -8,6 +8,7 @@
 use std::f64::consts::PI;
 use std::fmt;
 use std::io::Cursor;
+use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak, mpsc};
@@ -18,15 +19,29 @@ use std::time::Duration;
 /// longest sound is 51 seconds.
 pub const MAX_SOUND_FRAMES: usize = 5 * 60 * 48_000;
 
+/// The sample rates a sound may have, in Hz; a file at another rate is
+/// refused. Far above, each moment of the output costs a long run of the
+/// sound's frames, on the sound card's thread. Far below, a small file
+/// plays for days. The original's sounds are at 11025 to 48000 Hz.
+const SAMPLE_RATES: RangeInclusive<u32> = 8_000..=192_000;
+
+/// A sound plays at a multiple of this rate, as the usual rates and those
+/// of sound cards are; another rate is lowered to one, by 0.3% at most.
+/// rodio multiplies the two rates, without their common divisor, in 32
+/// bits. For a rate such as 96001 Hz that overflows, and the sound card's
+/// thread then hangs for many seconds.
+const RATE_STEP: u32 = 25;
+
 /// The volume of each speaker for a sound "in front of you" (about 0.7).
 pub const DEFAULT_VOLUME: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 /// The frames in a piece of a sound: about 0.7 seconds at 44100 Hz.
 const PIECE_FRAMES: usize = 1 << 15;
 
-/// A sound, as stereo frames at the file's sample rate. Its first piece is
-/// there as soon as the sound is. The rest of a longer one arrives piece by
-/// piece, from its [`Decoding`], while it plays.
+/// A sound, as stereo frames at the file's sample rate (see
+/// [`RATE_STEP`]). Its first piece is there as soon as the sound is. The
+/// rest of a longer one arrives piece by piece, from its [`Decoding`],
+/// while it plays.
 pub struct SoundBuffer {
     /// The sound's name: the file name without `.ogg`.
     pub key: String,
@@ -97,9 +112,10 @@ impl SoundBuffer {
     /// two channels, the first two are kept. The sound ends where the
     /// stream says it ends (its last granule position), not at the end of
     /// the last decoded block. A sound longer than [`MAX_SOUND_FRAMES`] is
-    /// refused, without decoding more than that, and so is a file the
-    /// decoder fails on, even by panicking. What shows only in the rest of
-    /// the file refuses the sound then (see [`SoundBuffer::refusal`]).
+    /// refused, without decoding more than that, and so is one at a rate
+    /// outside [`SAMPLE_RATES`], and a file the decoder fails on, even by
+    /// panicking. What shows only in the rest of the file refuses the sound
+    /// then (see [`SoundBuffer::refusal`]).
     pub fn open(
         bytes: Vec<u8>,
         key: &str,
@@ -132,6 +148,14 @@ impl SoundBuffer {
             .map_err(|_| DECODER_FAILED.to_owned())?
             .map_err(|e| e.to_string())?;
         let rate = rodio::Source::sample_rate(&decoder).get();
+        if !SAMPLE_RATES.contains(&rate) {
+            return Err(format!(
+                "a sample rate of {rate} Hz, and a sound may have {} to {}",
+                SAMPLE_RATES.start(),
+                SAMPLE_RATES.end()
+            ));
+        }
+        let rate = rate.saturating_sub(rate % RATE_STEP);
         let frames = end.unwrap_or(max_frames);
         let sound = Arc::new(Self::empty(key, mod_name, frames, rate, volume));
         let mut rest = Decoding {
@@ -563,7 +587,7 @@ impl LowPass {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// (x, y, xo, yo, o, volume, no_distance), then (left, right).
@@ -752,6 +776,50 @@ mod tests {
         crc
     }
 
+    /// Makes the checksum of the page that holds the byte at `at` right.
+    fn mend_checksum(bytes: &mut [u8], at: usize) {
+        let page = bytes[..at].windows(4).rposition(|w| w == b"OggS").unwrap();
+        let segments = usize::from(bytes[page + 26]);
+        let size = 27
+            + segments
+            + bytes[page + 27..page + 27 + segments]
+                .iter()
+                .map(|&n| usize::from(n))
+                .sum::<usize>();
+        bytes[page + 22..page + 26].fill(0);
+        let crc = ogg_crc(&bytes[page..page + size]);
+        bytes[page + 22..page + 26].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    /// A shipped sound of 804 frames whose file states another rate.
+    pub(crate) fn beep_at(rate: u32) -> Result<Sound, String> {
+        let path = crate::testkit::game_root().join("res/sounds/ui/positional_beep.ogg");
+        let mut bytes = std::fs::read(path).unwrap();
+        let header = bytes.windows(7).position(|w| w == b"\x01vorbis").unwrap();
+        bytes[header + 12..header + 16].copy_from_slice(&rate.to_le_bytes());
+        mend_checksum(&mut bytes, header);
+        SoundBuffer::decode(bytes, "ui/positional_beep", "default", 1.0)
+    }
+
+    #[test]
+    fn a_sound_at_an_absurd_rate_is_refused() {
+        let refusal = |rate| beep_at(rate).unwrap_err();
+        assert_eq!(
+            refusal(4_000_000_000),
+            "a sample rate of 4000000000 Hz, and a sound may have 8000 to 192000"
+        );
+        assert_eq!(
+            refusal(192_001),
+            "a sample rate of 192001 Hz, and a sound may have 8000 to 192000"
+        );
+        assert_eq!(
+            refusal(7_999),
+            "a sample rate of 7999 Hz, and a sound may have 8000 to 192000"
+        );
+        assert_eq!(beep_at(8_000).unwrap().sample_rate, 8_000);
+        assert_eq!(beep_at(192_000).unwrap().sample_rate, 192_000);
+    }
+
     #[test]
     fn a_sound_the_decoder_fails_on_is_refused() {
         // A shipped sound whose sixth codebook is given no dimension, with
@@ -764,20 +832,7 @@ mod tests {
             .unwrap();
         bytes[codebook + 3] = 0;
         bytes[codebook + 4] = 0;
-        let page = bytes[..codebook]
-            .windows(4)
-            .rposition(|w| w == b"OggS")
-            .unwrap();
-        let segments = usize::from(bytes[page + 26]);
-        let size = 27
-            + segments
-            + bytes[page + 27..page + 27 + segments]
-                .iter()
-                .map(|&n| usize::from(n))
-                .sum::<usize>();
-        bytes[page + 22..page + 26].fill(0);
-        let crc = ogg_crc(&bytes[page..page + size]);
-        bytes[page + 22..page + 26].copy_from_slice(&crc.to_le_bytes());
+        mend_checksum(&mut bytes, codebook);
         let e = SoundBuffer::decode(bytes, "ui/positional_beep", "default", 1.0).unwrap_err();
         assert_eq!(e, "the decoder failed on this file");
     }

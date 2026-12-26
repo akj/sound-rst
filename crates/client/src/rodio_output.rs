@@ -509,6 +509,20 @@ mod tests {
     }
 
     #[test]
+    fn a_sound_at_an_odd_rate_keeps_playing() {
+        // A round of its 804 frames at 96001 Hz is 402 frames at 48000 Hz.
+        // In the first second, the product of the two rates overflows in
+        // rodio's converter: a debug build panics, a release build hangs.
+        let beep = crate::audio::tests::beep_at(96_001).unwrap();
+        let (mixer, mut out) =
+            rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
+        RodioOutput::on(mixer, None, 1).play(CH, &beep, true);
+        let (left, _) = pull(&mut out, 120 * 402);
+        assert!(left[..402].iter().any(|&s| s != 0.0));
+        assert_eq!(left[..402], left[119 * 402..]);
+    }
+
+    #[test]
     fn a_source_behind_is_duller_than_the_same_source_in_front() {
         let samples = noise(RATE as usize / 2);
         let take = |y: f64| {
