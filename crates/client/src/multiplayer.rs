@@ -644,7 +644,9 @@ fn room(cx: &mut Client) -> Result<bool, Exit> {
         })
         .unwrap_or_default();
     cx.voice.menu(&title);
-    let factions = Rules::load(&[cx.res.rules_text()]).factions();
+    // Refused rules have no faction to choose: starting the game says why.
+    let factions =
+        Rules::load(&[cx.res.rules_text()]).map_or_else(|_| Vec::new(), |r| r.factions());
     let build = |cx: &mut Client| build_room(cx, &factions);
     let stop = |cx: &Client| {
         let n = net_ref(cx);

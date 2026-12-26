@@ -20,6 +20,9 @@ pub struct Options {
     /// Converts the original game, or one of its mods, campaigns or maps,
     /// into the files the game reads, then exits: from, then to.
     pub import: Option<(PathBuf, PathBuf)>,
+    /// Lists every mistake in a mod, a campaign or a map, then exits: its
+    /// path, or the name of an installed one.
+    pub check: Option<String>,
     /// Lists the phrases that a language lacks, then exits: a language
     /// code, or `all` for how many each language lacks.
     pub untranslated: Option<String>,
@@ -33,7 +36,7 @@ impl std::fmt::Display for UsageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\nusage: soundrts [--root <folder>] [-m|--mods <mods>] [-s|--soundpacks <soundpacks>] [--probe] [--fetch-data] [--check-record <file>] [--import <from> <to>] [--untranslated <language>|all]",
+            "{}\nusage: soundrts [--root <folder>] [-m|--mods <mods>] [-s|--soundpacks <soundpacks>] [--probe] [--fetch-data] [--check <package>] [--check-record <file>] [--import <from> <to>] [--untranslated <language>|all]",
             self.0
         )
     }
@@ -72,6 +75,7 @@ impl Options {
                     options.untranslated =
                         Some(value("--untranslated")?.to_string_lossy().into_owned())
                 }
+                "--check" => options.check = Some(value("--check")?.to_string_lossy().into_owned()),
                 "--check-record" => {
                     options.check_record = Some(PathBuf::from(value("--check-record")?))
                 }
@@ -115,6 +119,7 @@ mod tests {
                 soundpacks: Some("sp".into()),
                 probe: true,
                 fetch_data: false,
+                check: None,
                 check_record: None,
                 import: None,
                 untranslated: None,

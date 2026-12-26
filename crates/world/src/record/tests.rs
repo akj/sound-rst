@@ -183,6 +183,74 @@ fn a_record_replayed_a_turn_at_a_time_tells_each_seat_what_it_was_told_live() {
     assert_eq!(replayer.game_end(me).unwrap(), live.game_end(me));
 }
 
+/// A person and three computers, every one alone, on m1, with the rules
+/// and the computers of CrazyMod.
+fn crazymod() -> GameSetup {
+    let mut controllers = vec![Controller::human("me", true)];
+    controllers.extend(["aggressive", "easy", "ai2"].map(Controller::computer));
+    for (i, faction) in ["traditional", "undead", "elf", "orc"].iter().enumerate() {
+        controllers[i].alliance = Some(i.to_string());
+        controllers[i].faction = (*faction).to_owned();
+    }
+    let layers = |file: &str| {
+        let the_mod = format!("../../data/mods/crazymod/{file}");
+        [read(&format!("res/{file}")), read(&the_mod)].join("\n")
+    };
+    GameSetup {
+        rules: layers("rules.txt"),
+        ai: layers("ai.txt"),
+        map: read("res/multi/m1.txt"),
+        controllers,
+        ..setup()
+    }
+}
+
+/// From a copy, the game is the one replayed from the start: the same
+/// world, and the same told to every seat of every turn after.
+#[test]
+fn a_replay_that_goes_back_or_on_tells_every_seat_what_it_was_told_live() {
+    for setup in [setup(), crazymod()] {
+        let turns = 900;
+        let mut live = Host::new(&setup).unwrap();
+        let seats = live.seats().to_vec();
+        let mut told = Vec::new();
+        for turn in 0..turns {
+            give(&mut live, seats[0], turn);
+            told.push((live.step_seats(&seats), live.world().digest_u64()));
+        }
+        let mut replayer = Replayer::new(live.record()).unwrap();
+        while !replayer.is_over() {
+            replayer.step_seats(&[]).unwrap();
+        }
+        // A minute is 200 turns. The copy of turn 800 is gone to twice:
+        // what is played from a copy does not change it.
+        for (target, lands) in [(899, 800), (870, 800), (600, 600), (450, 400), (150, 0)] {
+            replayer.go_back(target).unwrap();
+            assert_eq!(replayer.turns_run(), lands);
+            for (turn, (seat_turns, digest)) in told.iter().enumerate().skip(lands as usize) {
+                if replayer.turns_run() == lands + 130 {
+                    break;
+                }
+                let again = replayer.step_seats(&seats).unwrap();
+                assert_eq!(replayer.host().world().digest_u64(), *digest, "turn {turn}");
+                assert_eq!(again.len(), seats.len());
+                for (a, b) in again.iter().zip(seat_turns) {
+                    assert_eq!(a.end_of_turn, b.end_of_turn, "turn {turn}");
+                    assert_eq!(a.then, b.then, "turn {turn}");
+                    assert_eq!(a.message, b.message, "turn {turn}");
+                }
+            }
+            if replayer.is_over() {
+                assert_eq!(replayer.host().record(), live.record());
+            }
+        }
+        // A turn ahead is gone to by stepping: the replay stays where it is.
+        replayer.go_back(750).unwrap();
+        assert_eq!(replayer.turns_run(), 130);
+        assert_eq!(&replayer.into_host().unwrap().record(), &live.record());
+    }
+}
+
 #[test]
 fn a_record_replayed_a_turn_at_a_time_stops_at_a_refused_command_for_good() {
     let (host, _) = play(30);
@@ -198,8 +266,15 @@ fn a_record_replayed_a_turn_at_a_time_stops_at_a_refused_command_for_good() {
     assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
     assert_eq!(replayer.turns_run(), 5);
     assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
-    assert_eq!(replayer.message(me).map(|_| ()), refused);
+    // What the seat knew where the replay stopped is still told.
+    assert_eq!(replayer.message(me).unwrap().time, 5 * 300);
     assert_eq!(replayer.turns_run(), 5);
+    // Going back, the replay goes on to the same command.
+    replayer.go_back(2).unwrap();
+    for _ in 0..5 {
+        replayer.step_seats(&[]).unwrap();
+    }
+    assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
 }
 
 #[test]
@@ -416,6 +491,70 @@ fn a_replay_stops_when_asked_and_a_failure_is_an_error() {
         "{:?}",
         failed.err()
     );
+}
+
+/// A cheat can play as a player of the map's own, who has no seat: what it
+/// is told would pile up in the game, and in every copy of it.
+#[test]
+fn a_hostile_record_that_plays_as_a_player_without_a_seat_keeps_nothing_it_is_told() {
+    let mut setup = setup();
+    setup.map.push_str("\ncomputer_only 0 0 b2 peasant\n");
+    let mut host = Host::new(&setup).unwrap();
+    let me = host.seats()[0];
+    let other = *host
+        .world()
+        .players
+        .iter()
+        .find(|p| !host.seats().contains(p))
+        .unwrap();
+    let _ = host.queue(me, Command::Cheat(Cheat::PlayAs(other)));
+    host.queue_line(me, "speed 1");
+    host.step_seats(&[]);
+    assert!(host.world().player(other).end_of_turn.is_none());
+    assert!(host.world.drain_events(other).is_empty());
+}
+
+/// The turns of the copies kept of a game of `turns` turns whose world
+/// stays as it is.
+fn copies_of(world: &crate::World, turns: u64) -> Vec<u64> {
+    let mut copies = Copies::new();
+    for turn in 1..=turns {
+        copies.passed(turn, world);
+    }
+    copies.turns()
+}
+
+#[test]
+fn the_copies_are_a_minute_apart_and_further_apart_once_there_are_too_many() {
+    let host = Host::new(&setup()).unwrap();
+    let every = |n: u64, count: u64| (1..=count).map(|i| i * n).collect::<Vec<_>>();
+    assert_eq!(copies_of(host.world(), 6000), every(200, 30));
+    assert_eq!(copies_of(host.world(), 6200), every(400, 15));
+    assert_eq!(copies_of(host.world(), 12_000), every(400, 30));
+}
+
+/// The largest map, with a copy a minute, would take gigabytes.
+#[test]
+fn a_hostile_map_of_very_many_meadows_has_few_copies() {
+    let map = "square_width 12\nnb_columns 26\nnb_lines 20\nnb_meadows_by_square 50\n\
+               nb_players_min 1\nnb_players_max 2\nstarting_squares a1 b1\n\
+               starting_units townhall\nstarting_resources 10 10\n";
+    let mut host = Host::new(&GameSetup {
+        map: map.to_owned(),
+        ..setup()
+    })
+    .unwrap();
+    // 5 copies hold about 130,000 entities, and a sixth is too many.
+    assert_eq!(copies_of(host.world(), 1000), [200, 400, 600, 800, 1000]);
+    assert_eq!(copies_of(host.world(), 1200), [400, 800, 1200]);
+    // A player who saw all of it remembers all of it: twice as many.
+    let me = host.seats()[0];
+    for _ in 0..2 {
+        let _ = host.queue(me, Command::Cheat(Cheat::ToggleMode));
+        host.step_seats(&[]);
+    }
+    assert_eq!(copies_of(host.world(), 400), [200, 400]);
+    assert_eq!(copies_of(host.world(), 600), [400]);
 }
 
 /// Bytes changed anywhere in a record: it reads, or it is refused; what

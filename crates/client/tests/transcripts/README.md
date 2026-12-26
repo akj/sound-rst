@@ -221,12 +221,14 @@ menu or the console is open. One pass of the game loop:
 3. the key presses: the input point of the mode (`game`, or `menu` while
    the game menu is open, or `text` while a command or a chat line is
    typed), then every queued key;
-4. if the world does not wait, one server event;
+4. if the world does not wait, one server event, or several in a large
+   battle;
 5. the voice update;
 6. a sleep of 1 ms.
 
-So the events of an update reach the interface one per loop pass, and
-the end of the turn last. Handling the end of the turn brings the
+So the events of an update reach the interface one per loop pass, or
+several when more wait than there are passes before the next turn is due,
+and the end of the turn last. Handling the end of the turn brings the
 interface's own copies of the entities and of the observed squares up to
 date, and notes the terrain and the upgrades it sees. A pass takes 1 ms: nothing said holds it. Important messages
 and the messages of a story are news. The voice says the news waiting in
@@ -403,7 +405,9 @@ again.
 - The first square of a game is announced by the first animation after the
   first world update, up to 100 ms after the game starts, and interrupts
   whatever the first key said (`training_jl1`).
-- Server events are handled one per loop pass. An entity event handled
+- Server events are handled one per loop pass, and several only when more
+  wait than there are passes before the next turn is due, which no
+  scenario reaches. An entity event handled
   later than `next_update + 3 s` plays no sound, so the events that wait
   while a long story is told or the game menu is open in single-player can
   be handled without the sounds they would have produced. Their news

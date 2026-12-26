@@ -17,8 +17,10 @@ struct Inner {
     records: usize,
     stopped: bool,
     to_stderr: bool,
-    /// The error messages not yet taken, if they are kept.
-    errors: Option<Vec<String>>,
+    /// The messages not yet taken, if they are kept.
+    kept: Option<Vec<String>>,
+    /// Whether the warnings are kept, and not only the errors.
+    warnings_too: bool,
 }
 
 /// A cheap handle to the client log. Clones write to the same file.
@@ -64,26 +66,42 @@ impl Log {
     }
 
     pub fn warning(&self, message: impl Display) {
-        self.record("WARNING", &message.to_string());
+        let message = message.to_string();
+        {
+            let mut inner = self.lock();
+            if inner.warnings_too
+                && let Some(kept) = inner.kept.as_mut()
+            {
+                kept.push(message.clone());
+            }
+        }
+        self.record("WARNING", &message);
     }
 
     pub fn error(&self, message: impl Display) {
         let message = message.to_string();
-        if let Some(errors) = self.lock().errors.as_mut() {
-            errors.push(message.clone());
+        if let Some(kept) = self.lock().kept.as_mut() {
+            kept.push(message.clone());
         }
         self.record("ERROR", &message);
     }
 
-    /// From now on, also keeps the error messages for [`Log::take_errors`].
+    /// From now on, also keeps the error messages for [`Log::take_kept`].
     pub fn keep_errors(&self) {
-        self.lock().errors.get_or_insert_with(Vec::new);
+        self.lock().kept.get_or_insert_with(Vec::new);
     }
 
-    /// The error messages kept since the last call, oldest first.
-    pub fn take_errors(&self) -> Vec<String> {
+    /// From now on, also keeps the errors and the warnings for
+    /// [`Log::take_kept`].
+    pub fn keep_mistakes(&self) {
+        self.keep_errors();
+        self.lock().warnings_too = true;
+    }
+
+    /// The messages kept since the last call, oldest first.
+    pub fn take_kept(&self) -> Vec<String> {
         self.lock()
-            .errors
+            .kept
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()

@@ -14,6 +14,7 @@
 pub mod audio;
 pub mod bindings;
 pub mod campaign;
+pub mod check;
 pub mod client;
 pub mod clipboard;
 pub mod clock;

@@ -31,31 +31,130 @@ pub const MAX_NUMBER: i64 = i32::MAX as i64;
 /// up to the next such line. Whoever joins the files of several layers into
 /// the one text that the simulation takes writes it, so that a refusal can
 /// name the file and the line in it. See [`with_file_name`].
-pub const FILE_LINE: &str = "; file: ";
+const FILE_LINE: &str = "; file: ";
 
-/// `text` under a line that names its file. The name keeps letters, digits
-/// and `._-/`, so it cannot end the line or the comment.
+/// `text` under a line that names its file. The name keeps letters, digits,
+/// spaces and `._-/`, so it cannot end the line or the comment. A comment of the
+/// text that looks like such a line gets one more `;`, so that it names no
+/// file.
 pub fn with_file_name(file: &str, text: &str) -> String {
-    let file: String = file
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-        .take(200)
-        .collect();
-    format!("{FILE_LINE}{file}\n{text}")
+    let file = file_name(file);
+    let mut out = format!("{FILE_LINE}{file}\n");
+    for line in text.split_inclusive(['\n', '\r']) {
+        if line.starts_with(FILE_LINE) {
+            out.push(';');
+        }
+        out.push_str(line);
+    }
+    out
 }
 
-/// Where line `line` of `text` is, counted from 1: `orc/rules.txt, line 3`
-/// if a [`FILE_LINE`] above it names its file, else `line 12`.
-pub fn place_of_line(text: &str, line: usize) -> String {
-    let mut file = None;
-    for (i, l) in text.split('\n').enumerate().take(line) {
-        if let Some(name) = l.strip_prefix(FILE_LINE) {
-            file = Some((name.trim(), i.saturating_add(1)));
+/// The characters of `name` that a file's name can have, 200 at most.
+fn file_name(name: &str) -> String {
+    name.trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ' '))
+        .take(200)
+        .collect()
+}
+
+/// The files of several layers joined into one text, and where each file
+/// is in it.
+pub(crate) struct Source {
+    /// The texts joined with a line break, line ends converted to `\n`.
+    pub text: String,
+    files: Vec<File>,
+    /// The last line of each file that ended with a backslash, which is
+    /// taken off: it would have joined the first line of the next file.
+    pub unfinished: Vec<usize>,
+}
+
+/// Takes off the backslash that ends the last line of the last of `files`,
+/// comments and blank lines aside, and adds the line to `unfinished`.
+fn finish(lines: &mut [String], files: &[File], unfinished: &mut Vec<usize>) {
+    let above = files.last().map_or(0, |f| f.above);
+    let code = |line: &str| {
+        line.split_once(';')
+            .map_or(line.len(), |(code, _)| code.len())
+    };
+    let of_the_file = lines.iter_mut().enumerate().skip(above).rev();
+    let mut of_the_file = of_the_file.map(|(i, line)| (i, code(line), line));
+    let last = of_the_file.find(|(_, end, line)| {
+        let code = line.get(..*end).unwrap_or_default();
+        !code.trim().is_empty()
+    });
+    if let Some((i, end, line)) = last {
+        let mut whole = line.get(..end).unwrap_or_default();
+        while let Some(shorter) = joined(whole) {
+            whole = shorter;
+        }
+        if joined(line.get(..end).unwrap_or_default()).is_some() {
+            *line = whole.to_owned();
+            unfinished.push(i.saturating_add(1));
         }
     }
-    match file {
-        Some((name, at)) => format!("{name}, line {}", line.saturating_sub(at)),
-        None => format!("line {line}"),
+}
+
+struct File {
+    /// Its name, or `text 2`, or nothing for the only text.
+    name: String,
+    /// How many lines of the joined text are above its first line.
+    above: usize,
+}
+
+impl Source {
+    /// The texts of the layers. A line [`with_file_name`] wrote starts a
+    /// file, and so does each text.
+    pub fn new<S: AsRef<str>>(texts: &[S]) -> Source {
+        let mut joined: Vec<String> = Vec::new();
+        let mut files: Vec<File> = Vec::new();
+        let mut unfinished = Vec::new();
+        for (i, text) in texts.iter().enumerate() {
+            let name = match texts.len() {
+                1 => String::new(),
+                _ => format!("text {}", i.saturating_add(1)),
+            };
+            finish(&mut joined, &files, &mut unfinished);
+            files.push(File {
+                name,
+                above: joined.len(),
+            });
+            for line in text.as_ref().replace("\r\n", "\n").split(['\n', '\r']) {
+                let name = line.strip_prefix(FILE_LINE);
+                if name.is_some() {
+                    finish(&mut joined, &files, &mut unfinished);
+                }
+                joined.push(line.to_owned());
+                if let Some(name) = name {
+                    files.push(File {
+                        name: file_name(name),
+                        above: joined.len(),
+                    });
+                }
+            }
+        }
+        finish(&mut joined, &files, &mut unfinished);
+        Source {
+            text: joined.join("\n"),
+            files,
+            unfinished,
+        }
+    }
+
+    /// The number of the file that holds line `line`, counted from 1.
+    pub fn file_of(&self, line: usize) -> usize {
+        self.files.partition_point(|f| f.above < line)
+    }
+
+    /// Where line `line` is, counted from 1: `orc/rules.txt, line 3`, or
+    /// `line 3` if its file has no name.
+    pub fn place(&self, line: usize) -> String {
+        let file = self.file_of(line).checked_sub(1);
+        match file.and_then(|i| self.files.get(i)) {
+            Some(f) if f.name.is_empty() => format!("line {}", line.saturating_sub(f.above)),
+            Some(f) => format!("{}, line {}", f.name, line.saturating_sub(f.above)),
+            None => format!("line {line}"),
+        }
     }
 }
 
@@ -207,16 +306,20 @@ mod tests {
 
     #[test]
     fn a_line_is_placed_in_the_file_named_above_it() {
-        use super::{place_of_line, with_file_name};
+        use super::{Source, with_file_name};
         let orc = with_file_name("orc/rules.txt", "def a\nclass soldier\n");
         assert_eq!(orc, "; file: orc/rules.txt\ndef a\nclass soldier\n");
         let text = format!("def z\n{orc}{}", with_file_name("jl4/rules.txt", "def b\n"));
-        assert_eq!(place_of_line(&text, 1), "line 1");
-        assert_eq!(place_of_line(&text, 3), "orc/rules.txt, line 1");
-        assert_eq!(place_of_line(&text, 4), "orc/rules.txt, line 2");
-        assert_eq!(place_of_line(&text, 6), "jl4/rules.txt, line 1");
+        let source = Source::new(&[text]);
+        assert_eq!(source.place(1), "line 1");
+        assert_eq!(source.place(3), "orc/rules.txt, line 1");
+        assert_eq!(source.place(4), "orc/rules.txt, line 2");
+        assert_eq!(source.place(6), "jl4/rules.txt, line 1");
         // A name cannot end its line, and the text stays a comment.
-        assert_eq!(with_file_name("a\ndef evil ; x", ""), "; file: adefevilx\n");
+        assert_eq!(
+            with_file_name("a\ndef evil ; x", ""),
+            "; file: adef evil  x\n"
+        );
         assert_eq!(super::preprocess(&orc), "def a\nclass soldier\n");
     }
 

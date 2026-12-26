@@ -139,7 +139,7 @@ The game plays at normal speed, as it was played, and you set the pace:
 | Left bracket | Go back a minute. With Shift, five minutes. |
 | F3 | Where you are, of the whole game, the pace, and whether it is paused: "3 minutes 20 seconds of 12 minutes 0 seconds , speed normal". |
 
-A jump forward plays the game again silently and fast; a jump back plays it again from its start. Then you hear where you are. Nothing of the stretch you skipped is said: the news that waited is kept in the log, unheard. An hour of play takes a few seconds at most on a fast computer. The game menu has the same choices, for the pace, the pause and the jumps, and "keep this game's record", which copies the game you listen to into the `records` folder, so that the next game does not replace it.
+A jump forward plays the game on silently and fast. A jump back plays it again from a point the game kept a little before, so it is quick late in a long game too. In a large game with many players it can take a second or more. Then you hear where you are. Nothing of the stretch you skipped is said: the news that waited is kept in the log, unheard. An hour of play takes a few seconds on a fast computer, and longer with many players. The game menu has the same choices, for the pace, the pause and the jumps, and "keep this game's record", which copies the game you listen to into the `records` folder, so that the next game does not replace it.
 
 When the game ends, you hear "end of the recording", then the result and the score of the player you follow. A player still in the game when the recording ends has a game "Not over". If a part of the file is damaged, you hear "the recording is damaged: it stops here". The game stays where it stopped, and you can still review what came before, go back, or leave from the game menu. A game made by another version of the game is refused, as loading refuses it.
 
@@ -229,7 +229,7 @@ The game reads its rules, maps, words and sounds from text files and recordings.
 - `ui/style.txt` gives each type its name, its sounds, and its place in the menus. `ui/bindings.txt` holds the keys. `ui/game_help.txt` and `ui/menu_help.txt` hold the help.
 - `text/en.txt` holds the English words, and `text/fr.txt` the French ones, with one file for each language. A line is `name = words`. A line that starts with `#` is a comment.
 - `sounds/` holds the recordings, as `.ogg` files in folders. The name of a sound is its path without `.ogg`: `footstep/grass_1` is the file `sounds/footstep/grass_1.ogg`.
-- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, a help file, or recordings under `sounds/`.
+- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, or recordings under `sounds/`.
 
 A style, a map and a help file name a phrase by the name of its line, `cannot_build_there`, and a sound by its path, `footstep/grass_1`. A whole number in the same place is a count, which the game reads aloud. In a map, the names are the words of the `title`, `objective` and `intro` lines and of the `add_objective` and `cut_scene` actions.
 
@@ -238,11 +238,47 @@ The game checks the names when it loads the files:
 - A word of a style, a help file or a map that names no phrase and no sound says nothing. The log `tmp/client.log` gives the file, the line and the word.
 - An attribute that the game does not have in a style is ignored, with its file and line in the log.
 - A language file with a line that is not `name = words` is refused whole, with the line.
-- Rules that name a unit or give a type a property that does not exist are refused whole, with the file and the line.
+- Rules with a mistake are refused whole. When you start a game with them, you hear what is wrong, with the file and the line, for example "the rules are refused: orc/rules.txt, line 12: error in grunt.hp_max: fourty is not a number", and no game starts. A mistake is any of these:
+  - A name of a unit, an upgrade or an ability that does not exist.
+  - A property that the game does not have, or that the class does not have, and a `class` that the game does not have.
+  - A value that is missing, is not a number, is below 0, or is one too many. Only `armor`, `mana_start`, a bonus, and a value of `damage_vs` or `armor_vs` can be below 0. `splash` and `special_range` take only 1: to have neither, leave the line out.
+  - A property given twice in the same definition. A mod can still define a unit of the game again, to change some of its properties.
+  - A property before the first `def` of its file.
+  - A `cost` or a `storage_bonus` that does not give one amount for each type of resource, and an `nb_of_resource_types` lower than the number that the lines above it use.
+  - A faction's unit or building that does not exist.
+  - A definition with properties but no `class`, unless another one names it in `is_a`. This is usually a typing mistake in the name of the unit to change.
+
+  The name of a terrain in `speed_on_terrain` is not checked, because the maps name the terrains.
 
 Each package's names are its own. A mod that you install can give other words, or another recording, for a name of the game. A map that came from a server can only add names: see [Play with others](#play-with-others).
 
 The mods that come with the game are in the folder `data\mods` next to the program, which is not the data folder. A mod of the same name in the `mods` folder of your settings folder takes the place of the one that comes with the game.
+
+### Check a mod, a campaign or a map
+
+To hear every mistake in your files at once, without starting a game, run this command:
+
+```powershell
+soundrts --check <package>
+```
+
+`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a soundpack, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line:
+
+```
+the mod orc: 2 mistakes.
+orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
+orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
+```
+
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built until each choice was used once, but not in each combination of choices. A line or a file that the game passes over without a word is told too, for example a `title` line with a comment, or a recording that is not an `.ogg` file.
+
+Three things need a second run after you correct what you heard:
+
+- The names that the computer players and the factions use are checked only once the rules have no mistake.
+- Maps are not built with rules that have a mistake. The last line then names them.
+- A map gives the first mistake that keeps it from loading.
+
+If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`. To check a mission, give its campaign: a mission alone does not have the campaign's words and mods.
 
 ### Import a mod or a map of the original
 
@@ -256,7 +292,7 @@ soundrts --import <from> <to>
 
 A number that the original game has gets the game's name for it. A number that only the package has becomes `phrase_<number>` or `unnamed/sound_<number>`. You can give it a better name: change it in the language files, or rename the recording, and change it wherever the style and the maps use it.
 
-Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
+The original ignored many mistakes that the game refuses, so [check](#check-a-mod-a-campaign-or-a-map) the result before you play it. Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
 
 ## Translate the game
 
@@ -319,9 +355,9 @@ A flare points your allies at a square. Put the cursor on the square and press C
 
 In a game on a server, the server runs the game and tells each player only what that player knows: the fog of war holds. The game does not wait for a slow player or a lost connection. When the host starts the game, their computer sends the server the rules, the computer players and the map, as the host's game has them with its mods; every player needs the same mods, as before. The start of the game names those rules, the map's own included, by their hash. A player whose rules differ, even in the order of the unit types, would hear the wrong names for units, so their game does not play: they hear "cannot play: your game data differs from this game's", and go back to the server's menu.
 
-If your connection is lost during a game on a server, the game does not end. You hear "connection lost, trying to return", and the game connects to the same server again, every second, for as long as the server holds your seat (90 seconds on a server with the usual settings). Meanwhile your units keep their last orders. You can still review the log and ask about what you knew when the connection was lost; an order you give is not taken, and the game says so once. A chat line you type or a flare is not sent either, and you hear "not sent: not connected" once. When the server gives your seat back, you hear "back in the game" and play on from where the game now is. If another connection used your login when you came back, for example a second window, the server gave you a numbered login such as "andrew2"; you still have your seat, and the host's items if you are the host. If that connection is gone when your seat comes back, your login is yours again; if not, you keep the numbered one until you leave the server. If it cannot, you hear why, for example "could not return: your seat was given up", and you go back to the multiplayer menu. Escape, or quitting from the game menu, leaves at once. The game notices a connection that has stopped answering, as when a cable is pulled, after 15 seconds of silence.
+If your connection is lost during a game on a server, the game does not end. You hear "connection lost, trying to return", and the game connects to the same server again, every second, for as long as the server holds your seat (90 seconds on a server with the usual settings). Unless the server is full, you have your seat back as soon as you reach it, even if it has not noticed yet that your old connection is lost, as when your computer changes from one network to another. Meanwhile your units keep their last orders. You can still review the log and ask about what you knew when the connection was lost; an order you give is not taken, and the game says so once. A chat line you type or a flare is not sent either, and you hear "not sent: not connected" once. When the server gives your seat back, you hear "back in the game" and play on from where the game now is. If someone else, or a second window of yours, was using your login when you came back, the server gave you a numbered login such as "andrew2"; you still have your seat, and the host's items if you are the host. If that connection is gone when your seat comes back, your login is yours again; if not, you keep the numbered one until you leave the server. If it cannot, you hear why, for example "could not return: your seat was given up", and you go back to the multiplayer menu. Escape, or quitting from the game menu, leaves at once. The game notices a connection that has stopped answering, as when a cable is pulled, after 15 seconds of silence.
 
-The game says, in the system news, when a player loses the connection, comes back, does not come back in time, leaves the game or is removed from it, and when the server stops a game or cannot start it. In the game menu, the speeds change the speed of the game for everyone, and only the room's host can change it: the others hear "only the organizer can change the speed". Everyone hears the new speed and who set it. The room's host also has an item that reads "pause", or "resume" while the game is paused: everyone hears "paused by" or "resumed by" and the host's login. A game on a server has no console and no cheats.
+The game says, in the system news, when a player loses the connection, comes back, does not come back in time, leaves the game or is removed from it, and when the server stops a game or cannot start it. The server notices a connection that has stopped answering after 20 seconds of silence. When a player is back before the server notices, the others hear nothing. In the game menu, the speeds change the speed of the game for everyone, and only the room's host can change it: the others hear "only the organizer can change the speed". Everyone hears the new speed and who set it. The room's host also has an item that reads "pause", or "resume" while the game is paused: everyone hears "paused by" or "resumed by" and the host's login. A game on a server has no console and no cheats.
 
 When the room's host leaves the game, is defeated, or does not come back in time, the next player still in the game, in the room's order, becomes the host, never a watcher. Everyone hears it once, for example "bob is now the organizer", and Bob's game menu now has the pause item; he alone can change the speed or remove a player. A host whose connection is lost stays the host while the server holds the seat. A game the host paused stays paused for the next host to resume. While a game on a server is paused, cancel game in the game menu leaves it at once. When no player is left in the game, a paused game runs on to its end.
 

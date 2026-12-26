@@ -1079,7 +1079,7 @@ mod tests {
         );
         assert_eq!(footman.shortcut, Some(Vec::new()));
         assert_eq!(
-            log.take_errors(),
+            log.take_kept(),
             [
                 "orc/ui/style.txt line 3: footman.title: no_such names no phrase and no sound",
                 "orc/ui/style.txt line 3: footman.title: Footman is not a name or a count",
@@ -1099,7 +1099,7 @@ mod tests {
         let mut style = Style::new(log.clone());
         let text = format!("def a\n{}", "titel x\n".repeat(MAX_REPORTS + 50));
         style.load(&[file(&text)], &exists);
-        let warnings = log.take_errors();
+        let warnings = log.take_kept();
         assert_eq!(warnings.len(), MAX_REPORTS + 1);
         assert_eq!(
             warnings.last().unwrap(),
@@ -1286,7 +1286,7 @@ mod tests {
             log.keep_errors();
             let mut style = Style::new(log.clone());
             style.load(&[file(&format!("def x\n{expected}\n"))], &|_| true);
-            assert_eq!(log.take_errors(), Vec::<String>::new(), "{expected}");
+            assert_eq!(log.take_kept(), Vec::<String>::new(), "{expected}");
         }
     }
 }
