@@ -173,10 +173,41 @@ pub(crate) fn encode(msg: &ServerMsg) -> Utf8Bytes {
 }
 
 /// A client's socket, which counts the bytes that come: the WebSocket tells
-/// nothing of a message before all of it has come.
+/// nothing of a message before all of it has come. It fails once an
+/// unfinished message takes more than [`MAX_UNFINISHED_BYTES`]: no timer can
+/// see to that, as the WebSocket reads up to 16 MB of one before it lets
+/// anything else run.
 struct Counted {
     tcp: TcpStream,
     received: u64,
+    /// Those that are no part of an unfinished message.
+    settled: u64,
+}
+
+impl Counted {
+    fn new(tcp: TcpStream) -> Counted {
+        Counted {
+            tcp,
+            received: 0,
+            settled: 0,
+        }
+    }
+
+    /// The bytes of the unfinished message.
+    fn unfinished(&self) -> u64 {
+        self.received.saturating_sub(self.settled)
+    }
+
+    /// A message has come whole.
+    fn finished(&mut self) {
+        self.settled = self.received;
+    }
+
+    /// A ping or a pong with this payload has come, perhaps between the
+    /// frames of a message.
+    fn control(&mut self, payload: &[u8]) {
+        self.settled += (CONTROL_HEADER_BYTES + payload.len()) as u64;
+    }
 }
 
 impl AsyncRead for Counted {
@@ -185,6 +216,9 @@ impl AsyncRead for Counted {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
+        if self.unfinished() > MAX_UNFINISHED_BYTES {
+            return Poll::Ready(Err(std::io::Error::other("a message without end")));
+        }
         let before = buf.filled().len();
         let polled = Pin::new(&mut self.tcp).poll_read(cx, buf);
         self.received += (buf.filled().len() - before) as u64;
@@ -239,13 +273,7 @@ pub(crate) async fn serve(
         .max_frame_size(Some(MAX_HELLO_BYTES));
     let mut ws = match tokio::time::timeout_at(
         deadline,
-        tokio_tungstenite::accept_async_with_config(
-            Counted {
-                tcp: stream,
-                received: 0,
-            },
-            Some(hello_config),
-        ),
+        tokio_tungstenite::accept_async_with_config(Counted::new(stream), Some(hello_config)),
     )
     .await
     {
@@ -314,8 +342,7 @@ pub(crate) async fn serve(
     let mut heard = Instant::now();
     // What is left to send of the message being sent.
     let mut outgoing = VecDeque::new();
-    // The bytes received that are no part of an unfinished message.
-    let mut settled = ws.get_ref().received;
+    ws.get_mut().finished();
     // When the unfinished message last grew enough, and its bytes then.
     let mut grew = (heard, 0);
     let mut ping = tokio::time::interval_at(crate::game::after(timeouts.ping), timeouts.ping);
@@ -328,7 +355,7 @@ pub(crate) async fn serve(
                 let received = match incoming {
                     Some(Ok(received @ (Message::Text(_) | Message::Binary(_)))) => received,
                     Some(Ok(Message::Ping(payload) | Message::Pong(payload))) => {
-                        settled += (CONTROL_HEADER_BYTES + payload.len()) as u64;
+                        ws.get_mut().control(&payload);
                         continue;
                     }
                     Some(Ok(Message::Frame(_))) => continue,
@@ -338,7 +365,7 @@ pub(crate) async fn serve(
                         break;
                     }
                 };
-                settled = ws.get_ref().received;
+                ws.get_mut().finished();
                 grew = (heard, 0);
                 // Before the message is decoded, which can cost far more than
                 // to send it.
@@ -428,11 +455,7 @@ pub(crate) async fn serve(
                     debug!(conn, "heard nothing in time; the connection is dead");
                     break;
                 }
-                let unfinished = ws.get_ref().received.saturating_sub(settled);
-                if unfinished > MAX_UNFINISHED_BYTES {
-                    warn!(conn, unfinished, "a message without end; disconnecting");
-                    break;
-                }
+                let unfinished = ws.get_ref().unfinished();
                 if unfinished <= READ_AHEAD as u64 || unfinished >= grew.1 + MIN_GROWTH {
                     grew = (Instant::now(), unfinished);
                 } else if grew.0.elapsed() >= timeouts.silence {

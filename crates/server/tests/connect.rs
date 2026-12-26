@@ -289,9 +289,10 @@ async fn a_client_that_never_finishes_a_message_is_disconnected_though_it_answer
 #[tokio::test]
 async fn a_message_whose_frames_never_end_closes_the_connection() {
     use tokio::io::AsyncWriteExt;
+    // No timer of the server's can end the connection in time.
     let server = server(|c| {
-        c.heartbeat_interval = Duration::from_millis(100);
-        c.heartbeat_timeout = Duration::from_secs(60);
+        c.heartbeat_interval = Duration::from_secs(600);
+        c.heartbeat_timeout = Duration::from_secs(600);
     });
     let (mut c, _) = Client::hello(server.local_addr(), "andrew").await;
     // A text message of several frames begins, then goes on in empty ones:
