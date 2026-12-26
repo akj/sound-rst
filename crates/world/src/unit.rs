@@ -576,40 +576,40 @@ impl World {
         let Some(Place::Square(here)) = e.place else {
             return false;
         };
-        let player = e.player();
-        for ex in self.square(here).exits.clone() {
+        let mut revealed = Vec::new();
+        let mut can_go = false;
+        for &ex in &self.square(here).exits {
             let Some(os) = self.exit_other_side(ex) else {
                 continue;
             };
             let os_place = self.e(os).place;
-            if os_place == Some(np) {
-                if ignore_blockers {
-                    return true;
+            can_go = if os_place == Some(np) {
+                let blocked = !ignore_blockers
+                    && self.exit_is_blocked(ex, Viewer::Unit(id), false, ignore_forests);
+                if blocked {
+                    revealed.extend(self.exit_blockers(ex));
                 }
-                if self.exit_is_blocked(ex, Viewer::Unit(id), false, ignore_forests) {
-                    if let Some(p) = player {
-                        for b in self.exit_blockers(ex).collect::<Vec<_>>() {
-                            self.observe(p, b);
-                        }
-                    }
-                } else {
-                    return true;
-                }
+                !blocked
             } else if let Some(Place::Square(next)) = os_place {
-                for e2 in self.square(next).exits.clone() {
-                    let Some(os2) = self.exit_other_side(e2) else {
-                        continue;
-                    };
-                    if self.e(os2).place == Some(np)
+                self.square(next).exits.iter().any(|&e2| {
+                    self.exit_other_side(e2)
+                        .is_some_and(|os2| self.e(os2).place == Some(np))
                         && (ignore_blockers
                             || !self.exit_is_blocked(e2, Viewer::Unit(id), false, ignore_forests))
-                    {
-                        return true;
-                    }
-                }
+                })
+            } else {
+                false
+            };
+            if can_go {
+                break;
             }
         }
-        false
+        if let Some(p) = e.player() {
+            for b in revealed {
+                self.observe(p, b);
+            }
+        }
+        can_go
     }
 
     fn mark_the_dead_end(&mut self, id: EntityId) {
@@ -1394,19 +1394,33 @@ impl World {
         self.near_enough_to_aim(id, other)
     }
 
+    /// Attacks the best enemy known on a square, or on the first beside it
+    /// where one is known.
     fn choose_enemy(&mut self, id: EntityId, place: SquareId) -> Res<bool> {
         let Some(p) = self.e(id).player() else {
             return Ok(false);
         };
-        let mut known = self.known_enemies(p, place);
-        if known.is_empty() {
-            for n in self.square(place).strict_neighbors.clone() {
-                known = self.known_enemies(p, n);
-                if !known.is_empty() {
-                    break;
-                }
-            }
+        match self.where_enemies_are_known(p, place) {
+            Some(s) => self.attack_best_on(id, p, s),
+            None => Ok(false),
         }
+    }
+
+    /// The square, or the first beside it, where the player knows of an
+    /// enemy.
+    fn where_enemies_are_known(&mut self, p: PlayerId, place: SquareId) -> Option<SquareId> {
+        if !self.known_enemies(p, place).is_empty() {
+            return Some(place);
+        }
+        let beside = self.square(place).strict_neighbors.clone();
+        beside
+            .into_iter()
+            .find(|&n| !self.known_enemies(p, n).is_empty())
+    }
+
+    /// Attacks the best enemy in reach among those known on a square.
+    fn attack_best_on(&mut self, id: EntityId, p: PlayerId, place: SquareId) -> Res<bool> {
+        let known = self.known_enemies(p, place).to_vec();
         let mut reachable = Vec::new();
         for k in known {
             if self.can_attack(id, &Target::Entity(k))? {
@@ -1598,14 +1612,34 @@ impl World {
         if e.stats.damage == 0 || target_menace != 0 {
             return Ok(());
         }
-        if self.choose_enemy(id, here)? {
+        // Where enemies are known stays the same for the rest of the turn,
+        // until something leaves the map: what a unit of the player found
+        // from this square, the next one need not look for.
+        let now = (self.time, self.departures);
+        if let Some(squares) = self.pl(p).looked_around.at(now, here) {
+            for s in squares.to_vec() {
+                if self.attack_best_on(id, p, s)? {
+                    break;
+                }
+            }
             return Ok(());
         }
-        for n in self.square(here).neighbors.clone() {
-            if self.choose_enemy(id, n)? {
-                break;
+        let around = self.square(here).neighbors.clone();
+        let mut looked: Vec<SquareId> = Vec::new();
+        for n in std::iter::once(here).chain(around) {
+            let Some(s) = self.where_enemies_are_known(p, n) else {
+                continue;
+            };
+            // Out of reach once is out of reach for the rest of the look.
+            if looked.contains(&s) {
+                continue;
             }
+            if self.attack_best_on(id, p, s)? {
+                return Ok(());
+            }
+            looked.push(s);
         }
+        self.plm(p).looked_around.note(now, here, looked);
         Ok(())
     }
 
