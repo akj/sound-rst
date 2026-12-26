@@ -22,6 +22,9 @@ postcard = { version = "1.1.3", default-features = false, features = ["alloc"] }
 # Compresses the game stream. On whole games `zlib-rs` makes it up to a
 # quarter smaller than flate2's default, and the client has it already, through `zip`.
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+# The frames a large message is sent in: see `fragments`. The version that
+# tokio-tungstenite brings to the client and the server.
+tungstenite = { version = "0.30.0", default-features = false }
 
 [dev-dependencies]
 # The tests play whole games, which needs the whole world.

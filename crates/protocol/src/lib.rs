@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use soundrts_world::msg::MsgPart;
 pub use soundrts_world::{Income, Skill};
 
+pub mod fragments;
 pub mod game;
 
 /// Changes whenever a message changes shape. Client and server must agree.

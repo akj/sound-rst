@@ -1798,6 +1798,8 @@ struct CableState {
     /// Connections cut are never closed: neither end is told.
     silent: std::sync::atomic::AtomicBool,
     stop: std::sync::atomic::AtomicBool,
+    /// How long a byte takes, each way of each connection.
+    per_byte: std::time::Duration,
 }
 
 impl CableState {
@@ -1820,6 +1822,17 @@ impl CableState {
 impl Cable {
     /// A cable to `server`, plugged in.
     pub fn new(server: std::net::SocketAddr) -> Cable {
+        Cable::with(server, std::time::Duration::ZERO)
+    }
+
+    /// A cable to `server` that carries at most this many bytes a second,
+    /// each way of each connection.
+    pub fn slow(server: std::net::SocketAddr, bytes_per_second: u32) -> Cable {
+        let second = std::time::Duration::from_secs(1);
+        Cable::with(server, second / bytes_per_second)
+    }
+
+    fn with(server: std::net::SocketAddr, per_byte: std::time::Duration) -> Cable {
         use std::sync::atomic::Ordering::SeqCst;
         let listener =
             std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).expect("a port");
@@ -1830,6 +1843,7 @@ impl Cable {
             pulled: std::sync::atomic::AtomicBool::new(false),
             silent: std::sync::atomic::AtomicBool::new(false),
             stop: std::sync::atomic::AtomicBool::new(false),
+            per_byte,
         });
         let shared = Arc::clone(&state);
         let thread = std::thread::spawn(move || {
@@ -1920,6 +1934,7 @@ fn pass(from: &std::net::TcpStream, to: &std::net::TcpStream, era: u64, cable: &
                 Ok(0) => break,
                 // Bytes read as the cable is pulled are lost.
                 Ok(n) if cable.passes(era) == Some(true) => {
+                    std::thread::sleep(cable.per_byte * n as u32);
                     if to.write_all(&buf[..n]).is_err() {
                         break;
                     }

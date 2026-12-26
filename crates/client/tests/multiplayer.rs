@@ -7,6 +7,7 @@
 use soundrts::clock::Clock;
 use soundrts::config::Config;
 use soundrts::input::{Key, Mods};
+use soundrts::mapfile::Map;
 use soundrts::multiplayer::play_on;
 use soundrts::testkit::{FakeServer, FakeStream, Harness, LiveKeys, Script, TestGame, snapshot};
 use soundrts_protocol::game::{MAX_FRAME_BYTES, SeatFrame, encode_frame};
@@ -53,11 +54,22 @@ fn on_fake_server(
     config: Config,
     schedule: impl FnOnce(&mut Harness, &FakeServer),
 ) -> (Harness, FakeServer) {
+    let (h, server, closed) = until_the_window_or_the_server_closes(script, config, schedule);
+    // The script ends by closing the window.
+    assert!(closed, "the window closed");
+    (h, server)
+}
+
+/// As [`on_fake_server`], and whether it was the window that closed.
+fn until_the_window_or_the_server_closes(
+    script: Script,
+    config: Config,
+    schedule: impl FnOnce(&mut Harness, &FakeServer),
+) -> (Harness, FakeServer, bool) {
     let mut h = Harness::with_config("en", script, config);
     let (server, conn) = FakeServer::new(h.clock.clone());
     schedule(&mut h, &server);
     let content = h.client.res.content_hash();
-    // The script ends by closing the window.
     let result = play_on(
         &mut h.client,
         conn,
@@ -66,8 +78,7 @@ fn on_fake_server(
         None,
         server.redial(),
     );
-    assert!(result.is_err(), "the window closed");
-    (h, server)
+    (h, server, result.is_err())
 }
 
 fn said(h: &Harness) -> Vec<String> {
@@ -605,6 +616,97 @@ fn a_game_on_a_map_the_player_does_not_have_is_left() {
         said.contains(&"<ui/beep> this game cannot start here".to_owned()),
         "{said:#?}"
     );
+}
+
+/// Andrew joins, to watch it, a game on a map he does not have, and gets his
+/// seat at 20 s; what `then` schedules follows, given the map.
+fn watching_before_the_map_comes(
+    script: Script,
+    then: impl FnOnce(&FakeServer, MapData),
+) -> (Vec<String>, Vec<ClientMsg>) {
+    let andrew = config("andrew");
+    let (h, server, _) = until_the_window_or_the_server_closes(script, andrew, |h, s| {
+        let shipped = h.multiplayer_map("jl1").data().unwrap();
+        let mut bytes = shipped.bytes.into_vec();
+        bytes.extend_from_slice(b"\n; not the one shipped\n");
+        let own = Map::from_bytes(bytes, "own.txt").unwrap();
+        let info = own.info().unwrap();
+        let slots = vec![slot(human("bob"), 1, true), two_slots().remove(1)];
+        let mut state = room_state(&info, slots.clone());
+        state.host = login("bob");
+        state.watchers = vec![login("andrew")];
+        s.at(20.0, room(RoomChange::Entered, &state));
+        let stream = FakeStream::new(h, "jl1", &slots, 0, 1).watching();
+        for frame in stream.opening(info, Speed::Normal) {
+            s.frame_at(20.0, frame);
+        }
+        then(s, own.data().unwrap());
+    });
+    (said(&h), server.sent())
+}
+
+#[test]
+fn a_watcher_waits_as_long_as_it_takes_for_the_map_of_a_game_that_runs() {
+    let script = Script::new().at(320.0).tap(Key::LShift);
+    let (said, _) = watching_before_the_map_comes(script, |s, map| {
+        s.at(300.0, ServerMsg::Map { map });
+    });
+    assert_eq!(
+        from(&said, "Downloading...")[..2],
+        ["Downloading...", "watching bob"],
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn escape_leaves_a_game_whose_map_is_still_coming() {
+    let script = Script::new()
+        .at(100.0)
+        .tap(Key::Escape)
+        .at(120.0)
+        .tap(Key::LShift);
+    let (said, sent) = watching_before_the_map_comes(script, |_, _| {});
+    assert_eq!(
+        from(&said, "Downloading..."),
+        [
+            "Downloading...",
+            "quit, leave this game",
+            "please make a selection",
+        ],
+        "{said:#?}"
+    );
+    assert_eq!(sent.last(), Some(&ClientMsg::LeaveGame));
+}
+
+#[test]
+fn a_connection_lost_while_the_map_of_a_game_is_coming_is_all_that_is_said() {
+    let script = Script::new().at(100.0).tap(Key::LShift);
+    let (said, sent) = watching_before_the_map_comes(script, |s, _| s.close_at(60.0));
+    assert_eq!(
+        from(&said, "Downloading..."),
+        ["Downloading...", "the connection was interrupted"],
+        "{said:#?}"
+    );
+    assert!(!sent.contains(&ClientMsg::LeaveGame), "{sent:?}");
+}
+
+#[test]
+fn a_watcher_whose_request_for_the_map_is_refused_does_not_wait_for_it() {
+    let script = Script::new().at(100.0).tap(Key::LShift);
+    let (said, sent) = watching_before_the_map_comes(script, |s, _| {
+        let reason = Refusal::SlowDown;
+        s.at(30.0, ServerMsg::Refused { reason });
+    });
+    assert_eq!(
+        from(&said, "Downloading..."),
+        [
+            "Downloading...",
+            "<ui/beep> too fast: wait a moment",
+            "<ui/beep> this game cannot start here",
+        ],
+        "{said:#?}"
+    );
+    assert_eq!(sent.last(), Some(&ClientMsg::LeaveGame));
 }
 
 /// `rules` with the peasant's definition moved after the footman's: the

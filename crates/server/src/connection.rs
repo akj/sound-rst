@@ -4,16 +4,20 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use soundrts_protocol::{
     ClientMsg, ContentHash, Login, MAX_MESSAGE_BYTES, PROTOCOL_VERSION, Refusal, Rejection,
     ServerMsg, Wire,
+    fragments::fragments,
     game::{Deflater, decode_command},
 };
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
 use tokio::time::Instant;
@@ -76,6 +80,26 @@ const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 /// Maps have their own allowance: one map, the largest message there is.
 /// A host sends one map, when the server asks for it.
 const MAX_QUEUED_MAP_BYTES: usize = MAX_MESSAGE_BYTES;
+
+/// How much an unfinished message must grow within the silence limit: a
+/// link of about 32 kbit/s with the usual one. Else a client that answers
+/// pings, and never finishes a message, would hold the server's memory for
+/// it for as long as it stays.
+const MIN_GROWTH: u64 = 64 * 1024;
+
+/// The most bytes an unfinished message may take on the wire, its frames'
+/// headers included: far more than the largest message needs. Without it a
+/// message could grow without end, in headers alone.
+const MAX_UNFINISHED_BYTES: u64 = 2 * MAX_MESSAGE_BYTES as u64;
+
+/// The bytes the WebSocket reads ahead. An unfinished message no larger
+/// than this is let be: it costs no more than an idle client, and cannot be
+/// told from pings not handled yet.
+const READ_AHEAD: usize = 128 * 1024;
+
+/// The bytes of a client's ping or pong besides its payload: the header and
+/// the mask.
+const CONTROL_HEADER_BYTES: usize = 6;
 
 /// How long to wait for the peer to answer a close.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -148,7 +172,79 @@ pub(crate) fn encode(msg: &ServerMsg) -> Utf8Bytes {
     msg.to_json().into()
 }
 
-type Ws = WebSocketStream<TcpStream>;
+/// A client's socket, which counts the bytes that come: the WebSocket tells
+/// nothing of a message before all of it has come. It fails once an
+/// unfinished message takes more than [`MAX_UNFINISHED_BYTES`]: no timer can
+/// see to that, as the WebSocket reads up to 16 MB of one before it lets
+/// anything else run.
+struct Counted {
+    tcp: TcpStream,
+    received: u64,
+    /// Those that are no part of an unfinished message.
+    settled: u64,
+}
+
+impl Counted {
+    fn new(tcp: TcpStream) -> Counted {
+        Counted {
+            tcp,
+            received: 0,
+            settled: 0,
+        }
+    }
+
+    /// The bytes of the unfinished message.
+    fn unfinished(&self) -> u64 {
+        self.received.saturating_sub(self.settled)
+    }
+
+    /// A message has come whole.
+    fn finished(&mut self) {
+        self.settled = self.received;
+    }
+
+    /// A ping or a pong with this payload has come, perhaps between the
+    /// frames of a message.
+    fn control(&mut self, payload: &[u8]) {
+        self.settled += (CONTROL_HEADER_BYTES + payload.len()) as u64;
+    }
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.unfinished() > MAX_UNFINISHED_BYTES {
+            return Poll::Ready(Err(std::io::Error::other("a message without end")));
+        }
+        let before = buf.filled().len();
+        let polled = Pin::new(&mut self.tcp).poll_read(cx, buf);
+        self.received += (buf.filled().len() - before) as u64;
+        polled
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
+}
+
+type Ws = WebSocketStream<Counted>;
 
 /// `pending` is this connection's place among those that have not said
 /// hello; it is given back once the hello is read.
@@ -177,7 +273,7 @@ pub(crate) async fn serve(
         .max_frame_size(Some(MAX_HELLO_BYTES));
     let mut ws = match tokio::time::timeout_at(
         deadline,
-        tokio_tungstenite::accept_async_with_config(stream, Some(hello_config)),
+        tokio_tungstenite::accept_async_with_config(Counted::new(stream), Some(hello_config)),
     )
     .await
     {
@@ -218,6 +314,7 @@ pub(crate) async fn serve(
     // read past the hello is lost when the socket gets its full limits.
     let stream = ws.into_inner();
     let config = WebSocketConfig::default()
+        .read_buffer_size(READ_AHEAD)
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES));
     let mut ws = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
@@ -243,6 +340,11 @@ pub(crate) async fn serve(
     // Made for the first frame of a game: many clients only chat.
     let mut deflater = None;
     let mut heard = Instant::now();
+    // What is left to send of the message being sent.
+    let mut outgoing = VecDeque::new();
+    ws.get_mut().finished();
+    // When the unfinished message last grew enough, and its bytes then.
+    let mut grew = (heard, 0);
     let mut ping = tokio::time::interval_at(crate::game::after(timeouts.ping), timeouts.ping);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -252,13 +354,19 @@ pub(crate) async fn serve(
                 heard = Instant::now();
                 let received = match incoming {
                     Some(Ok(received @ (Message::Text(_) | Message::Binary(_)))) => received,
-                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
+                    Some(Ok(Message::Ping(payload) | Message::Pong(payload))) => {
+                        ws.get_mut().control(&payload);
+                        continue;
+                    }
+                    Some(Ok(Message::Frame(_))) => continue,
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(e)) => {
                         debug!(conn, error = %e, "connection error");
                         break;
                     }
                 };
+                ws.get_mut().finished();
+                grew = (heard, 0);
                 // Before the message is decoded, which can cost far more than
                 // to send it.
                 let now = Instant::now();
@@ -315,7 +423,7 @@ pub(crate) async fn serve(
                     }
                 }
             }
-            out = rx.recv() => {
+            out = rx.recv(), if outgoing.is_empty() => {
                 let msg = match out {
                     Some(Outbound::Text(text)) => Message::Text(text),
                     Some(Outbound::Binary(bytes)) => {
@@ -332,13 +440,26 @@ pub(crate) async fn serve(
                         break;
                     }
                 };
-                if write(&mut ws, msg, &kick, &mut stop, silent, conn).await.is_err() {
+                outgoing = fragments(msg);
+            }
+            // One frame at a time, so that a client is heard during a long
+            // message.
+            () = std::future::ready(()), if !outgoing.is_empty() => {
+                let frame = outgoing.pop_front().expect("not empty");
+                if write(&mut ws, frame, &kick, &mut stop, silent, conn).await.is_err() {
                     break;
                 }
             }
             _ = ping.tick() => {
                 if Instant::now() >= silent {
                     debug!(conn, "heard nothing in time; the connection is dead");
+                    break;
+                }
+                let unfinished = ws.get_ref().unfinished();
+                if unfinished <= READ_AHEAD as u64 || unfinished >= grew.1 + MIN_GROWTH {
+                    grew = (Instant::now(), unfinished);
+                } else if grew.0.elapsed() >= timeouts.silence {
+                    warn!(conn, unfinished, "client too slow to finish a message; disconnecting");
                     break;
                 }
                 if write(&mut ws, Message::Ping(Bytes::new()), &kick, &mut stop, silent, conn)

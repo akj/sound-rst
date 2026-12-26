@@ -343,8 +343,9 @@ impl Net {
             }
             ServerMsg::Refused { reason } => {
                 cx.log.info(format!("refused by the server: {reason:?}"));
-                // The answer to the map asked for when entering the room.
-                if reason == Refusal::WrongMap
+                // The answer to the map asked for when entering the room: it
+                // does not come.
+                if matches!(reason, Refusal::WrongMap | Refusal::SlowDown)
                     && let Some(r) = &mut self.room
                     && matches!(r.map, MapState::Downloading)
                 {
