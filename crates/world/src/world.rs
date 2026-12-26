@@ -537,6 +537,13 @@ impl World {
         self.entities.iter()
     }
 
+    /// How many entities the world holds: those stored, and the copy of one
+    /// that each player who remembers it has.
+    pub(crate) fn entities_held(&self) -> usize {
+        let remembered = self.players_arena.iter().map(|p| p.memory.len());
+        remembered.fold(self.entities.slots.len(), usize::saturating_add)
+    }
+
     /// Whether the map has a square of this id.
     pub fn has_square(&self, id: SquareId) -> bool {
         (id.0 as usize) < self.squares.len()

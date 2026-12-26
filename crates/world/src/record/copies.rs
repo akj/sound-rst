@@ -20,8 +20,8 @@ const FIRST_EVERY: u64 = 200;
 /// The most copies kept.
 const MAX_COPIES: usize = 30;
 
-/// The most entities in all the copies together. A large game reaches it
-/// before [`MAX_COPIES`]; the largest map has about 130,000.
+/// The most entities in all the copies together, those that players
+/// remember included. The largest map has about 130,000.
 const MAX_ENTITIES: usize = 150_000;
 
 /// The game as it was after `turn` turns.
@@ -51,7 +51,7 @@ impl Copies {
         if !self.due(turn) || self.kept.last().is_some_and(|c| c.turn >= turn) {
             return;
         }
-        let entities = world.entities().count();
+        let entities = world.entities_held();
         while !self.has_room(entities) {
             if self.kept.is_empty() {
                 return;

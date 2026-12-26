@@ -539,7 +539,7 @@ fn a_hostile_map_of_very_many_meadows_has_few_copies() {
     let map = "square_width 12\nnb_columns 26\nnb_lines 20\nnb_meadows_by_square 50\n\
                nb_players_min 1\nnb_players_max 2\nstarting_squares a1 b1\n\
                starting_units townhall\nstarting_resources 10 10\n";
-    let host = Host::new(&GameSetup {
+    let mut host = Host::new(&GameSetup {
         map: map.to_owned(),
         ..setup()
     })
@@ -547,6 +547,14 @@ fn a_hostile_map_of_very_many_meadows_has_few_copies() {
     // 5 copies hold about 130,000 entities, and a sixth is too many.
     assert_eq!(copies_of(host.world(), 1000), [200, 400, 600, 800, 1000]);
     assert_eq!(copies_of(host.world(), 1200), [400, 800, 1200]);
+    // A player who saw all of it remembers all of it: twice as many.
+    let me = host.seats()[0];
+    for _ in 0..2 {
+        let _ = host.queue(me, Command::Cheat(Cheat::ToggleMode));
+        host.step_seats(&[]);
+    }
+    assert_eq!(copies_of(host.world(), 400), [200, 400]);
+    assert_eq!(copies_of(host.world(), 600), [400]);
 }
 
 /// Bytes changed anywhere in a record: it reads, or it is refused; what
