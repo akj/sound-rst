@@ -454,6 +454,19 @@ impl Package {
         !(self.isfile("rules.txt") || self.isfile("ai.txt"))
     }
 
+    /// The mod `name` that this package holds, with the mods its `mod.txt`
+    /// requires.
+    pub fn into_mod(self, name: &str) -> Package {
+        let mut package = self.with_name(name);
+        if let Some(s) = package.read_text("mod.txt")
+            && let Some(rest) = s.strip_prefix("mods ")
+        {
+            // The line end stays on the last name, as it did upstream.
+            package.required_mods = rest.split(',').map(str::to_owned).collect();
+        }
+        package
+    }
+
     /// Names this package as a layer of the resource stack.
     pub fn with_name(mut self, name: &str) -> Package {
         self.name = name.to_owned();
@@ -623,15 +636,7 @@ impl PackageStack {
     pub fn find_mod(&self, name: &str) -> Option<Package> {
         let subdir = format!("mods/{name}");
         let package = self.0.iter().rev().find_map(|p| p.subpackage(&subdir))?;
-        let mut package = package.with_name(name);
-        if package.isfile("mod.txt")
-            && let Some(s) = package.read_text("mod.txt")
-            && let Some(rest) = s.strip_prefix("mods ")
-        {
-            // The line end stays on the last name, as it did upstream.
-            package.required_mods = rest.split(',').map(str::to_owned).collect();
-        }
-        Some(package)
+        Some(package.into_mod(name))
     }
 
     /// Every mod and soundpack of every package.

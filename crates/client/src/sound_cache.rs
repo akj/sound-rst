@@ -167,9 +167,10 @@ impl SoundCache {
         for (package, dir) in sound_dirs.iter().rev() {
             for (name, path) in recordings(package, dir) {
                 if cache.txt.contains_key(&name) {
-                    cache
-                        .log
-                        .warning(format!("didn't load {name}.ogg (text exists)"));
+                    cache.log.warning(format!(
+                        "{}/{path} is never played: {name} is also a phrase, and its words are said",
+                        package.name
+                    ));
                 } else {
                     cache
                         .sounds

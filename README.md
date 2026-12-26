@@ -254,6 +254,24 @@ Each package's names are its own. A mod that you install can give other words, o
 
 The mods that come with the game are in the folder `data\mods` next to the program, which is not the data folder. A mod of the same name in the `mods` folder of your settings folder takes the place of the one that comes with the game.
 
+### Check a mod, a campaign or a map
+
+To hear every mistake in your files at once, without starting a game, run this command:
+
+```powershell
+soundrts --check <package>
+```
+
+`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line:
+
+```
+the mod orc: 2 mistakes.
+orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
+orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
+```
+
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words in every language. For a map, and for each mission of a campaign, it also builds the map, and gives the first mistake that keeps the map from loading. If your package needs a mod that it does not name in its `mod.txt`, add the mod: `soundrts --mods crazymod --check mymap.txt`. The units and the scripts that the computer players and the factions name are checked only once the rules have no mistake, so run the command again after you correct them.
+
 ### Import a mod or a map of the original
 
 The original SoundRTS names every phrase and every sound with a number. To use one of its mods, campaigns or maps, import it first:
@@ -266,7 +284,7 @@ soundrts --import <from> <to>
 
 A number that the original game has gets the game's name for it. A number that only the package has becomes `phrase_<number>` or `unnamed/sound_<number>`. You can give it a better name: change it in the language files, or rename the recording, and change it wherever the style and the maps use it.
 
-Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
+The original ignored many mistakes that the game refuses, so [check](#check-a-mod-a-campaign-or-a-map) the result before you play it. Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
 
 ## Translate the game
 

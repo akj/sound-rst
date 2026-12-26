@@ -2141,8 +2141,8 @@ starting_resources 100 100
         assert_eq!(
             w.ai_scripts.warnings,
             [
-                "in ai.txt, easy, \"watchdog soon\": watchdog needs a number",
-                "in ai.txt, easy, \"goto_random\": goto_random needs labels",
+                "line 2: in easy, \"watchdog soon\": watchdog needs a number",
+                "line 3: in easy, \"goto_random\": goto_random needs labels",
             ]
         );
         // The computer plays one turn in 10.
