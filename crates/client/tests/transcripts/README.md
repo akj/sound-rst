@@ -403,7 +403,9 @@ again.
 - The first square of a game is announced by the first animation after the
   first world update, up to 100 ms after the game starts, and interrupts
   whatever the first key said (`training_jl1`).
-- Server events are handled one per loop pass. An entity event handled
+- Server events are handled one per loop pass, and several only when more
+  wait than there are passes before the next turn is due, which no
+  scenario reaches. An entity event handled
   later than `next_update + 3 s` plays no sound, so the events that wait
   while a long story is told or the game menu is open in single-player can
   be handled without the sounds they would have produced. Their news

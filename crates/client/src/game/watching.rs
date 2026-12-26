@@ -138,6 +138,7 @@ impl GameInterface {
             srv_queue,
             pending_commands,
             orders_list: _,
+            rest: _,
         } = self;
         *me = m.seat;
         known.restart(SeatView::new(start, Arc::clone(&m)));

@@ -18,7 +18,8 @@
 //! the original's server events: the turn's events, then the end of the
 //! turn, which brings the interface's own copies of the entities and
 //! squares up to date. One server event is handled per pass of the loop,
-//! after the key presses, as in the original, so the questions answer for
+//! after the key presses, as in the original, or several in a large battle
+//! ([`GameInterface::events_this_pass`]), so the questions answer for
 //! the end of the turn from the moment it is taken, while those copies
 //! catch up a few passes later. What the player knows, now and as those
 //! copies show it, is in one place: [`knowledge`].
@@ -96,6 +97,10 @@ pub const ALERT_LIMIT: f64 = 0.5;
 /// Entity events this many seconds late play no sound: their news is
 /// still told.
 pub const EVENT_LIMIT: f64 = 3.0;
+
+/// Seconds that the server events of one pass may take before the keys are
+/// read again, on a slow machine or when a server sends a flood of them.
+const EVENTS_TIME: f64 = 0.01;
 
 /// Whether an entity event reaches the interface in time for its sounds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +247,9 @@ pub struct GameInterface {
     pub forced_quit: bool,
     pub(crate) terrain_noises: Vec<(SquareId, NoiseSource)>,
     pub(crate) previous_animation: f64,
+    /// How long the loop's last rest took: longer than asked for on some
+    /// machines.
+    rest: f64,
     pub(crate) bindings: Bindings<GameCommand>,
     pub(crate) srv_queue: VecDeque<SrvEvent>,
     /// The commands given since the last turn, or in a game on a server,
@@ -294,6 +302,7 @@ impl GameInterface {
             forced_quit: false,
             terrain_noises: Vec::new(),
             previous_animation: 0.0,
+            rest: 0.0,
             bindings: Bindings::new(),
             srv_queue: VecDeque::new(),
             pending_commands: Vec::new(),
@@ -371,15 +380,17 @@ impl GameInterface {
     }
 
     /// One pass of the loop: a turn if one is due, the animations, the key
-    /// presses, one server event, the voice, then a millisecond's rest.
-    /// While the world waits, only the keys and the voice. Nothing said
-    /// waits meanwhile ([`crate::voice::Voice::set_in_game`]).
+    /// presses, the server events of this pass, the voice, then a
+    /// millisecond's rest. While the world waits, only the keys and the
+    /// voice. Nothing said waits meanwhile ([`crate::voice::Voice::set_in_game`]).
     pub fn step(&mut self, cx: &mut Client) -> Result<(), Exit> {
         cx.voice.set_in_game(true);
         let result = self.try_step(cx);
         cx.voice.set_in_game(false);
         result?;
+        let from = cx.clock.now();
         cx.clock.sleep(0.001);
+        self.rest = cx.clock.now() - from;
         Ok(())
     }
 
@@ -592,9 +603,31 @@ impl GameInterface {
         }
     }
 
+    /// How many server events this pass handles: one, or as many as it
+    /// takes for those waiting to be handled by the time the next turn is
+    /// due, spread evenly over the passes until then. If that time is past,
+    /// as after a story or a menu, they have the length of a turn.
+    fn events_this_pass(&self, now: f64) -> usize {
+        let left = self.turn_due() - now;
+        let left = if left > 0.0 { left } else { TURN / self.speed };
+        let share = self.srv_queue.len() as f64 * self.rest / left;
+        (share.ceil() as usize).max(1)
+    }
+
+    /// Handles the server events of this pass, in order, until one ends
+    /// the game or makes the world wait, or they have taken
+    /// [`EVENTS_TIME`].
     fn process_srv_events(&mut self, cx: &mut Client) {
-        if let Some(e) = self.srv_queue.pop_front() {
+        let start = cx.clock.now();
+        for _ in 0..self.events_this_pass(start) {
+            let Some(e) = self.srv_queue.pop_front() else {
+                return;
+            };
             self.process_srv_event(cx, e);
+            let late = cx.clock.now() - start > EVENTS_TIME;
+            if late || self.end_loop || self.world_waits() {
+                return;
+            }
         }
     }
 
