@@ -1155,6 +1155,13 @@ impl World {
     /// [`VIRTUAL_TIME_INTERVAL`]. The commands of a player who has left the
     /// game are dropped, including a player who left earlier in this turn.
     pub fn update(&mut self) {
+        self.update_telling(&self.players.clone());
+    }
+
+    /// As [`World::update`], but the end of the turn is told only to those
+    /// of `seats` who are local humans. A turn that nobody hears, as when a
+    /// saved game is replayed, builds no message.
+    pub(crate) fn update_telling(&mut self, seats: &[PlayerId]) {
         self.free_unnamed();
         for (p, cmd) in std::mem::take(&mut self.pending_commands) {
             if !self.players.contains(&p) {
@@ -1165,10 +1172,10 @@ impl World {
                 self.warn(format!("command {cmd:?} of {who} stopped: {e}"));
             }
         }
-        self.tick();
+        self.tick(seats);
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self, told: &[PlayerId]) {
         self.update_terrain_of_squares();
         self.update_buckets();
         self.update_cloaking();
@@ -1221,7 +1228,7 @@ impl World {
         }
         self.time += VIRTUAL_TIME_INTERVAL;
         for p in self.players.clone() {
-            if self.pl(p).is_local_human() {
+            if told.contains(&p) && self.pl(p).is_local_human() {
                 let end = EndOfTurn {
                     after_events: self.pl(p).events.len(),
                     message: self.turn_message(p, Vec::new()),

@@ -192,7 +192,7 @@ impl Host {
         // Counted first: the record of a turn that fails replays to the
         // failure.
         self.record.step();
-        self.world.update();
+        self.world.update_telling(&[seat]);
         let SeatTurn {
             end_of_turn,
             then,
@@ -209,19 +209,18 @@ impl Host {
     /// Runs one turn, as [`Host::step`] does, and gives each of `seats`
     /// what [`Host::step`] gives one seat, in the order of `seats`: what a
     /// host serving several seats sends each of them. Every seat's events
-    /// and end of turn are taken, asked for or not, so nothing piles up for
-    /// a seat left out. Each of `seats` is one of [`Host::seats`], once.
-    /// The warnings wait for [`Host::drain_warnings`].
+    /// are taken, asked for or not, so nothing piles up for a seat left
+    /// out; only the seats asked for are told the end of the turn. Each of
+    /// `seats` is one of [`Host::seats`], once. The warnings wait for [`Host::drain_warnings`].
     pub fn step_seats(&mut self, seats: &[PlayerId]) -> Vec<SeatTurn> {
         self.record.step();
-        self.world.update();
+        self.world.update_telling(seats);
         let mut turns = std::collections::BTreeMap::new();
         for seat in self.seats.clone() {
             if seats.contains(&seat) {
                 turns.insert(seat, self.seat_turn(seat));
             } else {
                 self.world.drain_events(seat);
-                self.world.player_mut(seat).end_of_turn = None;
             }
         }
         seats.iter().filter_map(|s| turns.remove(s)).collect()
