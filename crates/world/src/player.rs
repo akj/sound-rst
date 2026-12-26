@@ -201,10 +201,37 @@ pub struct Objective {
 }
 
 /// A remembered entity and when it was last seen.
-#[derive(Clone, Debug, Hash)]
+#[derive(Clone, Debug)]
 pub struct Remembrance {
     pub time_stamp: i64,
     pub snapshot: Arc<Entity>,
+    /// The square of the snapshot. A turn asks about everything remembered,
+    /// most of it scenery out of view: these two answer without a look at
+    /// the snapshot.
+    pub(crate) square: Option<SquareId>,
+    /// An exit, a meadow or a deposit: nobody's, and never moves.
+    pub(crate) is_scenery: bool,
+}
+
+impl Remembrance {
+    pub(crate) fn new(time_stamp: i64, snapshot: Arc<Entity>) -> Remembrance {
+        Remembrance {
+            time_stamp,
+            square: snapshot.square(),
+            is_scenery: !snapshot.is_creature()
+                && !snapshot.is_corpse()
+                && snapshot.stats.speed == 0,
+            snapshot,
+        }
+    }
+}
+
+/// The square and the scenery follow from the snapshot.
+impl Hash for Remembrance {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.time_stamp.hash(state);
+        self.snapshot.hash(state);
+    }
 }
 
 /// What the game statistics count.
