@@ -1,4 +1,5 @@
 use super::*;
+use crate::orders::{Keyword, Request};
 use crate::player::Controller;
 use crate::rules::{AiScripts, Rules};
 
@@ -16,6 +17,10 @@ def dragon
 class soldier
 airground_type air
 speed 1
+
+def gate
+class building
+is_a_gate 1
 
 def people
 class faction
@@ -56,8 +61,7 @@ impl Fords {
             blocker: EntityId(0),
         };
         f.blocker = f.create("footman", f.enemy, "a1", 1);
-        let b1 = f.w.square_by_name("b1").unwrap();
-        let exit = f.w.square(b1).exits[0];
+        let exit = f.exit();
         assert_eq!(
             f.w.e(f.w.exit_other_side(exit).unwrap())
                 .square()
@@ -67,6 +71,12 @@ impl Fords {
         );
         f.w.block(f.blocker, exit);
         f
+    }
+
+    /// The exit of b1 to a1.
+    fn exit(&self) -> EntityId {
+        let b1 = self.w.square_by_name("b1").unwrap();
+        self.w.square(b1).exits[0]
     }
 
     /// Creates a unit `x` meters from the west side of a square.
@@ -79,8 +89,8 @@ impl Fords {
             .unwrap()
     }
 
-    /// Has the player look around, and says whether the blocker was
-    /// revealed.
+    /// Has the player look around, and says whether what blocks the exit
+    /// was revealed.
     fn reveals_the_blocker(&mut self) -> bool {
         self.w.update_buckets();
         self.w.update_perception_and_memory(self.me).unwrap();
@@ -110,6 +120,30 @@ fn a_ground_unit_beside_a_boat_reveals_what_blocks_its_way_once_it_is_asked() {
     let near = f.create("footman", f.enemy, "c1", 6);
     assert!(f.reveals_the_blocker());
     assert!(f.w.player(f.me).perception.contains(&near));
+}
+
+/// The gate stands for the units it lets through. No order given now makes
+/// a unit go to a gate of its side as to an enemy (it attacks it), so the
+/// test changes where the order aims.
+#[test]
+fn a_unit_that_goes_to_its_own_gate_as_to_an_enemy_reveals_it_once_it_is_asked() {
+    let mut f = Fords::new();
+    f.w.unblock(f.blocker);
+    f.blocker = f.create("gate", f.me, "b1", 1);
+    let exit = f.exit();
+    f.w.block(f.blocker, exit);
+    f.create("footman", f.me, "b1", 4);
+    let goer = f.create("footman", f.me, "b1", 11);
+    f.create("footman", f.enemy, "c1", 6);
+    assert!(!f.reveals_the_blocker(), "it lets them through");
+
+    let c1 = f.w.square_by_name("c1").unwrap();
+    let go = Request::go(TargetRef::Square(c1));
+    f.w.take_order(goer, go, true, true, None).unwrap();
+    let order = &mut f.w.cm(goer).unwrap().orders[0];
+    assert!(order.is_imperative && order.keyword() == Keyword::Go);
+    order.kind.aim_mut().unwrap().target = Some(Target::Entity(f.blocker));
+    assert!(f.reveals_the_blocker());
 }
 
 #[test]
