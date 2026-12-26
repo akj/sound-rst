@@ -496,6 +496,37 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_the_game_refused_at_the_start_is_reported_once_with_a_mod_and_a_soundpack() {
+        let root = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            ("res/ui/style.txt", "def unit\ntitle no_such_title\n"),
+            ("user/mods/mine/ui/style.txt", "def unit\nshortcut m\n"),
+            ("user/mods/pack/ui/style.txt", "def unit\nshortcut p\n"),
+        ] {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let paths = Paths {
+            root: root.path().to_path_buf(),
+            program_data: None,
+            user: root.path().join("user"),
+        };
+        let params = std::sync::Arc::new(crate::parameters::Parameters::default());
+        let log = Log::silent();
+        log.keep_errors();
+        let res =
+            crate::client::open_resources(&paths, params, "mine,gone", "gone,pack", None, &log);
+        assert_eq!(
+            log.take_errors(),
+            ["default/ui/style.txt line 2: unit.title: no_such_title names no phrase and no sound"]
+        );
+        assert_eq!((&*res.mods, &*res.soundpacks), ("mine", "pack"));
+        let shortcut = res.style().get("unit").shortcut.clone();
+        assert_eq!(shortcut, Some(vec!["p".to_owned()]));
+    }
+
+    #[test]
     fn a_user_folder_in_the_root_is_where_the_user_packages_were() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(root.path().join("user/packages/extra")).unwrap();

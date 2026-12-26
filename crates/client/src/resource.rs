@@ -96,13 +96,16 @@ pub struct Resources {
 }
 
 impl Resources {
-    /// The stack for these package paths (the base package first).
-    /// `player` is the player's folder: its `downloaded` folder holds the
-    /// maps that came from a server, and its `text` folder the player's
-    /// own language files.
+    /// The stack for these package paths (the base package first), with
+    /// the mods and the soundpacks of these lists that exist. `player` is
+    /// the player's folder: its `downloaded` folder holds the maps that
+    /// came from a server, and its `text` folder the player's own language
+    /// files.
     pub fn new(
         package_paths: Vec<PathBuf>,
         player: PathBuf,
+        mods: &str,
+        soundpacks: &str,
         preferred_language: Option<String>,
         params: Arc<Parameters>,
         log: Log,
@@ -115,8 +118,8 @@ impl Resources {
             player,
             layers: Layers::new(Vec::new(), None),
             previous_layers: None,
-            mods: String::new(),
-            soundpacks: String::new(),
+            mods: mods.to_owned(),
+            soundpacks: soundpacks.to_owned(),
             campaign: None,
             map: None,
             language: "en".to_owned(),
@@ -564,6 +567,8 @@ mod tests {
                 })
                 .collect(),
             dir.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
@@ -671,6 +676,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), root.clone()],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
@@ -728,6 +735,8 @@ mod tests {
         Resources::new(
             vec![root.join("res"), root.clone()],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
@@ -823,6 +832,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), mods],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             log.clone(),
@@ -912,6 +923,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), root.clone()],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             log.clone(),
@@ -959,6 +972,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res")],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             log.clone(),
@@ -998,6 +1013,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), mine, downloaded],
             user.path().to_path_buf(),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
