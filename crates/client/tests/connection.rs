@@ -5,13 +5,18 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use soundrts::config::Config;
+use soundrts::input::Key;
+use soundrts::multiplayer;
 use soundrts::net::conn::{self, EVENT_QUEUE, NetEvent};
 use soundrts::testkit::{Cable, Harness, Script, test_server};
 use soundrts_protocol::*;
-use tokio_tungstenite::tungstenite::Message;
+use soundrts_world::msg::{Phrase, msg};
+use tokio_tungstenite::tungstenite::{self, Message};
 
 fn hello() -> ClientMsg {
     ClientMsg::Hello {
@@ -202,6 +207,152 @@ fn a_connection_to_a_server_that_stops_reading_closes_in_time() {
         "closing took {:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn dropping_a_connection_does_not_wait_for_a_server_that_does_not_answer_the_close() {
+    let dropped: Vec<_> = (0..10)
+        .map(|_| {
+            let addr = bad_server(|ws| async move {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                drop(ws);
+            });
+            conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap()
+        })
+        .collect();
+    // Each waits a second for the answer, on its own thread.
+    let start = Instant::now();
+    drop(dropped);
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "dropping took {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_server_is_told_that_the_player_leaves_before_the_program_ends() {
+    let (told, closed) = mpsc::channel();
+    let addr = bad_server(move |mut ws| async move {
+        if let Some(Ok(Message::Close(_))) = ws.next().await {
+            told.send(()).unwrap();
+        }
+        while let Some(Ok(_)) = ws.next().await {}
+    });
+    let connection = conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
+    drop(connection);
+    conn::finish_closing();
+    assert_eq!(closed.try_recv(), Ok(()));
+}
+
+#[test]
+fn a_player_who_comes_back_at_once_is_welcomed_after_the_server_took_them_out() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (event, events) = mpsc::channel();
+    std::thread::spawn(move || {
+        for (i, stream) in listener.incoming().enumerate() {
+            event.send(format!("{i} came")).unwrap();
+            let event = event.clone();
+            std::thread::spawn(move || {
+                let mut ws = tungstenite::accept(stream.unwrap()).unwrap();
+                ws.read().unwrap();
+                ws.send(Message::Text(welcome().to_json().into())).unwrap();
+                // Slow to take the player out.
+                while !matches!(ws.read(), Ok(Message::Close(_)) | Err(_)) {}
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = event.send(format!("{i} left"));
+                while ws.read().is_ok() {}
+            });
+        }
+    });
+    let open = || conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
+    drop(open());
+    let _back = open();
+    let first: Vec<_> = events.iter().take(3).collect();
+    assert_eq!(first, ["0 came", "0 left", "1 came"]);
+}
+
+/// A player at the menus, in real time; the window stays open.
+fn player(script: Script) -> Harness {
+    let config = Config {
+        login: soundrts::config::Login::parse("andrew").unwrap(),
+        wait_delay_per_character: 0.01,
+        ..Config::default()
+    };
+    let h = Harness::with_config("en", script.keep_open(), config);
+    h.clock.follow_real_time();
+    h
+}
+
+/// What the player of `script` hears, after an alert, while the client
+/// connects to `addr` from the menus.
+fn said_while_connecting(addr: SocketAddr, script: Script) -> Vec<String> {
+    let mut h = player(script);
+    h.client.voice.alert(&msg(Phrase::NoServerFound));
+    let left = multiplayer::connect(&mut h.client, &addr.into(), None);
+    assert_eq!(left, Ok(()));
+    h.said_since(0)
+}
+
+#[test]
+fn escape_gives_up_a_server_that_does_not_answer_and_the_menu_keys_work_meanwhile() {
+    // Takes the connection and never answers the WebSocket handshake.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let script = Script::new()
+        .wait_for("processing")
+        .tap(Key::F5)
+        .wait_for("no server found")
+        .tap(Key::Down)
+        .wait_for("cancel")
+        .tap(Key::Escape);
+    let said = said_while_connecting(addr, script);
+    let alert = "no server found";
+    assert_eq!(said, [alert, "processing", alert, "cancel", "cancel"]);
+}
+
+#[test]
+fn escape_gives_up_a_server_that_takes_the_hello_and_does_not_welcome() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (told, closed) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        while let Ok(m) = ws.read() {
+            told.send(m).unwrap();
+        }
+    });
+    let script = Script::new()
+        .wait_for("processing")
+        .tap(Key::Escape)
+        .tap(Key::Escape);
+    let said = said_while_connecting(addr, script);
+    assert_eq!(said, ["no server found", "processing", "cancel"]);
+    // The server hears that the player it was about to welcome is gone.
+    let told: Vec<_> = closed.iter().collect();
+    assert!(
+        matches!(&told[..], [Message::Text(_), Message::Close(_)]),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn escape_gives_up_the_list_of_servers_while_the_public_list_does_not_answer() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let script = Script::new()
+        .wait_for("make a selection")
+        .tap(Key::Down)
+        .wait_for("list")
+        .tap(Key::Return)
+        .wait_for("processing")
+        .tap(Key::Escape);
+    let mut h = player(script);
+    h.client.net_config.public_list_url = Some(format!("https://{addr}/servers.txt"));
+    assert_eq!(multiplayer::multiplayer_menu(&mut h.client), Ok(()));
+    assert_eq!(h.said_since(3), ["processing", "cancel"]);
 }
 
 #[test]
