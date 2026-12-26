@@ -204,9 +204,11 @@ impl Counted {
     }
 
     /// A ping or a pong with this payload has come, perhaps between the
-    /// frames of a message.
+    /// frames of a message. One read along with the end of a message is
+    /// settled already.
     fn control(&mut self, payload: &[u8]) {
-        self.settled += (CONTROL_HEADER_BYTES + payload.len()) as u64;
+        let settled = self.settled + (CONTROL_HEADER_BYTES + payload.len()) as u64;
+        self.settled = settled.min(self.received);
     }
 }
 
