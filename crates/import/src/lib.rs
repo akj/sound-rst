@@ -37,7 +37,7 @@ mod zip_guard;
 
 pub use zip_guard::too_many_entries;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -244,18 +244,25 @@ pub fn write_zip(files: &Files) -> Result<Vec<u8>, String> {
     Ok(writer.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
-/// Writes the files under `dir`, which is made.
+/// Writes the files under `dir`, which is made, as is each folder in it,
+/// once.
 pub fn write_folder(dir: &Path, files: &Files) -> Result<(), String> {
+    if let Some(path) = files.keys().find(|path| !plain_path(path)) {
+        return Err(format!("unsafe path: {path}"));
+    }
+    let at = |target: &Path, e| format!("cannot write {}: {e}", target.display());
+    // In this order, a folder comes before those inside it.
+    let folders: BTreeSet<&Path> = files
+        .keys()
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .collect();
+    for folder in folders {
+        let target = dir.join(folder);
+        std::fs::create_dir_all(&target).map_err(|e| at(&target, e))?;
+    }
     for (path, bytes) in files {
-        if !plain_path(path) {
-            return Err(format!("unsafe path: {path}"));
-        }
         let target = dir.join(path);
-        let at = |e: std::io::Error| format!("cannot write {}: {e}", target.display());
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(at)?;
-        }
-        std::fs::write(&target, bytes).map_err(at)?;
+        std::fs::write(&target, bytes).map_err(|e| at(&target, e))?;
     }
     Ok(())
 }
@@ -777,9 +784,17 @@ pub fn import_map_text(text: &[u8], report: &mut Report) -> String {
 /// The folders of the original's game that hold what the game reads.
 const GAME_FOLDERS: [&str; 3] = ["res", "mods", "single"];
 
+/// The files that tell the original's game from anything else.
+const GAME_MARKERS: [&str; 2] = ["res/rules.txt", "res/ui/tts.txt"];
+
 /// Whether `dir` is the folder of the original's game.
 pub fn is_original_game(dir: &Path) -> bool {
-    dir.join("res/rules.txt").is_file() && dir.join("res/ui/tts.txt").is_file()
+    GAME_MARKERS.iter().all(|file| dir.join(file).is_file())
+}
+
+/// Whether `files` are those of the original's game.
+pub fn are_original_game(files: &Files) -> bool {
+    GAME_MARKERS.iter().all(|file| files.contains_key(*file))
 }
 
 /// Converts the files of the original's game: its `res`, `mods` and
@@ -813,7 +828,14 @@ pub fn import_game_files(files: &Files, report: &mut Report) -> Result<Files, St
     Ok(out)
 }
 
-fn read_game(dir: &Path) -> Result<Files, String> {
+/// The files of the original's game in the folder `dir`.
+pub fn read_game(dir: &Path) -> Result<Files, String> {
+    if !is_original_game(dir) {
+        return Err(format!(
+            "{} is not the original's game: it has no res/rules.txt and res/ui/tts.txt",
+            dir.display()
+        ));
+    }
     let mut files = Files::new();
     let mut total = 0;
     for folder in GAME_FOLDERS {
@@ -865,17 +887,12 @@ fn write_whole_folder(
     std::fs::rename(&partial, to).map_err(|e| format!("cannot make {}: {e}", to.display()))
 }
 
-/// Converts the folder of the original's game `from` into the folder `to`.
-/// Safe to run again: imported data that is there is replaced.
-pub fn import_game(from: &Path, to: &Path) -> Result<Report, String> {
-    if !is_original_game(from) {
-        return Err(format!(
-            "{} is not the original's game: it has no res/rules.txt and res/ui/tts.txt",
-            from.display()
-        ));
-    }
+/// Converts the files of the original's game into the folder `to`: those
+/// that [`read_game`] read, or those of a download. Safe to run again:
+/// imported data that is there is replaced.
+pub fn import_game(files: &Files, to: &Path) -> Result<Report, String> {
     let mut report = Report::default();
-    let files = import_game_files(&read_game(from)?, &mut report)?;
+    let files = import_game_files(files, &mut report)?;
     write_whole_folder(to, &files, |dir| dir.join(STAMP_FILE).is_file())?;
     report.files = files.len();
     Ok(report)
@@ -892,7 +909,7 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 /// folder. A package that is there is not replaced.
 pub fn import(from: &Path, to: &Path) -> Result<Report, String> {
     if from.is_dir() && is_original_game(from) {
-        return import_game(from, to);
+        return import_game(&read_game(from)?, to);
     }
     let mut report = Report::default();
     if to.exists() {
