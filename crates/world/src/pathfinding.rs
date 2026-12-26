@@ -51,6 +51,16 @@ impl Graph {
             self.nodes.len() - 1
         })
     }
+
+    fn link(&mut self, from: usize, to: usize, len: i64) {
+        if let Some(edges) = self.edges.get_mut(from) {
+            edges.push((to, len));
+        }
+    }
+
+    fn edges_from(&self, n: usize) -> &[(usize, i64)] {
+        self.edges.get(n).map_or(&[], Vec::as_slice)
+    }
 }
 
 /// The path graphs of the three layers.
@@ -148,11 +158,11 @@ impl World {
                 for &f in sq.exits.iter().filter(|&&f| f != e) {
                     let (a, b) = (self.e(e), self.e(f));
                     let to = ground.add_exit(f);
-                    ground.edges[from].push((to, int_distance(a.x, a.y, b.x, b.y)));
+                    ground.link(from, to, int_distance(a.x, a.y, b.x, b.y));
                 }
                 if let Some(os) = self.exit_other_side(e) {
                     let to = ground.add_exit(os);
-                    ground.edges[from].push((to, 0));
+                    ground.link(from, to, 0);
                 }
             }
         }
@@ -173,7 +183,7 @@ impl World {
             for &z2 in n {
                 let s2 = self.square(z2);
                 if open(s2) {
-                    g.edges[i].push((z2.0 as usize, int_distance(z.x, z.y, s2.x, s2.y)));
+                    g.link(i, z2.0 as usize, int_distance(z.x, z.y, s2.x, s2.y));
                 }
             }
         }
@@ -427,7 +437,10 @@ impl World {
         // machine.
         let mut heap = BinaryHeap::from([Reverse((0, 0, start_n))]);
         while let Some(Reverse((d, _, v))) = heap.pop() {
-            if std::mem::replace(&mut reached[v].is_final, true) {
+            let was_final = reached
+                .get_mut(v)
+                .map(|r| std::mem::replace(&mut r.is_final, true));
+            if was_final != Some(false) {
                 continue;
             }
             if v == end_n {
@@ -435,13 +448,14 @@ impl World {
             }
             let from_start = ways_out.iter().filter(|_| v == start_n).copied();
             let to_end = ways_in.iter().filter(|w| w.0 == v).map(|w| (end_n, w.1));
-            let edges = graph.edges[v].iter().copied();
+            let edges = graph.edges_from(v).iter().copied();
             for (w, len) in edges.chain(from_start).chain(to_end) {
-                let r = &mut reached[w];
+                let (Some(r), Some(&node)) = (reached.get_mut(w), graph.nodes.get(w)) else {
+                    continue;
+                };
                 if r.is_final || d + len >= r.distance {
                     continue;
                 }
-                let node = graph.nodes[w];
                 let is_closed = match r.is_closed {
                     Some(c) => c,
                     None => *r.is_closed.insert(is_closed(node)?),
@@ -454,23 +468,24 @@ impl World {
             }
         }
         // A vertex blocked or to avoid is never reached.
-        if !reached[end_n].is_final {
+        let Some(end) = reached.get(end_n).filter(|r| r.is_final) else {
             return Ok(nowhere);
-        }
+        };
         let mut path = vec![end_n];
-        let mut cur = end_n;
-        while cur != start_n {
-            cur = reached[cur].from;
-            path.push(cur);
+        let mut from = end.from;
+        while let Some(r) = reached.get(from).filter(|_| from != start_n) {
+            path.push(from);
+            from = r.from;
         }
-        let mut path = path.into_iter().rev().map(|n| graph.nodes[n]);
+        // After the start, from the first step to the destination.
+        let mut path = path.iter().rev().filter_map(|&n| graph.nodes.get(n));
         if places {
             let squares = path.filter_map(|n| match n {
-                Node::Exit(e) => self.e(e).square(),
+                Node::Exit(e) => self.e(*e).square(),
                 Node::Square(_) => None,
             });
             return Ok(PathResult::Places(squares.collect()));
         }
-        Ok(PathResult::Next(path.nth(1), reached[end_n].distance))
+        Ok(PathResult::Next(path.next().copied(), end.distance))
     }
 }

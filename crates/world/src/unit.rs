@@ -1616,8 +1616,9 @@ impl World {
         // until something leaves the map: what a unit of the player found
         // from this square, the next one need not look for.
         let now = (self.time, self.departures);
-        if let Some(squares) = self.pl(p).looked_around.at(now, here) {
-            for s in squares.to_vec() {
+        let looked = self.pl(p).looked_around.at(now, here);
+        if let Some(squares) = looked.map(<[_]>::to_vec) {
+            for s in squares {
                 if self.attack_best_on(id, p, s)? {
                     break;
                 }

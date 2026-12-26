@@ -66,10 +66,9 @@ fn a_computer_looks_for_a_meadow_where_it_remembers_it() {
     copy.place = Some(Place::Square(a1));
     let snapshot = Arc::new(copy);
     let time_stamp = w.time;
-    w.plm(p).memory.insert(
-        far,
-        Remembrance::new(time_stamp, Arc::clone(&snapshot)),
-    );
+    w.plm(p)
+        .memory
+        .insert(far, Remembrance::new(time_stamp, Arc::clone(&snapshot)));
     let remembered = Mark::of(Target::Memory(MemoryRef { owner: p, snapshot }));
     let candidates = [Mark::of(Target::Entity(near)), remembered];
     let first = w.door(p).remove_far_candidates(&candidates, a1, 1);
@@ -143,10 +142,9 @@ starting_units townhall peasant
     w.cancel_all_orders(workers[0], true);
     let time_stamp = w.time;
     let snapshot = Arc::new(w.e(wall).clone());
-    w.plm(c).memory.insert(
-        wall,
-        Remembrance::new(time_stamp, snapshot),
-    );
+    w.plm(c)
+        .memory
+        .insert(wall, Remembrance::new(time_stamp, snapshot));
     w.door(c).defensive_routine().unwrap();
     assert_eq!(orders(&w, workers[0]), Vec::<Vec<String>>::new());
 }
@@ -251,10 +249,9 @@ fn forests_between_b1_and_c1(seen: bool) -> (World, PlayerId) {
                 if seen && here == b1 {
                     let time_stamp = w.time;
                     let snapshot = Arc::new(w.e(e).clone());
-                    w.plm(p).memory.insert(
-                        e,
-                        Remembrance::new(time_stamp, snapshot),
-                    );
+                    w.plm(p)
+                        .memory
+                        .insert(e, Remembrance::new(time_stamp, snapshot));
                 }
             }
         }
@@ -377,10 +374,9 @@ fn the_door_tells_no_more_of_a_thing_than_a_player_is_told() {
     let mut copy = w.e(gone).clone();
     copy.place = Some(Place::Square(a1));
     let time_stamp = w.time;
-    w.plm(p).memory.insert(
-        gone,
-        Remembrance::new(time_stamp, Arc::new(copy)),
-    );
+    w.plm(p)
+        .memory
+        .insert(gone, Remembrance::new(time_stamp, Arc::new(copy)));
     for id in perceived.into_iter().chain([gone]) {
         let k = match w.pl(p).memory.get(&id) {
             Some(r) => KnownEntity::of(&w, p, &r.snapshot, Some(r.time_stamp)),
