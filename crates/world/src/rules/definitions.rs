@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::words::{decimal, not_negative, one, whole};
+use super::words::{decimal_or_inf, not_negative, one, whole};
 use super::{
     MAX_ANCESTORS, MAX_DEFINITIONS, MAX_INHERITED_PROPERTIES, MAX_NAME_CHARS,
     MAX_NB_OF_RESOURCE_TYPES, MAX_PARENTS, MAX_PROPERTIES,
@@ -33,6 +33,12 @@ impl Mistakes {
     fn add_unread(&mut self, line: usize, what: impl FnOnce() -> String) {
         self.unread = Some(self.unread.map_or(line, |first| first.min(line)));
         self.add(line, what);
+    }
+
+    /// Whether the line already has a mistake, so that a line that many
+    /// classes inherit is read once.
+    pub fn has(&self, line: usize) -> bool {
+        self.by_line.contains_key(&line)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -103,7 +109,7 @@ impl Parameters {
             }
             "minimal_damage" => {
                 let w = one(words)?;
-                self.minimal_damage = not_negative(w, decimal(w)?)?;
+                self.minimal_damage = not_negative(w, decimal_or_inf(w)?)?;
             }
             _ => return Err("parameters have no such property".to_owned()),
         }
@@ -120,9 +126,13 @@ pub(super) struct Property {
     pub words: Vec<String>,
     /// The line it was last set on.
     pub line: usize,
+    /// The number of the file that holds the line.
+    pub file: usize,
+    /// The line of the `def` it is under.
+    pub opened: usize,
     /// How many resource types the rules had on that line. A later layer
     /// can add one, as the original's map `jl4` adds stone: a cost written
-    /// before that is still complete. None can take one away.
+    /// before that is still complete.
     pub resource_types: usize,
 }
 
@@ -132,6 +142,8 @@ pub(super) struct Definition {
     pub name: String,
     /// The line that last opened it.
     pub line: usize,
+    /// The number of the file that holds the line.
+    pub file: usize,
     /// Its own, then those it inherits, shared with the parent: hostile
     /// rules can give long ones to many children.
     pub properties: Vec<Rc<Property>>,
@@ -258,7 +270,7 @@ impl Definitions {
                             });
                             Open::Mistaken
                         }
-                        Ok(name) => d.open(name, line)?,
+                        Ok(name) => d.open(name, line, here)?,
                         Err(e) => {
                             mistakes.add_unread(line, || format!("error in def: {e}"));
                             Open::Mistaken
@@ -276,6 +288,8 @@ impl Definitions {
                         name: property.to_owned(),
                         words: rest.to_vec(),
                         line,
+                        file: here,
+                        opened: class.map_or(0, |c| c.line),
                         resource_types: d.parameters.resource_types,
                     };
                     match open {
@@ -301,7 +315,7 @@ impl Definitions {
                 }
             }
         }
-        for &line in source.unfinished.iter().filter(|&&l| l > cleared_at) {
+        for &line in source.unfinished.iter().filter(|&&l| l >= cleared_at) {
             mistakes.add_unread(line, || {
                 "a backslash ends the last line of the file".to_owned()
             });
@@ -311,7 +325,7 @@ impl Definitions {
         Ok(d)
     }
 
-    fn open(&mut self, name: &str, line: usize) -> Result<Open, String> {
+    fn open(&mut self, name: &str, line: usize, file: usize) -> Result<Open, String> {
         if name == "parameters" {
             self.given.name = name.to_owned();
             self.given.line = line;
@@ -320,6 +334,7 @@ impl Definitions {
         if let Some(i) = self.index(name) {
             if let Some(class) = self.classes.get_mut(i) {
                 class.line = line;
+                class.file = file;
             }
             return Ok(Open::Class(i));
         }
@@ -329,6 +344,7 @@ impl Definitions {
         self.classes.push(Definition {
             name: name.to_owned(),
             line,
+            file,
             ..Definition::default()
         });
         Ok(Open::Class(self.classes.len().saturating_sub(1)))
@@ -398,7 +414,10 @@ impl Definitions {
             let given = class.properties.iter().chain(&class.replaced);
             for is_a in given.filter(|p| p.name == "is_a") {
                 if let Some(p) = is_a.words.iter().find(|p| !names.contains(p.as_str())) {
-                    is_a.mistake(&format!("{p} doesn't exist"), mistakes);
+                    // What nothing derives from any more may be above it.
+                    mistakes.add_unread(is_a.line, || {
+                        format!("error in {}.is_a: {p} doesn't exist", is_a.class)
+                    });
                 }
             }
         }

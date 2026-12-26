@@ -124,14 +124,7 @@ fn a_record_of_another_version_or_damaged_is_refused_with_the_reason() {
         1,
     );
     assert_ne!(other, text);
-    // Rules that an earlier version took, and this one refuses.
-    let old_rules = text.replacen("\\ndef peasant\\n", "\\ndef peasant\\nhp_max fourty\\n", 1);
-    assert_ne!(old_rules, text);
     let cases = [
-        (
-            old_rules.as_bytes(),
-            "cannot load , made by another version of the game",
-        ),
         (
             other.as_bytes(),
             "cannot load , made by another version of the game",

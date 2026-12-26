@@ -244,7 +244,7 @@ The game checks the names when it loads the files:
   - A value that is missing, is not a number, is below 0, or is one too many. Only `armor`, `mana_start`, a bonus, and a value of `damage_vs` or `armor_vs` can be below 0. `splash` and `special_range` take only 1: to have neither, leave the line out.
   - A property given twice in the same definition. A mod can still define a unit of the game again, to change some of its properties.
   - A property before the first `def` of its file.
-  - A `cost` or a `storage_bonus` that does not give one amount for each type of resource, and an `nb_of_resource_types` lower than that of the rules it changes.
+  - A `cost` or a `storage_bonus` that does not give one amount for each type of resource, and an `nb_of_resource_types` lower than the number that the lines above it use.
   - A faction's unit or building that does not exist.
   - A definition with properties but no `class`, unless another one names it in `is_a`. This is usually a typing mistake in the name of the unit to change.
 

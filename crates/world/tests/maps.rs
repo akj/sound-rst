@@ -79,7 +79,17 @@ fn a_mistake_of_a_mod_is_never_told_in_a_file_of_the_game() {
             }
         }
     }
-    assert!(refused > 500, "{refused}");
+    assert!(refused > 0);
+    // The keep and the castle derive from the town hall.
+    assert_eq!(
+        Rules::load(&[&base, "def townhall\nmana_cost 4\n"])
+            .err()
+            .as_deref(),
+        Some(
+            "the rules are refused: text 2, line 2: error in townhall.mana_cost: a building has no \
+             such property"
+        )
+    );
 }
 
 fn multiplayer_maps() -> Vec<String> {

@@ -147,20 +147,6 @@ pub fn load_game(cx: &mut Client, path: &Path) -> Result<(), Exit> {
     }
 }
 
-/// Why a game cannot be played again. One that cannot be built any more was
-/// made by a version of the game that took its rules or its map.
-pub(crate) fn cannot_replay_msg(e: &ReplayError) -> Msg {
-    match e {
-        ReplayError::Build(_) => [
-            msg(Phrase::CannotLoad),
-            comma(),
-            msg(Phrase::AnotherVersion),
-        ]
-        .concat(),
-        _ => cannot_load_msg(),
-    }
-}
-
 /// Says that the save cannot be loaded because it is damaged.
 pub(crate) fn cannot_load(cx: &mut Client) -> Result<(), Exit> {
     cx.voice.item(&cannot_load_msg());
@@ -223,7 +209,7 @@ pub fn replayed(
 /// The host of a record, replayed: "loading", then how far it has got
 /// every few seconds. Nothing of the game replayed is said or played.
 /// Escape gives up ("loading stopped"); a record the game cannot replay is
-/// said to be damaged, or of another version. Closing the window stops it too.
+/// said to be damaged. Closing the window stops it too.
 fn replay_with_progress(cx: &mut Client, record: &Record) -> Result<Option<Host>, Exit> {
     cx.voice.item(&msg(Phrase::Loading));
     let total = record.turns_run().max(1);
@@ -270,7 +256,7 @@ fn replay_with_progress(cx: &mut Client, record: &Record) -> Result<Option<Host>
         }
         Err(e) => {
             cx.log.warning(format!("cannot replay the saved game: {e}"));
-            cx.voice.item(&cannot_replay_msg(&e));
+            cx.voice.item(&cannot_load_msg());
             Ok(None)
         }
     }

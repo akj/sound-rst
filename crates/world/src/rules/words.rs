@@ -28,16 +28,21 @@ pub(super) fn whole(w: &str) -> Result<i64, String> {
 }
 
 /// A decimal, multiplied by [`PRECISION`], within
-/// [`crate::defs::MAX_NUMBER`]. `inf` is the largest whole number of one.
+/// [`crate::defs::MAX_NUMBER`].
 pub(super) fn decimal(w: &str) -> Result<i64, String> {
-    if w == "inf" {
-        return Ok(INFINITE);
-    }
     let n = to_int(w).map_err(|_| match is_number(w) {
         true => format!("{w} is too large"),
         false => format!("{w} is not a number"),
     })?;
     bounded(n).ok_or_else(|| format!("{w} is too large"))
+}
+
+/// The decimal of a property that takes one, which can be `inf`.
+pub(super) fn decimal_or_inf(w: &str) -> Result<i64, String> {
+    match w {
+        "inf" => Ok(INFINITE),
+        _ => decimal(w),
+    }
 }
 
 /// Whether `w` is a number, of any size.
