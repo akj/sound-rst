@@ -490,7 +490,7 @@ impl World {
     /// Whether something closes an exit of the square, on either side.
     fn is_beside_a_wall(&self, s: SquareId) -> bool {
         let exits = &self.square(s).exits;
-        exits.iter().any(|&x| !self.exit_blockers(x).is_empty())
+        exits.iter().any(|&x| self.exit_blockers(x).next().is_some())
     }
 
     pub(crate) fn update_perception_and_memory(&mut self, p: PlayerId) -> Res {
