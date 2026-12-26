@@ -778,6 +778,8 @@ where
                 Ok(()) => writing = false,
                 Err(e) => break End::Lost(e.to_string()),
             },
+            // Before what the server sends, of which there may be no end.
+            _ = events.closed() => break End::Abandoned,
             incoming = stream.next() => {
                 let received = match incoming {
                     Some(Ok(Message::Text(text))) => Some(Received::Text(text)),
@@ -803,7 +805,6 @@ where
                 outgoing.push_front(Message::Ping(Bytes::new()));
             }
             _ = tokio::time::sleep_until(heard + liveness.silence) => break End::Lost(SILENT.into()),
-            _ = events.closed() => break End::Abandoned,
         }
     };
     match end {
@@ -830,7 +831,107 @@ where
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use soundrts_protocol::{ContentHash, Login, MapBytes, MapData, MapFileName, PROTOCOL_VERSION};
+    use tokio::io::ReadBuf;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
     use super::*;
+
+    /// A server that has a ping ready at every read, and reads only the
+    /// first bytes the client writes. The client drops the connection when
+    /// a write has to wait.
+    struct OnlyPings {
+        reads_yet: usize,
+        client: Option<tokio_mpsc::Receiver<Received>>,
+    }
+
+    impl AsyncRead for OnlyPings {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            buf.put_slice(&[0x89, 0]);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for OnlyPings {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.reads_yet == 0 {
+                self.client = None;
+                return Poll::Pending;
+            }
+            let n = buf.len().min(self.reads_yet);
+            self.reads_yet -= n;
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_connection_dropped_while_a_message_waits_ends_though_the_server_never_pauses() {
+        let (out, out_rx) = tokio_mpsc::unbounded_channel();
+        let (events, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
+        let (connected, _connected_rx) = mpsc::channel();
+        out.send(Outgoing::Msg(ClientMsg::Map {
+            map: MapData {
+                file_name: MapFileName::new("large.zip").unwrap(),
+                bytes: MapBytes::new(vec![7; 100_000]).unwrap(),
+            },
+        }))
+        .unwrap();
+        let (ended_tx, ended) = mpsc::channel();
+        // On a thread, as it would never end if the connection did not.
+        std::thread::spawn(move || {
+            let dialer = Dialer {
+                address: ServerAddress::parse("127.0.0.1").unwrap(),
+                trust: Trust::built_in(),
+                hello: ClientMsg::Hello {
+                    protocol: PROTOCOL_VERSION,
+                    login: Login::new("andrew").unwrap(),
+                    content: ContentHash::new("x").unwrap(),
+                },
+                timeout: Duration::from_secs(60),
+                liveness: Liveness::default(),
+            };
+            let server = OnlyPings {
+                reads_yet: 20_000,
+                client: Some(events_rx),
+            };
+            let channels = Channels {
+                out: out_rx,
+                events,
+                connected,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(session(
+                async { Ok(WebSocketStream::from_raw_socket(server, Role::Client, None).await) },
+                &dialer,
+                channels,
+            ));
+            let _ = ended_tx.send(());
+        });
+        assert_eq!(ended.recv_timeout(Duration::from_secs(20)), Ok(()));
+    }
 
     /// The address as text, once read: `None` if it is not one.
     fn read(text: &str) -> Option<String> {

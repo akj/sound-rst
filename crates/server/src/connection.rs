@@ -81,11 +81,16 @@ const MAX_QUEUED_BYTES: usize = 1024 * 1024;
 /// A host sends one map, when the server asks for it.
 const MAX_QUEUED_MAP_BYTES: usize = MAX_MESSAGE_BYTES;
 
-/// How much an unfinished message must grow within the silence limit, which
-/// is 26 kbit/s with the usual one. Else a client that answers pings, and
-/// never finishes a message, would hold the server's memory for it for as
-/// long as it stays.
+/// How much an unfinished message must grow within the silence limit: a
+/// link of about 32 kbit/s with the usual one. Else a client that answers
+/// pings, and never finishes a message, would hold the server's memory for
+/// it for as long as it stays.
 const MIN_GROWTH: u64 = 64 * 1024;
+
+/// The most bytes an unfinished message may take on the wire, its frames'
+/// headers included: far more than the largest message needs. Without it a
+/// message could grow without end, in headers alone.
+const MAX_UNFINISHED_BYTES: u64 = 2 * MAX_MESSAGE_BYTES as u64;
 
 /// The bytes the WebSocket reads ahead. An unfinished message no larger
 /// than this is let be: it costs no more than an idle client, and cannot be
@@ -424,6 +429,10 @@ pub(crate) async fn serve(
                     break;
                 }
                 let unfinished = ws.get_ref().received.saturating_sub(settled);
+                if unfinished > MAX_UNFINISHED_BYTES {
+                    warn!(conn, unfinished, "a message without end; disconnecting");
+                    break;
+                }
                 if unfinished <= READ_AHEAD as u64 || unfinished >= grew.1 + MIN_GROWTH {
                     grew = (Instant::now(), unfinished);
                 } else if grew.0.elapsed() >= timeouts.silence {

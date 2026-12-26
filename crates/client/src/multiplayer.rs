@@ -40,10 +40,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long to wait for servers of the local network to answer.
 const DISCOVERY_WAIT: Duration = Duration::from_millis(500);
 
-/// How long a watcher who joins a game that runs waits for its map, in
-/// seconds.
-const MAP_WAIT: f64 = 30.0;
-
 /// The multiplayer menu of the main menu: a server from a list, a server
 /// by its address, or a server of one's own.
 pub fn multiplayer_menu(cx: &mut Client) -> Result<(), Exit> {
@@ -877,23 +873,26 @@ pub fn game_texts(cx: &mut Client, map: &Map) -> Option<GameTexts> {
 
 /// Plays or watches the game the server started, from the room's map. A
 /// game whose map is missing is left. A watcher who joins a game that runs
-/// may still be downloading its map: the game waits for it, while its
-/// turns wait to be taken.
+/// may still be downloading its map: a menu waits for it, from which they
+/// can leave the game, while its turns wait to be taken.
 fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
-    let deadline = cx.clock.now() + MAP_WAIT;
-    loop {
-        net::pump(cx);
+    let build = |_: &mut Client| {
+        let leave = [msg(Phrase::QuitMenuItem), msg(Phrase::LeaveThisGame)].concat();
+        Menu::new(
+            msg(Phrase::Downloading),
+            vec![Choice::new(leave, Action::CloseMenu)],
+        )
+    };
+    let stop = |cx: &Client| {
         let n = net_ref(cx);
-        let waiting = n.closed.is_none()
-            && n.room
+        n.closed.is_some()
+            || !n
+                .room
                 .as_ref()
-                .is_some_and(|r| matches!(r.map, MapState::Downloading));
-        if !waiting || cx.clock.now() > deadline {
-            break;
-        }
-        cx.voice.update();
-        cx.clock.sleep(0.01);
-    }
+                .is_some_and(|r| matches!(r.map, MapState::Downloading))
+    };
+    net::pump(cx);
+    let left = run_live(cx, &build, &stop)?;
     let room_map = net_ref(cx)
         .room
         .as_ref()
@@ -901,6 +900,11 @@ fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
         .filter(|m| m.hash().as_ref() == Some(&seated.map.hash));
     let map = room_map.or_else(|| cx.res.find_multiplayer_map(&seated.map.hash));
     let result = match map {
+        _ if left => {
+            net::leave_game(cx);
+            cx.voice.menu(&msg(Phrase::MakeASelectionReminder));
+            Ok(())
+        }
         Some(map) => session::play_on_server(cx, &map, &seated),
         None => {
             cx.log.warning("cannot play the game: no map");

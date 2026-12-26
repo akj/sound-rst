@@ -7,6 +7,7 @@
 use soundrts::clock::Clock;
 use soundrts::config::Config;
 use soundrts::input::{Key, Mods};
+use soundrts::mapfile::Map;
 use soundrts::multiplayer::play_on;
 use soundrts::testkit::{FakeServer, FakeStream, Harness, LiveKeys, Script, TestGame, snapshot};
 use soundrts_protocol::game::{MAX_FRAME_BYTES, SeatFrame, encode_frame};
@@ -605,6 +606,66 @@ fn a_game_on_a_map_the_player_does_not_have_is_left() {
         said.contains(&"<ui/beep> this game cannot start here".to_owned()),
         "{said:#?}"
     );
+}
+
+/// Andrew joins, to watch it, a game on a map he does not have, and gets his
+/// seat at 20 s; the map comes at `map_comes`.
+fn watching_before_the_map_comes(
+    script: Script,
+    map_comes: Option<f64>,
+) -> (Vec<String>, Vec<ClientMsg>) {
+    let (h, server) = on_fake_server(script, config("andrew"), |h, s| {
+        let shipped = h.multiplayer_map("jl1").data().unwrap();
+        let mut bytes = shipped.bytes.into_vec();
+        bytes.extend_from_slice(b"\n; not the one shipped\n");
+        let own = Map::from_bytes(bytes, "own.txt").unwrap();
+        let info = own.info().unwrap();
+        let slots = vec![slot(human("bob"), 1, true), two_slots().remove(1)];
+        let mut state = room_state(&info, slots.clone());
+        state.host = login("bob");
+        state.watchers = vec![login("andrew")];
+        s.at(20.0, room(RoomChange::Entered, &state));
+        let stream = FakeStream::new(h, "jl1", &slots, 0, 1).watching();
+        for frame in stream.opening(info, Speed::Normal) {
+            s.frame_at(20.0, frame);
+        }
+        if let Some(t) = map_comes {
+            let map = own.data().unwrap();
+            s.at(t, ServerMsg::Map { map });
+        }
+    });
+    (said(&h), server.sent())
+}
+
+#[test]
+fn a_watcher_waits_as_long_as_it_takes_for_the_map_of_a_game_that_runs() {
+    let script = Script::new().at(320.0).tap(Key::LShift);
+    let (said, _) = watching_before_the_map_comes(script, Some(300.0));
+    assert_eq!(
+        from(&said, "Downloading...")[..2],
+        ["Downloading...", "watching bob"],
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn escape_leaves_a_game_whose_map_is_still_coming() {
+    let script = Script::new()
+        .at(100.0)
+        .tap(Key::Escape)
+        .at(120.0)
+        .tap(Key::LShift);
+    let (said, sent) = watching_before_the_map_comes(script, None);
+    assert_eq!(
+        from(&said, "Downloading..."),
+        [
+            "Downloading...",
+            "quit, leave this game",
+            "please make a selection",
+        ],
+        "{said:#?}"
+    );
+    assert_eq!(sent.last(), Some(&ClientMsg::LeaveGame));
 }
 
 /// `rules` with the peasant's definition moved after the footman's: the
