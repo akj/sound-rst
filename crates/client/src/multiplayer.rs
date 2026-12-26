@@ -8,7 +8,7 @@
 //! server interrupts them (see [`crate::net`]).
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ use crate::client::Client;
 use crate::config::DEFAULT_LOGIN;
 use crate::input::{Event, InputPoint, Key};
 use crate::mainmenu::modify_login;
-use crate::mapfile::Map;
+use crate::mapfile::{Map, name_of, title_of};
 use crate::menu::{Action, Choice, Exit, Flow, Menu, input_string, string_to_msg};
 use crate::net::conn::{self, BadCertificate, ConnectError, Connection, ServerAddress, Transport};
 use crate::net::lobby::{
@@ -518,16 +518,23 @@ fn watch(room: soundrts_protocol::RoomId) -> Action {
 
 fn build_lobby(cx: &mut Client, favorite: Option<&ListedServer>) -> Menu {
     let rooms = net_ref(cx).lobby.rooms.iter();
-    let maps: HashSet<MapInfo> = rooms.map(|r| r.map.clone()).collect();
-    let titles: HashMap<MapInfo, Msg> = maps
-        .into_iter()
-        .map(|info| {
-            let map = cx.res.map_with_words_for(&info);
-            let title = cx.res.room_title(&info, map.as_deref());
-            (info, title)
-        })
-        .collect();
-    let title = |r: &RoomSummary| titles.get(&r.map).cloned().unwrap_or_default();
+    let maps: Vec<MapInfo> = rooms.map(|r| r.map.clone()).collect();
+    // The words of each map of the player are read once, however many rooms
+    // the server lists on it.
+    let mut titles: HashMap<_, Msg> = HashMap::new();
+    for info in maps {
+        titles
+            .entry((info.hash.clone(), info.title.clone()))
+            .or_insert_with(|| {
+                let map = cx.res.map_with_words_for(&info);
+                cx.res.room_title(&info, map.as_deref()).split_off(1)
+            });
+    }
+    let title = |r: &RoomSummary| {
+        let words = titles.get(&(r.map.hash.clone(), r.map.title.clone()));
+        let words = words.cloned().unwrap_or_default();
+        [vec![name_of(&r.map)], words].concat()
+    };
     let net = net_ref(cx);
     let mut choices = Vec::new();
     for i in &net.invitations {
@@ -926,7 +933,9 @@ fn build_room(cx: &mut Client, factions: &[String]) -> Menu {
         [msg(Phrase::QuitMenuItem), msg(Phrase::LeaveThisGame)].concat(),
         Action::CloseMenu,
     ));
-    Menu::new(room.title(&cx.res), choices)
+    // Entering the room said the title. It never changes here: a new one
+    // would cut off the item being said.
+    Menu::new(title_of(&room.state.map), choices)
 }
 
 /// Asks the server to start the room's game: the room's host only. The

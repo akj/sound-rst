@@ -623,7 +623,6 @@ impl Resources {
         if !info.title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
             return None;
         }
-        // The hash comes last: it takes the whole file of the map.
         self.multiplayer_maps().into_iter().find(|m| {
             m.resources.as_ref().is_some_and(|p| p.isdir(TEXT_FOLDER))
                 && m.named_title() == info.title

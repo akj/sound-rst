@@ -9,7 +9,7 @@
 )]
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use soundrts_protocol::{MAX_TITLE_PARTS, MapData, MapFileName, MapHash, MapInfo};
 use soundrts_world::msg::{Msg, MsgPart};
@@ -44,14 +44,19 @@ pub struct Map {
     /// The bytes of the map file; `None` for a folder, which cannot be sent
     /// to other players.
     pub bytes: Option<Arc<Vec<u8>>>,
+    /// The hash of `bytes`, once it was asked for.
+    hash: OnceLock<MapHash>,
 }
 
 /// The title of a map from what a host said of it: its name, said as
 /// written, then what its `title` line names.
 pub fn title_of(info: &MapInfo) -> Msg {
-    let mut title = vec![MsgPart::literal(name_from_path(info.file_name.as_str()))];
-    title.extend(info.title.iter().cloned());
-    title
+    [vec![name_of(info)], info.title.clone()].concat()
+}
+
+/// The name of a map from what a host said of it, said as written.
+pub fn name_of(info: &MapInfo) -> MsgPart {
+    MsgPart::literal(name_from_path(info.file_name.as_str()))
 }
 
 /// The map name from a file name.
@@ -112,7 +117,8 @@ impl Map {
 
     /// The SHA-256 of the map file; `None` for a folder.
     pub fn hash(&self) -> Option<MapHash> {
-        self.bytes.as_deref().map(|b| MapHash::of(b))
+        let bytes = self.bytes.as_deref()?;
+        Some(self.hash.get_or_init(|| MapHash::of(bytes)).clone())
     }
 
     /// The file name other players get: the name and the extension.
@@ -196,6 +202,7 @@ impl Map {
             downloaded: false,
             file_name: String::new(),
             bytes: None,
+            hash: OnceLock::new(),
         }
     }
 }

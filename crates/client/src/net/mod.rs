@@ -533,7 +533,13 @@ impl Net {
         if cx.res.find_multiplayer_map(&hash).is_none() {
             save_downloaded_map(cx, &file_name, &hash, &bytes);
         }
+        // The map can have words that its title lacked until now.
+        let before = room.title(&cx.res);
         room.map = MapState::Ready(map);
+        let title = room.title(&cx.res);
+        if title != before {
+            cx.news(News::new(Category::System, title));
+        }
     }
 }
 

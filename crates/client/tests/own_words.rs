@@ -353,3 +353,41 @@ fn the_map_chosen_last_is_found_again_in_another_language() {
     let _ = soundrts::singleplayer::training_menu(&mut h.client);
     assert_eq!(h.said_since(0)[1], "<event/healed> xisle L'île de Skye ,");
 }
+
+/// The title is news, so that it cuts nothing off.
+#[test]
+fn a_map_that_arrives_brings_the_words_of_its_title() {
+    let title = format!("title my_isle\n{MAP}");
+    let words = ("text/en.txt", "my_isle = The Isle of Skye\n");
+    let bytes = zipped(&[("map.txt", &title), words]);
+    let map = Map::from_bytes(bytes, "isle.zip").unwrap();
+    let mut h = Harness::new("en", Script::new().at(60.0).tap(Key::LShift));
+    let (server, conn) = FakeServer::new(h.clock.clone());
+    let content = h.client.res.content_hash();
+    let room = RoomState {
+        id: RoomId(1),
+        host: Login::new("bob").unwrap(),
+        map: map.info().unwrap(),
+        speed: Speed::Normal,
+        open: true,
+        content: ContentHash::new(content.as_str()).unwrap(),
+        takes_watchers: true,
+        watchers: Vec::new(),
+        slots: Vec::new(),
+    };
+    let change = RoomChange::Entered;
+    server.at(10.0, ServerMsg::Room { change, room });
+    let map = map.data().unwrap();
+    server.at(30.0, ServerMsg::Map { map });
+    let lobby = snapshot("andrew", &["bob"]);
+    let redial = server.redial();
+    let _ = soundrts::multiplayer::play_on(&mut h.client, conn, lobby, content, None, redial);
+    assert_eq!(
+        h.said_since(2),
+        [
+            "Downloading...",
+            "isle , watchers welcome",
+            "isle The Isle of Skye"
+        ]
+    );
+}
