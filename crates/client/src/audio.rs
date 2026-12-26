@@ -7,8 +7,11 @@
 
 use std::f64::consts::PI;
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::time::Duration;
 
 /// The most frames (a sample for each channel) a sound may decode to:
 /// five minutes at 48 kHz. A longer sound is refused. The original's
@@ -18,17 +21,27 @@ pub const MAX_SOUND_FRAMES: usize = 5 * 60 * 48_000;
 /// The volume of each speaker for a sound "in front of you" (about 0.7).
 pub const DEFAULT_VOLUME: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
-/// A decoded sound, as stereo samples at the file's sample rate.
+/// The frames in a piece of a sound: about 0.7 seconds at 44100 Hz.
+const PIECE_FRAMES: usize = 1 << 15;
+
+/// A sound, as stereo frames at the file's sample rate. Its first piece is
+/// there as soon as the sound is. The rest of a longer one arrives piece by
+/// piece, from its [`Decoding`], while it plays.
 pub struct SoundBuffer {
     /// The sound's name: the file name without `.ogg`.
     pub key: String,
     /// The package layer it came from ("default" for the base package).
     pub mod_name: String,
-    /// Interleaved left and right samples.
-    pub samples: Arc<[f32]>,
+    /// [`PIECE_FRAMES`] frames each, but for the last one.
+    pieces: Box<[OnceLock<Box<[Frame]>>]>,
+    frames: AtomicUsize,
     pub sample_rate: u32,
     volume: AtomicU32,
+    refusal: OnceLock<String>,
 }
+
+/// The left and the right sample of a moment.
+pub type Frame = [f32; 2];
 
 /// A sound as the game holds it. Two handles are the same sound only if
 /// they point to the same buffer.
@@ -40,7 +53,30 @@ impl fmt::Debug for SoundBuffer {
     }
 }
 
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
 impl SoundBuffer {
+    /// A sound of `frames` frames, none of them there yet.
+    fn empty(key: &str, mod_name: &str, frames: usize, sample_rate: u32, volume: f64) -> Self {
+        SoundBuffer {
+            key: key.to_owned(),
+            mod_name: mod_name.to_owned(),
+            pieces: (0..frames.div_ceil(PIECE_FRAMES))
+                .map(|_| OnceLock::new())
+                .collect(),
+            frames: AtomicUsize::new(frames),
+            sample_rate: sample_rate.max(1),
+            volume: AtomicU32::new((volume as f32).to_bits()),
+            refusal: OnceLock::new(),
+        }
+    }
+
+    /// A sound from interleaved left and right samples.
     pub fn new(
         key: &str,
         mod_name: &str,
@@ -48,70 +84,74 @@ impl SoundBuffer {
         sample_rate: u32,
         volume: f64,
     ) -> Self {
-        SoundBuffer {
-            key: key.to_owned(),
-            mod_name: mod_name.to_owned(),
-            samples: samples.into(),
-            sample_rate: sample_rate.max(1),
-            volume: AtomicU32::new((volume as f32).to_bits()),
+        let frames = samples.as_chunks::<2>().0;
+        let sound = SoundBuffer::empty(key, mod_name, frames.len(), sample_rate, volume);
+        for (piece, frames) in sound.pieces.iter().zip(frames.chunks(PIECE_FRAMES)) {
+            let _ = piece.set(frames.into());
         }
+        sound
     }
 
-    /// Decodes an Ogg Vorbis file. Mono becomes two equal channels; beyond
+    /// Opens an Ogg Vorbis file: the sound, ready to play, and what is left
+    /// to decode of it, if anything. Mono becomes two equal channels; beyond
     /// two channels, the first two are kept. The sound ends where the
     /// stream says it ends (its last granule position), not at the end of
     /// the last decoded block. A sound longer than [`MAX_SOUND_FRAMES`] is
     /// refused, without decoding more than that, and so is a file the
-    /// decoder fails on, even by panicking.
-    pub fn decode(bytes: Vec<u8>, key: &str, mod_name: &str, volume: f64) -> Result<Self, String> {
-        std::panic::catch_unwind(|| {
-            Self::decode_within(bytes, key, mod_name, volume, MAX_SOUND_FRAMES)
-        })
-        .unwrap_or_else(|_| Err("the decoder failed on this file".to_owned()))
+    /// decoder fails on, even by panicking. What shows only in the rest of
+    /// the file refuses the sound then (see [`SoundBuffer::refusal`]).
+    pub fn open(
+        bytes: Vec<u8>,
+        key: &str,
+        mod_name: &str,
+        volume: f64,
+    ) -> Result<(Sound, Option<Decoding>), String> {
+        Self::open_within(bytes, key, mod_name, volume, MAX_SOUND_FRAMES)
     }
 
-    #[deny(
-        clippy::unwrap_used,
-        clippy::expect_used,
-        clippy::indexing_slicing,
-        clippy::string_slice,
-        clippy::arithmetic_side_effects
-    )]
-    fn decode_within(
+    /// As [`SoundBuffer::open`], decoded whole.
+    pub fn decode(bytes: Vec<u8>, key: &str, mod_name: &str, volume: f64) -> Result<Sound, String> {
+        let (sound, rest) = Self::open(bytes, key, mod_name, volume)?;
+        if let Some(rest) = rest {
+            rest.finish();
+        }
+        sound.refusal().map_or(Ok(sound.clone()), |e| Err(e.into()))
+    }
+
+    pub(crate) fn open_within(
         bytes: Vec<u8>,
         key: &str,
         mod_name: &str,
         volume: f64,
         max_frames: usize,
-    ) -> Result<Self, String> {
-        let end = last_granule_position(&bytes);
-        let decoder =
-            rodio::Decoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
-        let channels = usize::from(rodio::Source::channels(&decoder).get());
+    ) -> Result<(Sound, Option<Decoding>), String> {
+        let end = last_granule_position(&bytes)
+            .and_then(|e| usize::try_from(e).ok())
+            .filter(|&e| e <= max_frames);
+        let decoder = catch_unwind(|| rodio::Decoder::new(Cursor::new(bytes)))
+            .map_err(|_| DECODER_FAILED.to_owned())?
+            .map_err(|e| e.to_string())?;
         let rate = rodio::Source::sample_rate(&decoder).get();
-        let mut samples: Vec<f32> = Vec::new();
-        let mut frame: Vec<f32> = Vec::with_capacity(channels);
-        for s in decoder {
-            frame.push(s);
-            if frame.len() < channels {
-                continue;
+        let frames = end.unwrap_or(max_frames);
+        let sound = Arc::new(Self::empty(key, mod_name, frames, rate, volume));
+        let mut rest = Decoding {
+            channels: usize::from(rodio::Source::channels(&decoder).get()),
+            decoder,
+            sound: Arc::downgrade(&sound),
+            decoded: 0,
+            max_frames,
+        };
+        let mut more = rest.decode_piece();
+        if end.is_none() {
+            // Its length is known only once it is decoded.
+            while more {
+                more = rest.decode_piece();
             }
-            if samples.len() >= max_frames.saturating_mul(2) {
-                return Err(format!(
-                    "longer than {max_frames} frames, the most a sound may have"
-                ));
-            }
-            match frame.as_slice() {
-                [mono] => samples.extend([*mono, *mono]),
-                [left, right, ..] => samples.extend([*left, *right]),
-                [] => {}
-            }
-            frame.clear();
         }
-        if let Some(frames) = end.and_then(|e| usize::try_from(e).ok()) {
-            samples.truncate(frames.saturating_mul(2));
+        match sound.refusal() {
+            Some(e) => Err(e.to_owned()),
+            None => Ok((sound, more.then_some(rest))),
         }
-        Ok(SoundBuffer::new(key, mod_name, samples, rate, volume))
     }
 
     /// The sound's own volume, from the parameters, between 0 and 1.
@@ -124,9 +164,158 @@ impl SoundBuffer {
             .store((volume.clamp(0.0, 1.0) as f32).to_bits(), Ordering::Relaxed);
     }
 
+    /// The length in frames.
+    pub fn frames(&self) -> usize {
+        self.frames.load(Ordering::Acquire)
+    }
+
     /// The length in seconds.
     pub fn duration(&self) -> f64 {
-        (self.samples.len() / 2) as f64 / f64::from(self.sample_rate)
+        self.frames() as f64 / f64::from(self.sample_rate)
+    }
+
+    /// A frame, or `None` if it is not decoded yet or past the end. This
+    /// neither allocates nor waits.
+    pub fn frame(&self, n: usize) -> Option<Frame> {
+        let piece = self.pieces.get(n / PIECE_FRAMES)?.get()?;
+        piece.get(n % PIECE_FRAMES).copied()
+    }
+
+    /// Why the sound must not be played again: what was found wrong with
+    /// its file after its first piece. Such a sound has no frames.
+    pub fn refusal(&self) -> Option<&str> {
+        self.refusal.get().map(String::as_str)
+    }
+}
+
+const DECODER_FAILED: &str = "the decoder failed on this file";
+
+/// What is left to decode of a sound. It does not keep the sound: once
+/// nothing else holds the sound, there is nothing left to do.
+pub struct Decoding {
+    decoder: rodio::Decoder<Cursor<Vec<u8>>>,
+    channels: usize,
+    sound: Weak<SoundBuffer>,
+    /// The frames decoded so far, those past the sound's end included.
+    decoded: usize,
+    max_frames: usize,
+}
+
+#[deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects
+)]
+impl Decoding {
+    /// Decodes the next piece into the sound. Whether there is more to do.
+    pub fn decode_piece(&mut self) -> bool {
+        let Some(sound) = self.sound.upgrade() else {
+            return false;
+        };
+        let start = self.decoded;
+        let end = sound.frames();
+        let piece = catch_unwind(AssertUnwindSafe(|| self.next_piece()))
+            .unwrap_or_else(|_| Err(DECODER_FAILED.to_owned()));
+        match piece {
+            Ok(mut piece) => {
+                let more = piece.len() == PIECE_FRAMES;
+                piece.truncate(end.saturating_sub(start));
+                if let Some(place) = sound.pieces.get(start / PIECE_FRAMES) {
+                    let _ = place.set(piece.into());
+                }
+                if !more {
+                    // The file may hold less than it says.
+                    sound.frames.store(end.min(self.decoded), Ordering::Release);
+                }
+                more
+            }
+            Err(e) => {
+                let _ = sound.refusal.set(e);
+                sound.frames.store(0, Ordering::Release);
+                false
+            }
+        }
+    }
+
+    /// The next [`PIECE_FRAMES`] frames of the file; fewer at its end.
+    fn next_piece(&mut self) -> Result<Vec<Frame>, String> {
+        let mut piece = Vec::with_capacity(PIECE_FRAMES);
+        while piece.len() < PIECE_FRAMES {
+            let Some(left) = self.decoder.next() else {
+                break;
+            };
+            let mut right = left;
+            for channel in 1..self.channels {
+                let Some(sample) = self.decoder.next() else {
+                    return Ok(piece);
+                };
+                if channel == 1 {
+                    right = sample;
+                }
+            }
+            if self.decoded >= self.max_frames {
+                return Err(format!(
+                    "longer than {} frames, the most a sound may have",
+                    self.max_frames
+                ));
+            }
+            self.decoded = self.decoded.saturating_add(1);
+            piece.push([left, right]);
+        }
+        Ok(piece)
+    }
+
+    /// Decodes all that is left.
+    pub fn finish(mut self) {
+        while self.decode_piece() {}
+    }
+}
+
+/// How long the decoder thread rests before each piece, so that it never
+/// takes a slow computer's only core from the game for long. A piece plays
+/// for a hundred times as long.
+const REST: Duration = Duration::from_millis(5);
+
+/// The thread that decodes the rest of the sounds that have started. It
+/// ends once this is dropped and nothing holds those sounds.
+pub struct DecoderThread(pub(crate) mpsc::Sender<Decoding>);
+
+impl DecoderThread {
+    pub fn spawn() -> DecoderThread {
+        let (started, received) = mpsc::channel();
+        // If the thread cannot start, `take` decodes.
+        let _ = std::thread::Builder::new()
+            .name("sound decoder".to_owned())
+            .spawn(move || decode_in_turn(&received));
+        DecoderThread(started)
+    }
+
+    /// Hands over what is left of a sound.
+    pub fn take(&self, rest: Decoding) {
+        if let Err(mpsc::SendError(rest)) = self.0.send(rest) {
+            rest.finish();
+        }
+    }
+}
+
+/// Decodes a piece of each sound in turn, so that none waits for the end
+/// of another.
+fn decode_in_turn(received: &mpsc::Receiver<Decoding>) {
+    let mut sounds: Vec<Decoding> = Vec::new();
+    loop {
+        if sounds.is_empty() {
+            match received.recv() {
+                Ok(rest) => sounds.push(rest),
+                Err(_) => return,
+            }
+        }
+        sounds.extend(received.try_iter());
+        sounds.retain_mut(|rest| {
+            std::thread::sleep(REST);
+            rest.decode_piece()
+        });
     }
 }
 
@@ -468,7 +657,6 @@ mod tests {
         let s =
             SoundBuffer::decode(std::fs::read(path).unwrap(), "ui/beep", "default", 0.5).unwrap();
         assert!(s.duration() > 0.0);
-        assert_eq!(s.samples.len() % 2, 0);
         assert_eq!(s.volume(), 0.5);
     }
 
@@ -484,7 +672,7 @@ mod tests {
             1.0,
         )
         .unwrap();
-        assert_eq!(s.samples.len(), 2 * 804);
+        assert_eq!(s.frames(), 804);
         assert_eq!((s.duration() * 1e6).round(), 18231.0);
     }
 
@@ -494,10 +682,49 @@ mod tests {
         let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
         let bytes = std::fs::read(path).unwrap();
         let sound = SoundBuffer::decode(bytes.clone(), "ambience/lake", "default", 1.0).unwrap();
-        assert_eq!(sound.samples.len(), 2 * 2_261_768);
-        let e = SoundBuffer::decode_within(bytes, "ambience/lake", "default", 1.0, 2_261_767)
-            .unwrap_err();
+        assert_eq!(sound.frames(), 2_261_768);
+        let e = SoundBuffer::open_within(bytes, "ambience/lake", "default", 1.0, 2_261_767)
+            .err()
+            .unwrap();
         assert_eq!(e, "longer than 2261767 frames, the most a sound may have");
+    }
+
+    #[test]
+    fn a_long_sound_has_its_length_and_its_first_piece_before_the_rest() {
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let bytes = std::fs::read(path).unwrap();
+        let (sound, rest) = SoundBuffer::open(bytes, "ambience/lake", "default", 1.0).unwrap();
+        assert_eq!(sound.frames(), 2_261_768);
+        assert!(sound.frame(32_767).is_some());
+        assert_eq!(sound.frame(32_768), None);
+        rest.unwrap().finish();
+        assert!((0..2_261_768).all(|n| sound.frame(n).is_some()));
+        assert_eq!(sound.frame(2_261_768), None);
+        assert_eq!(sound.frames(), 2_261_768);
+    }
+
+    #[test]
+    fn a_long_sound_of_less_than_it_says_ends_where_its_file_does() {
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let mut bytes = std::fs::read(path).unwrap();
+        let page = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+        bytes[page + 6..page + 14].copy_from_slice(&5_000_000_i64.to_le_bytes());
+        let (sound, rest) = SoundBuffer::open(bytes, "ambience/lake", "default", 1.0).unwrap();
+        assert_eq!(sound.frames(), 5_000_000);
+        rest.unwrap().finish();
+        assert!(sound.frames() < 2_300_000, "{}", sound.frames());
+        assert!(sound.frame(sound.frames() - 1).is_some());
+    }
+
+    #[test]
+    fn a_dropped_sound_leaves_nothing_to_decode() {
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let bytes = std::fs::read(path).unwrap();
+        let (sound, rest) = SoundBuffer::open(bytes, "ambience/lake", "default", 1.0).unwrap();
+        let mut rest = rest.unwrap();
+        assert!(rest.decode_piece());
+        drop(sound);
+        assert!(!rest.decode_piece());
     }
 
     #[test]

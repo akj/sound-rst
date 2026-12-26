@@ -574,13 +574,13 @@ From the review. Size: medium each. Low priority.
 
 ### C6. Everything runs on one thread between a key and its speech
 
-**Partly fixed.** Speech has its own thread (pull request 11; `SpeechThread` in `crates/client/src/tts/worker.rs`; test `commands_reach_the_speaker_in_order_on_its_thread`). In a game on a server, the simulation runs on the server (pull request 54). Still on the key thread: the simulation turn in single player, and the first decoding of each sound (`get_sound` in `crates/client/src/sound_cache.rs` decodes a sound on first use). Nothing was timed.
+**Partly fixed.** Speech has its own thread (pull request 11; `SpeechThread` in `crates/client/src/tts/worker.rs`; test `commands_reach_the_speaker_in_order_on_its_thread`). In a game on a server, the simulation runs on the server (pull request 54). A long sound is decoded on its own thread while it plays, all but its first 0.7 seconds, which take up to 2 milliseconds on a fast computer (`DecoderThread` in `crates/client/src/audio.rs`; test `a_long_sound_is_handed_out_before_it_is_decoded_whole`). Still on the key thread: the simulation turn in single player.
 
-From the review; the delay is suspected and unmeasured. Size: small to measure.
+From the review; the delay of the turn is suspected and unmeasured. Size: small to measure.
 
-**Now.** A simulation turn, the call to the screen reader, and the first decoding of each sound all run on the thread that handles your keys. The original sent speech through a separate thread.
+**Now.** In single player, a simulation turn runs on the thread that handles your keys.
 
-**Simplest change.** Time the turn and the screen reader call in a late game. Decode sounds ahead of time in the background. Move the simulation to its own thread only if the numbers call for it.
+**Simplest change.** Time the turn in a late game. Move the simulation to its own thread only if the numbers call for it.
 
 ### C7. The game checks for input on a timer
 
