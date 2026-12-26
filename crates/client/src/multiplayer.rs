@@ -23,6 +23,7 @@ use soundrts_world::msg::{Cue, Msg, MsgPart, Phrase, comma, cue, msg, nb2msg, pe
 
 use crate::client::Client;
 use crate::config::DEFAULT_LOGIN;
+use crate::input::{Event, Key};
 use crate::mainmenu::modify_login;
 use crate::mapfile::{Map, title_of};
 use crate::menu::{Action, Choice, Exit, Flow, Menu, input_string, string_to_msg};
@@ -36,6 +37,12 @@ use crate::session;
 
 /// How long to wait for a server's welcome.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the menus wait for the network in silence, in seconds: longer
+/// than most servers take to welcome a player, and than the local network is
+/// asked. Escape gives up; the other keys pressed meanwhile go to what comes
+/// next.
+const QUIET_WAIT: f64 = 0.75;
 
 /// How long to wait for servers of the local network to answer.
 const DISCOVERY_WAIT: Duration = Duration::from_millis(500);
@@ -92,13 +99,69 @@ fn arrivals_label(cx: &Client) -> Msg {
     [msg(Phrase::AnnounceArrivals), comma(), msg(state)].concat()
 }
 
+/// Waits until `poll` gives something, while its own thread uses the network:
+/// `None` if the player gives up first, with Escape. After [`QUIET_WAIT`] it
+/// says `slow`, and every key does what it does in a menu whose only item is
+/// cancel.
+fn wait_for<T>(
+    cx: &mut Client,
+    slow: Option<Phrase>,
+    mut poll: impl FnMut() -> Option<T>,
+) -> Result<Option<T>, Exit> {
+    let quiet_until = cx.clock.now() + QUIET_WAIT;
+    let mut slow = slow;
+    let mut menu = Menu::new(
+        Vec::new(),
+        vec![Choice::new(msg(Phrase::Cancel), Action::CloseMenu)],
+    );
+    loop {
+        if cx.clock.now() < quiet_until {
+            let events = cx.input.get_all();
+            match events.iter().find(|e| is_escape(e)) {
+                Some(escape) => {
+                    menu.handle(cx, Some(escape.clone()))?;
+                }
+                None => events.into_iter().for_each(|e| cx.input.post(e)),
+            }
+        } else {
+            if let Some(phrase) = slow.take() {
+                cx.voice.item(&msg(phrase));
+            }
+            menu.step(cx)?;
+        }
+        if menu.ended() {
+            return Ok(None);
+        }
+        if let Some(result) = poll() {
+            return Ok(Some(result));
+        }
+        cx.clock.sleep(0.01);
+    }
+}
+
+fn is_escape(e: &Event) -> bool {
+    matches!(e, Event::KeyDown(k) if k.key == Key::Escape)
+}
+
 /// The servers of the local network, of the public list, and the recent
 /// and favorite ones.
 fn server_list(cx: &mut Client) -> Result<(), Exit> {
     cx.voice.item(&msg(Phrase::Processing));
     let config = cx.net_config.clone();
+    let targets = config.discovery_targets;
+    let local = std::thread::spawn(move || discovery::discover(&targets, DISCOVERY_WAIT));
+    let public = config
+        .public_list_url
+        .map(|url| std::thread::spawn(move || servers::public(&url)));
+    let answered = || {
+        let all = local.is_finished() && public.as_ref().is_none_or(|p| p.is_finished());
+        all.then_some(())
+    };
+    if wait_for(cx, None, answered)?.is_none() {
+        return Ok(());
+    }
     let mut listed: Vec<(ListedServer, Phrase)> = Vec::new();
-    for f in discovery::discover(&config.discovery_targets, DISCOVERY_WAIT) {
+    for f in local.join().expect("the local network was asked") {
         let s = ListedServer {
             address: ServerAddress::from(f.addr),
             name: Some(f.name),
@@ -111,8 +174,8 @@ fn server_list(cx: &mut Client) -> Result<(), Exit> {
     for s in servers::recent(&cx.paths) {
         listed.push((s, Phrase::Recent));
     }
-    if let Some(url) = &config.public_list_url {
-        match servers::public(url) {
+    if let Some(public) = public {
+        match public.join().expect("the public list was asked for") {
             Ok(list) => listed.extend(list.into_iter().map(|s| (s, Phrase::Internet))),
             Err(e) => cx.log.warning(format!("no public list of servers: {e}")),
         }
@@ -237,9 +300,9 @@ fn lan_ip() -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
-/// Connects to a server and runs its menus until the player leaves it or
-/// the connection is lost. `hosted` is the player's own server, stopped
-/// at the end.
+/// Connects to a server, unless the player gives up, and runs its menus until
+/// the player leaves it or the connection is lost. `hosted` is the player's
+/// own server, stopped at the end.
 pub fn connect(
     cx: &mut Client,
     address: &ServerAddress,
@@ -259,9 +322,11 @@ pub fn connect(
         timeout: CONNECT_TIMEOUT,
         liveness: cx.net_config.liveness,
     };
-    let (conn, snapshot) = match dialer.open() {
-        Ok(opened) => opened,
-        Err(e) => {
+    let mut opening = dialer.start();
+    let (conn, snapshot) = match wait_for(cx, Some(Phrase::Processing), || opening.poll())? {
+        Some(Ok(opened)) => opened,
+        None => return Ok(()),
+        Some(Err(e)) => {
             cx.log
                 .warning(format!("cannot connect to {address}: {e:?}"));
             cx.voice.alert(&connect_error_msg(&e));
@@ -281,6 +346,8 @@ pub fn connect(
     let redial = Box::new(move || dialer.start());
     let result = play_on(cx, conn, snapshot, content, favorite, redial);
     if let Some(server) = hosted {
+        // The others hear that the player left before their server stops.
+        conn::finish_closing();
         server.shutdown();
     }
     result
@@ -921,4 +988,82 @@ fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
     n.game = None;
     n.version += 1;
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::Clock;
+    use crate::testkit::{FakeServer, Harness, Script, snapshot};
+    use crate::voice::VoiceEvent;
+
+    /// The player of `script` connects to a server that welcomes them after
+    /// `answer` seconds, on the test clock.
+    fn with_an_answer_after(answer: f64, script: Script) -> Harness {
+        let mut h = Harness::new("en", script);
+        let clock = h.clock.clone();
+        let cx = &mut h.client;
+        let welcomed = wait_for(cx, Some(Phrase::Processing), || {
+            (clock.now() >= answer).then_some(())
+        });
+        if welcomed == Ok(Some(())) {
+            let (server, conn) = FakeServer::new(clock.clone());
+            let lobby = snapshot("andrew", &[]);
+            let content = cx.res.content_hash();
+            // The script ends by closing the window.
+            let left = play_on(cx, conn, lobby, content, None, server.redial());
+            assert_eq!(left, Err(Exit));
+        }
+        h
+    }
+
+    #[test]
+    fn a_quick_server_is_heard_to_welcome_and_nothing_else() {
+        let script = Script::new().at(30.0).tap(Key::LShift);
+        assert_eq!(
+            with_an_answer_after(0.5, script).said_since(0),
+            [
+                "welcome andrew on the server of test",
+                "please make a selection",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_key_typed_before_a_quick_server_answers_skips_its_welcome() {
+        let script = Script::new()
+            .at(0.2)
+            .tap(Key::Down)
+            .at(30.0)
+            .tap(Key::LShift);
+        let h = with_an_answer_after(0.5, script);
+        assert_eq!(
+            h.said_since(0),
+            [
+                "welcome andrew on the server of test",
+                "please make a selection",
+            ]
+        );
+        let started: Vec<f64> = h
+            .utterance_log
+            .events_from(0)
+            .iter()
+            .filter_map(|e| match e {
+                VoiceEvent::Started { time, .. } => Some(*time),
+                VoiceEvent::Cut { .. } => None,
+            })
+            .collect();
+        // The welcome takes more than a second to say.
+        assert!(started[1] - started[0] < 0.2, "{started:?}");
+    }
+
+    #[test]
+    fn escape_before_a_quick_server_answers_gives_it_up() {
+        let script = Script::new()
+            .at(0.3)
+            .tap(Key::Escape)
+            .at(30.0)
+            .tap(Key::LShift);
+        assert_eq!(with_an_answer_after(0.5, script).said_since(0), ["cancel"]);
+    }
 }
