@@ -1213,6 +1213,14 @@ fn normalized(lst: &[i64], n: usize) -> Vec<i64> {
     l
 }
 
+/// What a faction says of a word.
+enum Word<'a> {
+    /// The type it uses instead of a type.
+    Type(TypeId, TypeId),
+    /// What it calls a role that the rules lack, or a script.
+    Other(&'a str),
+}
+
 /// What the properties of a class are read with.
 struct Reading<'a> {
     parameters: &'a Parameters,
@@ -1246,12 +1254,12 @@ impl Reading<'_> {
                 }
                 continue;
             }
-            let read = self.word(p).map(|(t, w)| match t {
-                Some((t, own)) => {
+            let read = self.word(p).map(|word| match word {
+                Word::Type(t, own) => {
                     faction.equivalents.insert(t, own);
                 }
-                None => {
-                    faction.words.insert(p.name.clone(), w.to_owned());
+                Word::Other(own) => {
+                    faction.words.insert(p.name.clone(), own.to_owned());
                 }
             });
             if let Err(e) = read {
@@ -1278,11 +1286,11 @@ impl Reading<'_> {
     /// or what it calls the word. A word that is neither a type nor a [`Role`]
     /// is taken as a computer player's script, which only `ai.txt` defines,
     /// unless what it stands for is a type.
-    fn word<'p>(&self, p: &'p Property) -> Result<(Option<(TypeId, TypeId)>, &'p str), String> {
+    fn word<'p>(&self, p: &'p Property) -> Result<Word<'p>, String> {
         let names = self.names;
         let w = one(&p.words)?;
         if let Some(&t) = names.types.get(&p.name) {
-            return Ok((Some((t, names.type_id(w)?)), w));
+            return Ok(Word::Type(t, names.type_id(w)?));
         }
         // A name that only stands for its levels, `archer` of
         // `archer_level_1`, is as good as a type.
@@ -1292,7 +1300,7 @@ impl Reading<'_> {
         } else if names.types.contains_key(w) {
             return Err(format!("{} doesn't exist", p.name));
         }
-        Ok((None, w))
+        Ok(Word::Other(w))
     }
 
     /// Whether `p` is right for the kind `kind`.
