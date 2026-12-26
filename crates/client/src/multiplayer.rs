@@ -906,6 +906,8 @@ fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
             Ok(())
         }
         Some(map) => session::play_on_server(cx, &map, &seated),
+        // The lobby says so.
+        None if closed(cx) => Ok(()),
         None => {
             cx.log.warning("cannot play the game: no map");
             crate::net::leave_game(cx);

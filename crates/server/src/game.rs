@@ -62,8 +62,9 @@ use crate::lobby::{LobbyInput, LobbyTx};
 const SEAT_BACKLOG: usize = 4;
 
 /// The most events not about an entity kept for a seat that is behind,
-/// oldest dropped first. A seat that stops reading stops answering the
-/// heartbeat too, so it is dropped long before this many pile up.
+/// oldest dropped first. A watcher whose map is still coming can be behind
+/// for minutes; but these are rare, such as a player defeated or an
+/// objective, so few pile up.
 const MAX_MISSED_EVENTS: usize = 1000;
 
 /// How a game runs: from the server's settings and the room.

@@ -809,9 +809,14 @@ where
     };
     match end {
         End::Dropped => {
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
+            let _ = tokio::time::timeout_at(deadline, async {
                 if sink.close().await.is_ok() {
-                    while let Some(Ok(_)) = stream.next().await {}
+                    // The time is looked at here too: a server that never
+                    // pauses leaves the timer no turn.
+                    while tokio::time::Instant::now() < deadline
+                        && let Some(Ok(_)) = stream.next().await
+                    {}
                 }
             })
             .await;
@@ -886,6 +891,17 @@ mod tests {
 
     #[test]
     fn a_connection_dropped_while_a_message_waits_ends_though_the_server_never_pauses() {
+        assert_eq!(dropped_once_a_map_is_sent(20_000), Ok(()));
+    }
+
+    #[test]
+    fn a_connection_closes_in_time_though_the_server_never_pauses() {
+        assert_eq!(dropped_once_a_map_is_sent(usize::MAX), Ok(()));
+    }
+
+    /// Whether the connection ends, dropped after a map of 100 KB is sent to
+    /// [`OnlyPings`].
+    fn dropped_once_a_map_is_sent(reads_yet: usize) -> Result<(), mpsc::RecvTimeoutError> {
         let (out, out_rx) = tokio_mpsc::unbounded_channel();
         let (events, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
         let (connected, _connected_rx) = mpsc::channel();
@@ -896,6 +912,7 @@ mod tests {
             },
         }))
         .unwrap();
+        drop(out);
         let (ended_tx, ended) = mpsc::channel();
         // On a thread, as it would never end if the connection did not.
         std::thread::spawn(move || {
@@ -911,7 +928,7 @@ mod tests {
                 liveness: Liveness::default(),
             };
             let server = OnlyPings {
-                reads_yet: 20_000,
+                reads_yet,
                 client: Some(events_rx),
             };
             let channels = Channels {
@@ -930,7 +947,7 @@ mod tests {
             ));
             let _ = ended_tx.send(());
         });
-        assert_eq!(ended.recv_timeout(Duration::from_secs(20)), Ok(()));
+        ended.recv_timeout(Duration::from_secs(20))
     }
 
     /// The address as text, once read: `None` if it is not one.
