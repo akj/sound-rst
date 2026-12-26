@@ -227,6 +227,13 @@ impl World {
         add: Option<EntityId>,
         mult: i64,
     ) -> i64 {
+        let em = match squares.first() {
+            Some(Some(Place::Square(s))) => self.enemy_menace(p, *s),
+            _ => 0,
+        };
+        if em == 0 {
+            return 1000;
+        }
         let mut a = 0;
         for &u in &self.pl(p).units {
             let e = self.e(u);
@@ -234,15 +241,7 @@ impl World {
                 a += e.menace();
             }
         }
-        let em = match squares.first() {
-            Some(Some(Place::Square(s))) => self.enemy_menace(p, *s),
-            _ => 0,
-        };
-        if em == 0 {
-            1000
-        } else {
-            floordiv(a * mult, em)
-        }
+        floordiv(a * mult, em)
     }
 
     pub(crate) fn unknown_starting_squares(&mut self, p: PlayerId) -> Vec<SquareId> {
