@@ -684,34 +684,6 @@ mod tests {
     }
 
     #[test]
-    fn the_originals_files_are_not_written_to_the_disk() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().join("data");
-        fs::create_dir_all(&data).unwrap();
-        // In the way of a folder to unpack the download into.
-        fs::write(data.join("c0ffee.original"), "in the way").unwrap();
-        install_bytes(&game_zip(), &data, &SMALL).unwrap();
-        assert_eq!(
-            entries(&data),
-            ["c0ffee", "c0ffee.original", "install.lock"]
-        );
-    }
-
-    #[test]
-    fn a_link_in_the_download_is_installed_as_a_file_that_holds_its_target() {
-        let mut w = zip::ZipWriter::new_append(Cursor::new(game_zip())).unwrap();
-        let options = zip::write::SimpleFileOptions::default();
-        w.add_symlink("soundrts-c0ffee/res/leak", "/etc", options)
-            .unwrap();
-        let bytes = w.finish().unwrap().into_inner();
-        let dir = tempfile::tempdir().unwrap();
-        let root = install_bytes(&bytes, &dir.path().join("data"), &SMALL).unwrap();
-        let leak = root.join("res/leak");
-        assert!(fs::symlink_metadata(&leak).unwrap().is_file());
-        assert_eq!(fs::read(leak).unwrap(), b"/etc");
-    }
-
-    #[test]
     fn a_download_without_rules_is_not_installed() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().join("data");

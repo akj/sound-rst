@@ -891,6 +891,9 @@ fn write_whole_folder(
 /// that [`read_game`] read, or those of a download. Safe to run again:
 /// imported data that is there is replaced.
 pub fn import_game(files: &Files, to: &Path) -> Result<Report, String> {
+    if !are_original_game(files) {
+        return Err("these are not the files of the original's game".to_owned());
+    }
     let mut report = Report::default();
     let files = import_game_files(files, &mut report)?;
     write_whole_folder(to, &files, |dir| dir.join(STAMP_FILE).is_file())?;
