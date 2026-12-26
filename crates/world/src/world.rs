@@ -1089,6 +1089,15 @@ impl World {
         }
     }
 
+    /// Forgets what no player was told yet: the events and the ends of
+    /// their turns.
+    pub(crate) fn forget_untold(&mut self) {
+        for p in &mut self.players_arena {
+            p.drain_events();
+            p.end_of_turn = None;
+        }
+    }
+
     /// The events of a player since the last call, oldest first.
     pub fn drain_events(&mut self, p: PlayerId) -> Vec<Event> {
         self.plm(p).drain_events()

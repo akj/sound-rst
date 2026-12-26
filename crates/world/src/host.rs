@@ -208,23 +208,22 @@ impl Host {
 
     /// Runs one turn, as [`Host::step`] does, and gives each of `seats`
     /// what [`Host::step`] gives one seat, in the order of `seats`: what a
-    /// host serving several seats sends each of them. Every seat's events
+    /// host serving several seats sends each of them. Every player's events
     /// and end of turn are taken, asked for or not, so nothing piles up for
-    /// a seat left out. Each of `seats` is one of [`Host::seats`], once.
+    /// a seat left out, nor for a player without a seat that a cheat plays
+    /// as. Each of `seats` is one of [`Host::seats`], once.
     /// The warnings wait for [`Host::drain_warnings`].
     pub fn step_seats(&mut self, seats: &[PlayerId]) -> Vec<SeatTurn> {
         self.record.step();
         self.world.update();
-        let mut turns = std::collections::BTreeMap::new();
-        for seat in self.seats.clone() {
-            if seats.contains(&seat) {
-                turns.insert(seat, self.seat_turn(seat));
-            } else {
-                self.world.drain_events(seat);
-                self.world.player_mut(seat).end_of_turn = None;
+        let mut turns = Vec::new();
+        for &seat in seats {
+            if self.seats.contains(&seat) {
+                turns.push(self.seat_turn(seat));
             }
         }
-        seats.iter().filter_map(|s| turns.remove(s)).collect()
+        self.world.forget_untold();
+        turns
     }
 
     /// What `seat` was told of the turn just run: its events split at the

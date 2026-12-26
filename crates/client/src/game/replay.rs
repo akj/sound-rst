@@ -408,6 +408,10 @@ impl GameInterface {
                 .unwrap_or(100)
         });
         if let Some(e) = broke {
+            // Where the replay stopped, if the game can still tell.
+            if let ReplayError::Refused { .. } = e {
+                self.catch_up(cx);
+            }
             return self.recording_broke(cx, &e);
         }
         self.catch_up(cx);
@@ -652,6 +656,8 @@ impl GameInterface {
         cx.voice.silence();
         self.drop_turns_waiting();
         self.silence_noises(cx);
+        // The simulation may fail before the first pass ends.
+        self.catch_up(cx);
     }
 
     /// The listener follows the next player still in the game, or the

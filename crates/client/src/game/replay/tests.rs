@@ -579,6 +579,39 @@ fn a_record_that_breaks_part_way_stops_there_and_the_keys_still_answer() {
 }
 
 #[test]
+fn a_jump_to_where_a_record_breaks_says_the_same_each_time() {
+    let text = String::from_utf8(record_of(700).to_bytes()).unwrap();
+    let end = r#"{"end":700}"#;
+    let cheat = r#"{"turn":430,"commands":[[0,{"Cheat":"Resources"}]]}"#;
+    let changed = text.replacen(end, &format!("{cheat}\n{end}"), 1).replacen(
+        r#""allow_cheatmode":true"#,
+        r#""allow_cheatmode":false"#,
+        1,
+    );
+    assert!(changed.contains(cheat));
+    let (record, _) = Record::read(changed.as_bytes()).unwrap();
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let mut g = listening(&mut h, record);
+    h.key(&mut g, Key::Space, Mods::SHIFT);
+    for _ in 0..2 {
+        h.key(&mut g, Key::RightBracket, Mods::SHIFT);
+        while g.game.muted() {
+            h.step(&mut g);
+        }
+        assert_eq!(g.game.view().turn(), 430);
+        assert_eq!(
+            answer(&mut h, &mut g, Key::F3, Mods::NONE),
+            "2 minutes 9 seconds of 3 minutes 30 seconds , speed normal , paused"
+        );
+        h.key(&mut g, Key::LeftBracket, Mods::SHIFT);
+        while g.game.muted() {
+            h.step(&mut g);
+        }
+        assert_eq!(g.game.view().turn(), 0);
+    }
+}
+
+#[test]
 fn the_listeners_keys_in_a_game_played_say_they_are_for_listening() {
     let (mut h, mut g) = crate::game::testing::training();
     for key in [Key::Equals, Key::Minus, Key::RightBracket, Key::LeftBracket] {

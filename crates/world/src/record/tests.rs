@@ -263,7 +263,8 @@ fn a_record_replayed_a_turn_at_a_time_stops_at_a_refused_command_for_good() {
     assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
     assert_eq!(replayer.turns_run(), 5);
     assert_eq!(replayer.step_seats(&[me]).map(|_| ()), refused);
-    assert_eq!(replayer.message(me).map(|_| ()), refused);
+    // What the seat knew where the replay stopped is still told.
+    assert_eq!(replayer.message(me).unwrap().time, 5 * 300);
     assert_eq!(replayer.turns_run(), 5);
     // Going back, the replay goes on to the same command.
     replayer.seek(2).unwrap();
@@ -487,6 +488,27 @@ fn a_replay_stops_when_asked_and_a_failure_is_an_error() {
         "{:?}",
         failed.err()
     );
+}
+
+/// A cheat can play as a player of the map's own, who has no seat: what it
+/// is told would pile up in the game, and in every copy of it.
+#[test]
+fn a_hostile_record_that_plays_as_a_player_without_a_seat_keeps_nothing_it_is_told() {
+    let mut setup = setup();
+    setup.map.push_str("\ncomputer_only 0 0 b2 peasant\n");
+    let mut host = Host::new(&setup).unwrap();
+    let me = host.seats()[0];
+    let other = *host
+        .world()
+        .players
+        .iter()
+        .find(|p| !host.seats().contains(p))
+        .unwrap();
+    let _ = host.queue(me, Command::Cheat(Cheat::PlayAs(other)));
+    host.queue_line(other, "speed 1");
+    host.step_seats(&[]);
+    assert!(host.world().player(other).end_of_turn.is_none());
+    assert!(host.world.drain_events(other).is_empty());
 }
 
 #[test]

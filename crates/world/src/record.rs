@@ -274,7 +274,8 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, ReplayError>) -> Result<T, ReplayErr
 ///
 /// A command the game refuses, or a failure of the simulation, is an
 /// error, never a panic; the host is left as the error left it, so every
-/// later call is that error again, until a seek goes back.
+/// later call is that error again, until a seek goes back. After a refusal,
+/// [`Replayer::message`] still answers.
 pub struct Replayer<R: std::borrow::Borrow<Record>> {
     record: R,
     host: Host,
@@ -384,10 +385,13 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     }
 
     /// What `seat` is told of the game as it is now, as [`Host::message`].
+    /// A command refused leaves the game as it was after the turn before.
     pub fn message(&mut self, seat: PlayerId) -> Result<TurnMessage, ReplayError> {
-        self.check()?;
+        if !matches!(self.broken, Some(ReplayError::Refused { .. })) {
+            self.check()?;
+        }
         let host = &self.host;
-        Self::failing(&mut self.broken, || Ok(host.message(seat)))
+        guarded(|| Ok(host.message(seat))).inspect_err(|e| self.broken = Some(e.clone()))
     }
 
     /// What `seat` is sent when the game is over for it, as
