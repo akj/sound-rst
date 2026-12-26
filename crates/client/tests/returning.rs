@@ -239,6 +239,28 @@ fn a_game_on_a_server_survives_a_pulled_cable() {
 }
 
 #[test]
+fn a_player_on_another_network_is_back_before_the_server_notices_and_nobody_is_told() {
+    // The server's heartbeat is the usual one: 20 seconds of silence.
+    let mut t = Table::new(player("andrew"), |_| {});
+    t.run_until("10 turns", |t| t.a.game.view().turn() >= 10);
+    let (andrew_from, bob_from) = (t.andrew.utterances().len(), t.bob.utterances().len());
+    for time in 1..=2 {
+        t.cable.move_network();
+        t.run_until("andrew back", |t| {
+            times(&t.andrew, andrew_from, BACK) == time
+        });
+        let turn = t.a.game.view().turn();
+        t.run_until("10 turns more", |t| t.a.game.view().turn() >= turn + 10);
+    }
+    let net = t.andrew.client.net.as_ref().unwrap();
+    assert_eq!(net.lobby.you.as_str(), "andrew");
+    assert_eq!(times(&t.andrew, andrew_from, LOST), 2);
+    t.run_until("bob's voice idle", |t| t.bob.client.voice.is_idle());
+    let said = t.bob.said_since(bob_from);
+    assert!(!said.iter().any(|s| s.contains("andrew")), "{said:#?}");
+}
+
+#[test]
 fn a_client_whose_connection_is_cut_twice_returns_twice() {
     let server = test_server(SEED, quick_heartbeat);
     let cable = Cable::new(server.local_addr());

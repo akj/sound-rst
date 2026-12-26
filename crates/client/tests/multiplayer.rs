@@ -1545,25 +1545,17 @@ fn a_lost_connection_returns_to_the_seat_and_the_game_plays_on() {
 }
 
 #[test]
-fn a_return_waits_until_the_server_has_noticed_the_lost_connection() {
+fn a_client_whose_seat_went_to_another_connection_does_not_take_it_back() {
     let mut h = Harness::with_config("en", Script::new().keep_open(), config("andrew"));
-    let (server, stream, mut g, room) = game_in_room(&mut h);
-    server.close_at(h.clock.now());
-    // The server still has Andrew playing on the old connection: the new
-    // one is "andrew2".
-    let early = server.dial_to(soundrts::testkit::welcome_back(
-        "andrew2",
-        &room,
-        &["andrew"],
-    ));
-    let back = server.dial_to(soundrts::testkit::welcome_back("andrew", &room, &[]));
-    for frame in stream.opening(jl1(&mut h), Speed::Normal) {
-        back.frame_at(0.0, frame);
-    }
-    h.run_for(&mut g, 3.0);
-    assert!(early.sent().is_empty(), "{:?}", early.sent());
-    assert_eq!(back.sent().len(), 1);
-    assert!(!g.game.returning(), "the seat is back");
+    let (server, _, mut g, _) = game_in_room(&mut h);
+    let from = h.utterances().len();
+    let t0 = h.clock.now();
+    server.at(t0, ServerMsg::GameEnded);
+    server.close_at(t0);
+    h.run_for(&mut g, 1.0);
+    assert!(g.game.end_loop, "the game went on");
+    let said = h.said_since(from);
+    assert_eq!(times(&said, "connection lost, trying to return"), 0);
 }
 
 #[test]
@@ -2103,19 +2095,22 @@ fn a_flare_on_a_server_takes_an_ally_to_its_square() {
 }
 
 #[test]
-fn the_hold_starts_again_while_the_server_has_not_noticed_the_loss() {
+fn an_older_server_that_has_not_noticed_the_loss_is_asked_again_past_the_hold() {
     let mut h = Harness::with_config("en", Script::new().keep_open(), config("andrew"));
     let (server, stream, mut g, room) = game_in_room(&mut h);
     server.close_at(h.clock.now());
     // For longer than the hold, the server still has Andrew playing on the
-    // old connection; then it gives the seat back.
+    // old connection, and gives back no seat in use, as servers once did;
+    // then it gives the seat back.
     let hold = soundrts::testkit::FAKE_HOLD.as_secs_f64();
     for _ in 0..(hold as usize + 10) {
-        server.dial_to(soundrts::testkit::welcome_back(
+        let early = server.dial_to(soundrts::testkit::welcome_back(
             "andrew2",
             &room,
             &["andrew"],
         ));
+        let reason = Refusal::NotNow;
+        early.at(0.0, ServerMsg::Refused { reason });
     }
     let back = server.dial_to(soundrts::testkit::welcome_back("andrew", &room, &[]));
     for frame in stream.opening(jl1(&mut h), Speed::Normal) {
