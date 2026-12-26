@@ -222,7 +222,7 @@ impl<R: Recorder> Host<R> {
         // Counted first: the record of a turn that fails replays to the
         // failure.
         self.record.step();
-        self.world.update();
+        self.world.update_telling(&[seat]);
         let SeatTurn {
             end_of_turn,
             then,
@@ -239,13 +239,14 @@ impl<R: Recorder> Host<R> {
     /// Runs one turn, as [`Host::step`] does, and gives each of `seats`
     /// what [`Host::step`] gives one seat, in the order of `seats`: what a
     /// host serving several seats sends each of them. Every player's events
-    /// and end of turn are taken, asked for or not, so nothing piles up for
-    /// a seat left out, nor for a player without a seat that a cheat plays
-    /// as. Each of `seats` is one of [`Host::seats`], once.
-    /// The warnings wait for [`Host::drain_warnings`].
+    /// are taken, asked for or not, so nothing piles up for a seat left out,
+    /// nor for a player without a seat that a cheat plays as; only the seats
+    /// asked for are told the end of the turn. Each of `seats` is one of
+    /// [`Host::seats`], once. The warnings wait for
+    /// [`Host::drain_warnings`].
     pub fn step_seats(&mut self, seats: &[PlayerId]) -> Vec<SeatTurn> {
         self.record.step();
-        self.world.update();
+        self.world.update_telling(seats);
         let mut turns = Vec::new();
         for &seat in seats {
             if self.seats.contains(&seat) {
