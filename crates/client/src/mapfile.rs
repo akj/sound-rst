@@ -12,9 +12,9 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use soundrts_protocol::{MAX_TITLE_PARTS, MapData, MapFileName, MapHash, MapInfo};
+use soundrts_world::MapHeader;
 use soundrts_world::msg::{Msg, MsgPart};
 
-use crate::campaign::header_line;
 use crate::layers::Layer;
 use crate::package::{MAX_PACKAGE_BYTES, Package, decode_text, read_file};
 
@@ -178,22 +178,12 @@ impl Map {
     }
 
     fn from_definition(definition: String, name: String, resources: Option<Package>) -> Map {
+        let (header, _) = MapHeader::read(&definition);
         let mut title: Msg = vec![MsgPart::literal(name.as_str())];
-        if let Some(line) = header_line(&definition, "title") {
-            title.extend(
-                line.split(' ')
-                    .filter_map(MsgPart::named)
-                    .take(MAX_TITLE_PARTS),
-            );
-        }
-        let int = |keyword| {
-            header_line(&definition, keyword)
-                .and_then(|l| l.trim().parse().ok())
-                .unwrap_or(1)
-        };
+        title.extend(header.title.into_iter().take(MAX_TITLE_PARTS));
         Map {
-            nb_players_min: int("nb_players_min"),
-            nb_players_max: int("nb_players_max"),
+            nb_players_min: header.nb_players_min,
+            nb_players_max: header.nb_players_max,
             name,
             definition,
             resources,
@@ -258,6 +248,16 @@ mod tests {
         assert_eq!(info.title, named);
         assert!(info.title_is_valid());
         assert_eq!(title_of(&info), m.title);
+        // The lines are read as a game reads them: with comments, blanks and
+        // backslashes, and the last one counts.
+        let text = "title chapter 1\n\ttitle chapter \\\n 2 ; the second\n\
+                    nb_players_min 2 ; a duel\nnb_players_max +3\n";
+        let m = Map::from_bytes(text.as_bytes().to_vec(), "t.txt").unwrap();
+        assert_eq!(
+            m.named_title(),
+            [MsgPart::Name("chapter".into()), MsgPart::Count(2)]
+        );
+        assert_eq!((m.nb_players_min, m.nb_players_max), (2, 3));
         // A line with a word that is no name and no count is no title.
         let m = Map::from_bytes(b"title Chapter 2\n".to_vec(), "t.txt").unwrap();
         assert_eq!(m.title, [MsgPart::literal("t")]);

@@ -12,11 +12,13 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use soundrts_world::defs::{FileLine, FileProblems, Problem, keyword_lines};
 use zip::ZipArchive;
 
 /// The largest zip file read into memory, and the most its entries may
@@ -45,6 +47,41 @@ const MAX_FOLDER_DEPTH: usize = 32;
 pub struct TextFile {
     pub path: String,
     pub text: String,
+}
+
+impl TextFile {
+    /// What is wrong with the file as a whole.
+    pub fn problem(&self, what: impl Into<String>) -> Problem {
+        Problem::new(FileLine::whole(&self.path), what)
+    }
+}
+
+/// The last line of each keyword.
+pub type Keywords = BTreeMap<&'static str, (usize, Vec<String>)>;
+
+/// The first line of a chapter that is a cut scene.
+pub const CUT_SCENE: &str = "cut_scene_chapter";
+
+/// The lines of a file that holds only lines of `keywords`, after a
+/// [`CUT_SCENE`] line if it has one, and the lines that the game does not
+/// use.
+pub fn read_keyword_file(file: &TextFile, keywords: &[&'static str]) -> (Keywords, Vec<Problem>) {
+    let lines = match keyword_lines(&file.text, keywords) {
+        Ok(lines) => lines,
+        Err(limit) => return (Keywords::new(), vec![file.problem(limit)]),
+    };
+    let what = format!("it does not start with {}", keywords.join(" or "));
+    let is_cut_scene = file.text.split('\n').next() == Some(CUT_SCENE);
+    let others = lines.others.into_iter();
+    let others = others.filter(|line| !(is_cut_scene && *line == 1));
+    let others = others.map(|line| (line, what.clone()));
+    let mut unused: Vec<(usize, String)> = lines.replaced.into_iter().chain(others).collect();
+    unused.sort();
+    let mut problems = FileProblems::of(&file.path);
+    for (line, why) in unused {
+        problems.add(line, format!("the game does not use it: {why}"));
+    }
+    (lines.last, problems.list())
 }
 
 /// A zip file held in memory, with its entry names in archive order.
@@ -458,14 +495,29 @@ impl Package {
     /// requires.
     pub fn into_mod(self, name: &str) -> Package {
         let mut package = self.with_name(name);
-        if package.isfile("mod.txt")
-            && let Some(text) = package.read_text("mod.txt")
-            && let Some(mods) = text.lines().next().and_then(|l| l.strip_prefix("mods "))
-        {
-            let mods = mods.split(',').map(str::trim).filter(|m| !m.is_empty());
-            package.required_mods = mods.map(str::to_owned).collect();
-        }
+        package.required_mods = package.read_mod_file().0;
         package
+    }
+
+    /// The mods that the `mods` line of the package's `mod.txt` names, and
+    /// what is wrong with the file.
+    pub fn read_mod_file(&self) -> (Vec<String>, Vec<Problem>) {
+        let Some(file) = self.text_file("mod.txt") else {
+            return (Vec::new(), Vec::new());
+        };
+        let (lines, problems) = read_keyword_file(&file, &["mods"]);
+        let mods = lines.get("mods").map(|(_, words)| words.join(" "));
+        let mods = mods.unwrap_or_default();
+        let mods = mods.split(',').map(str::trim).filter(|m| !m.is_empty());
+        (mods.map(str::to_owned).collect(), problems)
+    }
+
+    /// The text file at `path`, named by this package.
+    pub fn text_file(&self, path: &str) -> Option<TextFile> {
+        Some(TextFile {
+            text: self.read_text(path)?,
+            path: format!("{}/{path}", self.name),
+        })
     }
 
     /// Names this package as a layer of the resource stack.

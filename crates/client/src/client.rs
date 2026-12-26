@@ -5,6 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use soundrts_world::defs::{FileProblems, Problem, code_lines};
 use soundrts_world::msg::{Msg, MsgPart, Phrase, msg, nb2msg};
 
 use crate::audio::AudioOutput;
@@ -77,37 +78,29 @@ struct Help {
     index: i64,
 }
 
-/// The lines of a help file: each word names a phrase or a sound, or is a
-/// count. A word that names nothing is refused, with its file and its line.
-pub(crate) fn read_help_table(res: &Resources, help: InterfaceFile, log: &Log) -> Vec<Msg> {
+/// The lines of a help file, and the words that are left out: each word
+/// names a phrase or a sound, or is a count.
+pub(crate) fn read_help_table(res: &Resources, help: InterfaceFile) -> (Vec<Msg>, Vec<Problem>) {
     let Some(file) = res.interface_files(help).pop() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let sounds = res.sounds();
+    let mut problems = FileProblems::of(&file.path);
     let mut lines = Vec::new();
-    for (i, line) in file.text.split('\n').enumerate() {
-        let refuse = |what: String| {
-            log.error(format!(
-                "{} line {}: {what}",
-                file.path,
-                i.saturating_add(1)
-            ));
-        };
+    for (number, line) in code_lines(&file.text) {
         let mut msg = Vec::new();
         for word in line.split_whitespace() {
             match MsgPart::named(word) {
                 Some(MsgPart::Name(n)) if !sounds.has(&n) => {
-                    refuse(format!("{n} names no phrase and no sound"))
+                    problems.add(number, format!("{n} names no phrase and no sound"));
                 }
                 Some(part) => msg.push(part),
-                None => refuse(format!("{word} is not a name or a count")),
+                None => problems.add(number, format!("{word} is not a name or a count")),
             }
         }
-        if !line.trim().is_empty() {
-            lines.push(msg);
-        }
+        lines.push(msg);
     }
-    lines
+    (lines, problems.list())
 }
 
 /// The client: settings, resources, sound, voice and keyboard.
@@ -201,9 +194,14 @@ impl Client {
         res.register(Box::new(move |mods, soundpacks| {
             title_desktop.set_title(&app_title(mods, soundpacks));
         }));
+        let read = |help| {
+            let (lines, problems) = read_help_table(&res, help);
+            log.problems(&problems);
+            lines
+        };
         let help = Help {
-            game: read_help_table(&res, InterfaceFile::GAME_HELP, &log),
-            menu: read_help_table(&res, InterfaceFile::MENU_HELP, &log),
+            game: read(InterfaceFile::GAME_HELP),
+            menu: read(InterfaceFile::MENU_HELP),
             context: String::new(),
             index: -1,
         };

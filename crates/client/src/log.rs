@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use soundrts_world::defs::Problem;
+
 /// After this many records the file stops growing, so a loop that warns
 /// forever cannot fill the disk.
 const RECORDS_LIMIT: usize = 1_000_000;
@@ -19,8 +21,6 @@ struct Inner {
     to_stderr: bool,
     /// The messages not yet taken, if they are kept.
     kept: Option<Vec<String>>,
-    /// Whether the warnings are kept, and not only the errors.
-    warnings_too: bool,
 }
 
 /// A cheap handle to the client log. Clones write to the same file.
@@ -67,14 +67,6 @@ impl Log {
 
     pub fn warning(&self, message: impl Display) {
         let message = message.to_string();
-        {
-            let mut inner = self.lock();
-            if inner.warnings_too
-                && let Some(kept) = inner.kept.as_mut()
-            {
-                kept.push(message.clone());
-            }
-        }
         self.record("WARNING", &message);
     }
 
@@ -86,16 +78,16 @@ impl Log {
         self.record("ERROR", &message);
     }
 
+    /// Records each problem of the files that were read as an error.
+    pub fn problems(&self, problems: &[Problem]) {
+        for problem in problems {
+            self.error(problem);
+        }
+    }
+
     /// From now on, also keeps the error messages for [`Log::take_kept`].
     pub fn keep_errors(&self) {
         self.lock().kept.get_or_insert_with(Vec::new);
-    }
-
-    /// From now on, also keeps the errors and the warnings for
-    /// [`Log::take_kept`].
-    pub fn keep_mistakes(&self) {
-        self.keep_errors();
-        self.lock().warnings_too = true;
     }
 
     /// The messages kept since the last call, oldest first.

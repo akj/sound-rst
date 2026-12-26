@@ -1,6 +1,8 @@
-//! The text conventions shared by the definition files: `rules.txt`,
-//! `ai.txt`, `style.txt` and the maps, and the limits on the size of the
-//! rules, scripts and maps, which may come from a server.
+//! The text conventions shared by the files that a person writes line by
+//! line: `rules.txt`, `ai.txt`, `style.txt`, the key bindings, the help, the
+//! maps and the files of a campaign; what is wrong with a line of any file
+//! ([`Problem`]); and the limits on the size of the rules, scripts and maps,
+//! which may come from a server.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,6 +10,9 @@
     clippy::string_slice,
     clippy::arithmetic_side_effects
 )]
+
+use std::collections::BTreeMap;
+use std::fmt;
 
 /// The largest rules, scripts or map text, all layers together, in bytes.
 /// The original's largest is a map of 15 KB.
@@ -26,6 +31,117 @@ pub const MAX_LINE_BYTES: usize = 4096;
 /// original's largest is `inf`, read as 2147483000. The simulation adds and
 /// multiplies these numbers in 64 bits, which hold the product of any two.
 pub const MAX_NUMBER: i64 = i32::MAX as i64;
+
+/// Where something is in the files: a line, or a file as a whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileLine {
+    /// The file's name, with its layer: `orc/rules.txt`. Empty if it has
+    /// none.
+    pub file: String,
+    /// The line, counted from 1. None for the file as a whole.
+    pub line: Option<usize>,
+}
+
+impl FileLine {
+    pub fn new(file: impl Into<String>, line: usize) -> FileLine {
+        FileLine {
+            file: file.into(),
+            line: Some(line),
+        }
+    }
+
+    /// The file as a whole.
+    pub fn whole(file: impl Into<String>) -> FileLine {
+        FileLine {
+            file: file.into(),
+            line: None,
+        }
+    }
+}
+
+/// `orc/rules.txt, line 3`, or without the part that is not there.
+impl fmt::Display for FileLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.file.as_str(), self.line) {
+            ("", Some(line)) => write!(f, "line {line}"),
+            (file, Some(line)) => write!(f, "{file}, line {line}"),
+            (file, None) => f.write_str(file),
+        }
+    }
+}
+
+/// What is wrong with a file that a person wrote. A reader of a file gives
+/// what it read and its problems, and its caller refuses the file, logs the
+/// problems or prints them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub at: FileLine,
+    pub what: String,
+}
+
+impl Problem {
+    pub fn new(at: FileLine, what: impl Into<String>) -> Problem {
+        Problem {
+            at,
+            what: what.into(),
+        }
+    }
+}
+
+/// `orc/rules.txt, line 3: what is wrong`.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.at != FileLine::default() {
+            write!(f, "{}: ", self.at)?;
+        }
+        f.write_str(&self.what)
+    }
+}
+
+/// The most problems that a reader gives of one file. A file can have a bad
+/// line for each two of its bytes.
+pub const MAX_PROBLEMS: usize = 100;
+
+/// The problems of one file, as its reader finds them.
+pub struct FileProblems<'a> {
+    file: &'a str,
+    problems: Vec<Problem>,
+    more: usize,
+}
+
+impl<'a> FileProblems<'a> {
+    pub fn of(file: &'a str) -> FileProblems<'a> {
+        FileProblems {
+            file,
+            problems: Vec::new(),
+            more: 0,
+        }
+    }
+
+    pub fn add(&mut self, line: usize, what: impl Into<String>) {
+        if self.problems.len() < MAX_PROBLEMS {
+            let at = FileLine::new(self.file, line);
+            self.problems.push(Problem::new(at, what));
+        } else {
+            self.more = self.more.saturating_add(1);
+        }
+    }
+
+    /// The first [`MAX_PROBLEMS`], then how many more there are.
+    pub fn list(mut self) -> Vec<Problem> {
+        if self.more > 0 {
+            let what = format!("{} more lines have a mistake", self.more);
+            self.problems
+                .push(Problem::new(FileLine::whole(self.file), what));
+        }
+        self.problems
+    }
+}
+
+/// Each problem as a sentence.
+pub fn sentences(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(Problem::to_string).collect()
+}
 
 /// The start of a comment line that names the file of the lines after it,
 /// up to the next such line. Whoever joins the files of several layers into
@@ -146,14 +262,12 @@ impl Source {
         self.files.partition_point(|f| f.above < line)
     }
 
-    /// Where line `line` is, counted from 1: `orc/rules.txt, line 3`, or
-    /// `line 3` if its file has no name.
-    pub fn place(&self, line: usize) -> String {
+    /// Where line `line` is in its file, counted from 1.
+    pub fn place(&self, line: usize) -> FileLine {
         let file = self.file_of(line).checked_sub(1);
         match file.and_then(|i| self.files.get(i)) {
-            Some(f) if f.name.is_empty() => format!("line {}", line.saturating_sub(f.above)),
-            Some(f) => format!("{}, line {}", f.name, line.saturating_sub(f.above)),
-            None => format!("line {line}"),
+            Some(f) => FileLine::new(f.name.as_str(), line.saturating_sub(f.above)),
+            None => FileLine::new("", line),
         }
     }
 }
@@ -217,9 +331,61 @@ pub fn preprocess(s: &str) -> String {
     out
 }
 
+/// The lines of a text without comments, joined where a backslash ends them
+/// (see [`preprocess`]), each with the number of the line it starts on,
+/// counted from 1. No line is blank.
+pub fn code_lines(text: &str) -> Vec<(usize, String)> {
+    numbered(text, &preprocess(text))
+}
+
+/// [`code_lines`], for a text that must stay within the limits of
+/// [`preprocess_within_limits`].
+pub fn code_lines_within_limits(text: &str) -> Result<Vec<(usize, String)>, String> {
+    Ok(numbered(text, &preprocess_within_limits(text)?))
+}
+
+fn numbered(text: &str, code: &str) -> Vec<(usize, String)> {
+    let lines = source_lines(text).into_iter().zip(code.split('\n'));
+    lines
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(|(number, line)| (number, line.to_owned()))
+        .collect()
+}
+
+/// The lines of a text that start with a keyword, by keyword.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct KeywordLines {
+    /// The number of the last line of each keyword, and the words after it.
+    pub last: BTreeMap<&'static str, (usize, Vec<String>)>,
+    /// Each line of a keyword that a later line replaces.
+    pub replaced: Vec<(usize, String)>,
+    /// Each line that starts with another word.
+    pub others: Vec<usize>,
+}
+
+/// The lines of `keywords` in a text. A text over the limits has none, and
+/// is the error.
+pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLines, String> {
+    let mut lines = KeywordLines::default();
+    for (number, line) in code_lines_within_limits(text)? {
+        let mut words = line.split_whitespace();
+        let first = words.next();
+        let Some(&keyword) = keywords.iter().find(|k| Some(**k) == first) else {
+            lines.others.push(number);
+            continue;
+        };
+        let words = words.map(str::to_owned).collect();
+        if let Some((earlier, _)) = lines.last.insert(keyword, (number, words)) {
+            let what = format!("the {keyword} line below, line {number}, replaces it");
+            lines.replaced.push((earlier, what));
+        }
+    }
+    Ok(lines)
+}
+
 /// For each line of [`preprocess`] of `s`, the number of the line of `s`
 /// it starts on, counted from 1.
-pub fn source_lines(s: &str) -> Vec<usize> {
+fn source_lines(s: &str) -> Vec<usize> {
     let (lines, (last_number, _)) = kept_lines(s);
     let mut numbers = Vec::new();
     let mut start = None;
@@ -311,10 +477,10 @@ mod tests {
         assert_eq!(orc, "; file: orc/rules.txt\ndef a\nclass soldier\n");
         let text = format!("def z\n{orc}{}", with_file_name("jl4/rules.txt", "def b\n"));
         let source = Source::new(&[text]);
-        assert_eq!(source.place(1), "line 1");
-        assert_eq!(source.place(3), "orc/rules.txt, line 1");
-        assert_eq!(source.place(4), "orc/rules.txt, line 2");
-        assert_eq!(source.place(6), "jl4/rules.txt, line 1");
+        assert_eq!(source.place(1).to_string(), "line 1");
+        assert_eq!(source.place(3).to_string(), "orc/rules.txt, line 1");
+        assert_eq!(source.place(4).to_string(), "orc/rules.txt, line 2");
+        assert_eq!(source.place(6).to_string(), "jl4/rules.txt, line 1");
         // A name cannot end its line, and the text stays a comment.
         assert_eq!(
             with_file_name("a\ndef evil ; x", ""),

@@ -135,7 +135,7 @@ pub use entity::{AiMode, EntityId, Place, PlayerId, SquareId, Target};
 pub use events::{EntityEvent, Event, Reason};
 pub use host::{Host, SeatTurn, TurnReport};
 pub use known::{Activity, KnownEntity, KnownExit, KnownOrder, KnownTarget, OwnPart};
-pub use map::MapError;
+pub use map::{MapError, MapHeader};
 pub use message::{
     ControlledPlayer, GameEnd, GameMap, GameStart, KnownSquares, MapExit, SeatState, SquareInfo,
     StartMessage, TurnMessage,

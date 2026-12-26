@@ -268,11 +268,11 @@ soundrts --check <package>
 
 ```
 the mod orc: 2 mistakes.
-orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
+orc/ui/style.txt, line 12: grunt.title: grnt names no phrase and no sound
 orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
 ```
 
-The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built until each choice was used once, but not in each combination of choices. A line or a file that the game passes over without a word is told too, for example a `title` line with a comment, or a recording that is not an `.ogg` file.
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built until each choice was used once, but not in each combination of choices. A line or a file that the game does not use is told too, for example a `title` line that a later one replaces, or a recording that is not an `.ogg` file.
 
 Three things need a second run after you correct what you heard:
 

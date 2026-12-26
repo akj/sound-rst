@@ -7,12 +7,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use soundrts_world::Skill;
+use soundrts_world::defs::{FileLine, Problem, code_lines};
 use soundrts_world::msg::{Msg, MsgPart, Phrase, comma, msg, nb2msg};
 
 use crate::client::Client;
 use crate::mapfile::Map;
 use crate::menu::{Action, Exit, Flow, Menu};
-use crate::package::Package;
+use crate::package::{CUT_SCENE, Keywords, Package, read_keyword_file};
 use crate::resource::Resources;
 use crate::saves::Saved;
 use crate::session::{Session, SessionKind};
@@ -61,83 +62,16 @@ pub struct Campaign {
     /// The mods the campaign switches to; `None` keeps the player's mods.
     pub mods: Option<String>,
     pub chapters: Vec<Chapter>,
-    /// Each numbered file or folder that is not a chapter, and why.
-    pub lost: Vec<String>,
+    /// What is wrong with `campaign.txt` and the cut scenes, then each
+    /// numbered file or folder that is not a chapter.
+    pub problems: Vec<Problem>,
 }
 
-/// The words after `keyword` on the first line that holds only what the line
-/// of that keyword can hold.
-pub fn header_line<'a>(text: &'a str, keyword: &str) -> Option<&'a str> {
-    text.split('\n').find_map(|line| {
-        let value = header_value(line, keyword)?;
-        value.chars().all(allowed_after(keyword)).then_some(value)
-    })
-}
-
-/// The words after `keyword`, if `line` starts with it and has some.
-fn header_value<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
-    let rest = line.strip_prefix(keyword)?;
-    let value = rest.trim_start_matches([' ', '\t']);
-    (value.len() < rest.len() && !value.is_empty()).then_some(value)
-}
-
-/// What the line of a keyword can hold: names, sounds and counts, or for
-/// `mods` the name of a mod.
-fn allowed_after(keyword: &str) -> fn(char) -> bool {
-    match keyword {
-        "mods" => |c| c.is_ascii_alphanumeric() || c == ' ',
-        _ => |c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '/' | ' '),
-    }
-}
-
-/// Each line of `keywords` that [`header_line`] passes over: its number, and
-/// why.
-pub fn lines_passed_over(text: &str, keywords: &[&str]) -> Vec<(usize, String)> {
-    let mut read: Vec<&str> = Vec::new();
-    let mut found = Vec::new();
-    for (number, line) in (1_usize..).zip(text.split('\n')) {
-        let first = line.split_whitespace().next();
-        let Some(keyword) = first.filter(|w| keywords.contains(w)) else {
-            continue;
-        };
-        if line.trim() == keyword {
-            continue;
-        }
-        let Some(value) = header_value(line, keyword) else {
-            found.push((
-                number,
-                "it does not start at the start of the line".to_owned(),
-            ));
-            continue;
-        };
-        let allowed = allowed_after(keyword);
-        if let Some(c) = value.chars().find(|c| !allowed(*c)) {
-            let instead = match keyword {
-                "mods" => "; mods.txt can name any mods",
-                _ => "",
-            };
-            found.push((number, format!("it holds {}{instead}", in_words(c))));
-        } else if read.contains(&keyword) {
-            found.push((number, format!("only the first {keyword} line counts")));
-        } else {
-            read.push(keyword);
-        }
-    }
-    found
-}
-
-/// A character as a listener hears it: a screen reader can leave out a mark.
-fn in_words(c: char) -> String {
-    match c {
-        ';' => "a comment".to_owned(),
-        ',' => "a comma".to_owned(),
-        '\t' => "a tab".to_owned(),
-        '_' => "an underscore".to_owned(),
-        '-' => "a hyphen".to_owned(),
-        '\\' => "a backslash".to_owned(),
-        c if c.is_uppercase() => "a capital letter".to_owned(),
-        c => format!("the character {c}"),
-    }
+/// What the line of `keyword` says: phrases, sounds and counts. None without
+/// such a line, if it has no word, or if one is no name and no count.
+fn said(lines: &Keywords, keyword: &str) -> Option<Msg> {
+    let (_, words) = lines.get(keyword).filter(|(_, words)| !words.is_empty())?;
+    MsgPart::all_named(words.iter().map(String::as_str)).ok()
 }
 
 /// The number of the chapter that a file with this name looks like.
@@ -158,23 +92,17 @@ impl Campaign {
             .map_or(base, |(stem, _)| stem)
             .to_owned();
         let resources = package.with_name(&name);
-        let text = if resources.isfile("campaign.txt") {
-            resources.read_text("campaign.txt").unwrap_or_default()
-        } else {
-            String::new()
-        };
-
-        let title = match header_line(&text, "title") {
-            Some(t) => t.split(' ').filter_map(MsgPart::named).collect(),
-            None => vec![MsgPart::literal(name.as_str())],
-        };
-        let mut mods = match header_line(&text, "mods") {
-            Some(m) => Some(m.to_owned()),
-            None if text.split('\n').any(|l| l == "mods") => Some(String::new()),
-            None => None,
-        };
-        if resources.isfile("mods.txt") {
-            mods = resources.read_text("mods.txt");
+        let mut problems = Vec::new();
+        let mut lines = Keywords::new();
+        if let Some(file) = resources.text_file("campaign.txt") {
+            (lines, problems) = read_keyword_file(&file, &["title", "mods"]);
+        }
+        let title = said(&lines, "title");
+        let title = title.unwrap_or_else(|| vec![MsgPart::literal(name.as_str())]);
+        let mut mods = lines.get("mods").map(|(_, words)| words.join(" "));
+        if let Some(text) = resources.read_text("mods.txt") {
+            let lines: Vec<String> = code_lines(&text).into_iter().map(|(_, l)| l).collect();
+            mods = Some(lines.join(","));
         }
         let mut campaign = Campaign {
             name,
@@ -182,19 +110,25 @@ impl Campaign {
             title,
             mods,
             chapters: Vec::new(),
-            lost: Vec::new(),
+            problems,
         };
-        (campaign.chapters, campaign.lost) = campaign.read_chapters();
+        let (chapters, problems) = campaign.read_chapters();
+        campaign.chapters = chapters;
+        campaign.problems.extend(problems);
         campaign
     }
 
     /// The chapters from 0 to the last before a number without a file, or a
-    /// file that is no map, and what is lost.
-    fn read_chapters(&self) -> (Vec<Chapter>, Vec<String>) {
+    /// file that is no map, and what is wrong with them.
+    fn read_chapters(&self) -> (Vec<Chapter>, Vec<Problem>) {
+        let mut problems = Vec::new();
         let mut chapters = Vec::new();
-        let mut lost = Vec::new();
+        // The files and the folders that are no chapter.
+        let mut lost: Vec<Problem> = Vec::new();
+        let of = |file: &str, what: String| {
+            Problem::new(FileLine::whole(format!("{}/{file}", self.name)), what)
+        };
         let mut read = Vec::new();
-        let name = &self.name;
         for number in 0_i64.. {
             let mut filename = format!("{number}.txt");
             if !self.resources.isfile(&filename) {
@@ -202,9 +136,10 @@ impl Campaign {
                 if !self.resources.isfile(&filename) {
                     let later = |f: &String| chapter_of(f).filter(|n| *n > number);
                     if let Some(later) = self.resources.filenames().iter().filter_map(later).min() {
-                        lost.push(format!(
-                            "{name}: there is no chapter {number}, so chapter {later} is not in the campaign"
-                        ));
+                        let what = format!(
+                            "there is no chapter {number}, so chapter {later} is not in the campaign"
+                        );
+                        lost.push(Problem::new(FileLine::whole(&self.name), what));
                     }
                     break;
                 }
@@ -212,16 +147,15 @@ impl Campaign {
             read.push(filename.clone());
             let cutscene = filename
                 .ends_with(".txt")
-                .then(|| self.resources.read_text(&filename))
-                .flatten();
+                .then(|| self.resources.text_file(&filename))
+                .flatten()
+                .filter(|file| file.text.split('\n').next() == Some(CUT_SCENE));
             match cutscene {
-                Some(text) if text.split_inclusive('\n').next() == Some("cut_scene_chapter\n") => {
-                    let named = |keyword| -> Option<Msg> {
-                        let line = header_line(&text, keyword)?;
-                        Some(line.split(' ').filter_map(MsgPart::named).collect())
-                    };
-                    let title = named("title").unwrap_or_else(|| nb2msg(number));
-                    let sequence = named("sequence").unwrap_or_default();
+                Some(file) => {
+                    let (lines, wrong) = read_keyword_file(&file, &["title", "sequence"]);
+                    problems.extend(wrong);
+                    let title = said(&lines, "title").unwrap_or_else(|| nb2msg(number));
+                    let sequence = said(&lines, "sequence").unwrap_or_default();
                     chapters.push(Chapter::CutScene {
                         number: number as usize,
                         title,
@@ -233,9 +167,9 @@ impl Campaign {
                     let mut map = match read.and_then(|bytes| Map::from_bytes(bytes, &filename)) {
                         Ok(map) => map,
                         Err(e) => {
-                            lost.push(format!(
-                                "{name}/{filename}: {e}; it is not in the campaign, nor what comes after it"
-                            ));
+                            let what =
+                                format!("{e}; it is not in the campaign, nor what comes after it");
+                            lost.push(of(&filename, what));
                             break;
                         }
                     };
@@ -253,24 +187,22 @@ impl Campaign {
             if let Some(number) = chapter_of(&file).filter(|n| *n <= last && !read.contains(&file))
             {
                 let chapter = read.iter().find(|f| chapter_of(f) == Some(number));
-                lost.push(match chapter {
-                    Some(chapter) => {
-                        format!("{name}/{file} is not in the campaign: {chapter} is chapter {number}")
-                    }
-                    None => format!(
-                        "{name}/{file} is not in the campaign: chapter {number} is {number}.txt or {number}.zip"
-                    ),
-                });
+                let why = match chapter {
+                    Some(chapter) => format!("{chapter} is chapter {number}"),
+                    None => format!("chapter {number} is {number}.txt or {number}.zip"),
+                };
+                lost.push(of(&file, format!("it is not in the campaign: {why}")));
             }
         }
         for folder in self.resources.dirnames() {
             if folder.parse::<u32>().is_ok() {
-                lost.push(format!(
-                    "{name}/{folder} is not in the campaign: a chapter is a .txt or a .zip file, not a folder"
-                ));
+                let what = "it is not in the campaign: a chapter is a .txt or a .zip file, not a \
+                            folder";
+                lost.push(of(&folder, what.to_owned()));
             }
         }
-        (chapters, lost)
+        problems.extend(lost);
+        (chapters, problems)
     }
 
     /// The name in `campaigns.ini`: the campaign's name with only letters,
@@ -590,6 +522,29 @@ pub fn resume_mission(
 mod tests {
     use super::*;
     use crate::testkit::imported_tests_dir;
+
+    #[test]
+    fn the_lines_of_a_campaign_take_comments_and_the_last_of_each_counts() {
+        let read = |text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("campaign.txt"), text).unwrap();
+            let c = Campaign::new(Package::from_path(dir.path()).unwrap(), "saga");
+            (c.title, c.mods)
+        };
+        let (title, mods) =
+            read("; mine\ntitle prologue ; the start\nmods orc\n mods orc, my_mod\n");
+        assert_eq!(title, [MsgPart::Name("prologue".into())]);
+        assert_eq!(mods.as_deref(), Some("orc, my_mod"));
+        // Without a title that can be said, it is called by its folder.
+        for text in ["", "title\n", "title Capital\n"] {
+            assert_eq!(
+                read(text),
+                (vec![MsgPart::literal("saga")], None),
+                "{text:?}"
+            );
+        }
+        assert_eq!(read("mods\n").1.as_deref(), Some(""));
+    }
 
     #[test]
     fn the_bookmark_file_reads_and_writes_as_configparser_does() {

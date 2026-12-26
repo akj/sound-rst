@@ -9,7 +9,7 @@ use super::{
     Kind, MAX_ANCESTORS, MAX_DEFINITIONS, MAX_FILES, MAX_INHERITED_PROPERTIES, MAX_NAME_CHARS,
     MAX_NB_OF_RESOURCE_TYPES, MAX_PARENTS, MAX_PROPERTIES, kind_of,
 };
-use crate::defs::{Source, preprocess_within_limits, source_lines};
+use crate::defs::{FileLine, Problem, Source, code_lines_within_limits};
 use crate::nofloat::PRECISION;
 
 /// Why the rules are refused: what is wrong with each line that has a
@@ -46,28 +46,29 @@ impl Mistakes {
     }
 
     /// Each mistake after its place in `source`, in the order of the text.
-    pub fn sentences(&self, source: &Source) -> Vec<String> {
+    pub fn problems(&self, source: &Source) -> Vec<Problem> {
         let all = self.by_line.iter();
-        all.map(|(&line, what)| sentence(source, line, what))
+        all.map(|(&line, what)| problem(source, line, what))
             .collect()
     }
 
     /// The mistake to say when only one is: the first line that could not
     /// be read, else the first of all.
-    pub fn first(&self, source: &Source) -> String {
+    pub fn first(&self, source: &Source) -> Option<Problem> {
         let unread = self
             .unread
             .and_then(|line| self.by_line.get_key_value(&line));
         let first = unread.or_else(|| self.by_line.first_key_value());
-        first.map_or_else(String::new, |(&line, what)| sentence(source, line, what))
+        first.map(|(&line, what)| problem(source, line, what))
     }
 }
 
-fn sentence(source: &Source, line: usize, what: &str) -> String {
-    match line {
-        0 => what.to_owned(),
-        _ => format!("{}: {what}", source.place(line)),
-    }
+fn problem(source: &Source, line: usize, what: &str) -> Problem {
+    let at = match line {
+        0 => FileLine::default(),
+        _ => source.place(line),
+    };
+    Problem::new(at, what)
 }
 
 /// The properties of `parameters`.
@@ -279,14 +280,14 @@ impl Definitions {
     /// changes a class of the game. No definition goes on in the next file.
     /// The error is a limit that the text is over: nothing more is read.
     pub fn read(source: &Source, mistakes: &mut Mistakes) -> Result<Definitions, String> {
-        let s = preprocess_within_limits(&source.text)?;
+        let lines = code_lines_within_limits(&source.text)?;
         let mut d = Definitions::default();
         let mut open = Open::Nothing;
         let mut file = 0;
         // How many resource types the classes above use.
         let mut used = 0;
         let mut cleared_at = 0;
-        for (text_line, line) in s.split('\n').zip(source_lines(&source.text)) {
+        for (line, text_line) in lines {
             let words: Vec<String> = text_line.split_whitespace().map(str::to_owned).collect();
             let Some((first, rest)) = words.split_first() else {
                 continue;

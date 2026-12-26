@@ -8,6 +8,7 @@
 
 use std::sync::Arc;
 
+use crate::defs::{FileLine, Problem};
 use crate::nofloat::py_int;
 use crate::rules::{Rules, TypeId};
 
@@ -36,8 +37,7 @@ pub(crate) enum Step<U> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Line {
     pub text: String,
-    /// `orc/ai.txt, line 3`.
-    pub place: String,
+    pub place: FileLine,
 }
 
 /// A script of `ai.txt`, with each line as written.
@@ -46,7 +46,7 @@ pub(crate) struct Script {
     name: String,
     lines: Arc<[String]>,
     /// Where each line is.
-    places: Vec<String>,
+    places: Vec<FileLine>,
     steps: Vec<Step<String>>,
 }
 
@@ -103,8 +103,8 @@ fn modulo(signed: &str, len: i64) -> i64 {
 impl Script {
     /// Reads the lines of the script `name`, with a warning for each line
     /// that has a mistake.
-    pub(crate) fn parse(name: &str, lines: Vec<Line>, warnings: &mut Vec<String>) -> Script {
-        let (lines, places): (Vec<String>, Vec<String>) =
+    pub(crate) fn parse(name: &str, lines: Vec<Line>, warnings: &mut Vec<Problem>) -> Script {
+        let (lines, places): (Vec<String>, Vec<FileLine>) =
             lines.into_iter().map(|l| (l.text, l.place)).unzip();
         let steps = (0..lines.len())
             .map(|i| {
@@ -115,8 +115,9 @@ impl Script {
                 });
                 let line = lines.get(i).map_or("", |l| l.trim());
                 for mistake in mistakes {
-                    let place = places.get(i).map_or("", String::as_str);
-                    warnings.push(format!("{place}: in {name}, \"{line}\": {mistake}"));
+                    let place = places.get(i).cloned().unwrap_or_default();
+                    let what = format!("in {name}, \"{line}\": {mistake}");
+                    warnings.push(Problem::new(place, what));
                 }
                 step
             })
@@ -136,7 +137,7 @@ impl Script {
 
     /// The script as played with `rules`, with a warning for each unit to
     /// get that the rules lack. Such a unit is left out of its line.
-    pub(crate) fn plan(&self, rules: &Rules, warnings: &mut Vec<String>) -> Plan {
+    pub(crate) fn plan(&self, rules: &Rules, warnings: &mut Vec<Problem>) -> Plan {
         // A class the rules have and that is not a type, such as a faction,
         // is a unit the computer never has.
         let unit = |name: &String| rules.has_class(name).then(|| rules.type_id(name));
@@ -151,11 +152,12 @@ impl Script {
                         .filter_map(|(n, name)| {
                             let t = unit(name);
                             if t.is_none() {
-                                warnings.push(format!(
-                                    "{place}: in {}, \"{}\": get: unknown unit: '{name}'",
+                                let what = format!(
+                                    "in {}, \"{}\": get: unknown unit: '{name}'",
                                     self.name,
                                     line.trim()
-                                ));
+                                );
+                                warnings.push(Problem::new(place.clone(), what));
                             }
                             t.map(|t| (*n, t))
                         })
@@ -278,6 +280,7 @@ fn step(lines: &[String], i: usize, mistakes: &mut Vec<String>) -> Result<Step<S
 mod tests {
     use super::*;
     use crate::AiScripts;
+    use crate::defs::sentences;
 
     fn read(f: &str) -> String {
         // The original's own test files stay in its checkout.
@@ -295,7 +298,7 @@ mod tests {
     fn warnings(rules: &[&str], ai: &[&str]) -> Vec<String> {
         let rules = Rules::load(&rules.iter().map(|f| read(f)).collect::<Vec<_>>()).unwrap();
         let ai = AiScripts::load(&ai.iter().map(|f| read(f)).collect::<Vec<_>>());
-        ai.check(&rules)
+        sentences(&ai.check(&rules))
     }
 
     #[test]
@@ -335,7 +338,7 @@ mod tests {
         lines
             .map(|(i, l)| Line {
                 text: (*l).to_owned(),
-                place: format!("line {}", i + 1),
+                place: FileLine::new("", i + 1),
             })
             .collect()
     }
@@ -343,7 +346,8 @@ mod tests {
     fn parse(lines: &[&str]) -> (Vec<Step<String>>, Vec<String>) {
         let mut warnings = Vec::new();
         let lines = numbered(lines);
-        (Script::parse("s", lines, &mut warnings).steps, warnings)
+        let steps = Script::parse("s", lines, &mut warnings).steps;
+        (steps, sentences(&warnings))
     }
 
     #[test]
@@ -448,7 +452,7 @@ mod tests {
         let footman = rules.type_id("footman");
         assert_eq!(plan.steps(), [Step::Get(vec![(2, footman)])]);
         assert_eq!(
-            warnings,
+            sentences(&warnings),
             ["line 1: in s, \"get 5 dancer 2 footman\": get: unknown unit: 'dancer'"]
         );
     }

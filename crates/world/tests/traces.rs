@@ -108,10 +108,10 @@ fn dump_static(w: &World) -> Vec<String> {
     let join = |v: &[MsgPart]| v.iter().map(number).collect::<Vec<_>>().join(",");
     let mut out = vec![format!(
         "map title={} objective={} players={}-{} starts={} computers={} food={}",
-        join(&m.title),
+        join(&m.header.title),
         join(&m.objective),
-        m.nb_players_min,
-        m.nb_players_max,
+        m.header.nb_players_min,
+        m.header.nb_players_max,
         m.players_starts.len(),
         m.computers_starts.len(),
         m.global_food_limit

@@ -55,12 +55,12 @@ fn a_mod_with_a_mistake_in_each_file_is_told_all_of_them() {
         check(broken.to_str().unwrap()),
         "the mod broken: 10 mistakes.\n\
          broken/mod.txt: it needs the mod missing, which is not installed\n\
-         broken/ui/style.txt line 2: footman.titel: the game has no attribute of this name\n\
-         broken/ui/style.txt line 3: footman.title: no_such names no phrase and no sound\n\
-         broken/ui/bindings.txt line 1 is ignored ('no_such' is not a command): q: no_such\n\
-         broken/text/fr.txt is refused: line 2: not 'name = words'\n\
-         broken/text/fr.txt is refused: line 3: no words after '='\n\
-         broken/ui/game_help.txt line 1: no_such names no phrase and no sound\n\
+         broken/ui/style.txt, line 2: footman.titel: the game has no attribute of this name\n\
+         broken/ui/style.txt, line 3: footman.title: no_such names no phrase and no sound\n\
+         broken/ui/bindings.txt, line 1: it is ignored ('no_such' is not a command): q: no_such\n\
+         broken/text/fr.txt, line 2: not 'name = words', so the whole file is refused\n\
+         broken/text/fr.txt, line 3: no words after '=', so the whole file is refused\n\
+         broken/ui/game_help.txt, line 1: no_such names no phrase and no sound\n\
          broken/rules.txt, line 3: error in footman.hp_max: fourty is not a number\n\
          broken/rules.txt, line 5: error in knight.cost: it gives 1 amount, and the number of \
          resource types is 2\n\
@@ -124,22 +124,21 @@ fn a_campaign_is_checked_with_its_missions() {
     );
     assert_eq!(
         check(story.to_str().unwrap()),
-        "the campaign story: 13 mistakes.\n\
+        "the campaign story: 12 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
          story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
+         story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
+         replaces it\n\
+         story/0.txt, line 4: the game does not use it: it does not start with title or \
+         sequence\n\
+         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
+         story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
+         story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
-         story/campaign.txt, line 2: the game passes over the whole line, because it holds a \
-         comma; mods.txt can name any mods\n\
-         story/0.txt, line 2: the game passes over the whole line, because it holds a capital \
-         letter\n\
-         story/0.txt, line 3: the game passes over the whole line, because it holds a comment\n\
-         story/0.txt, line 4: the game passes over it: it does not start with title or sequence\n\
+         story/0.txt, line 2: Capital is not a name or a count\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
-         map story/2: no square z9\n\
-         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
-         story/02.txt is not in the campaign: 2.txt is chapter 2\n\
-         story/3 is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n"
+         map story/2: no square z9\n"
     );
 }
 
@@ -185,18 +184,19 @@ fn every_choice_of_a_random_map_is_built() {
     );
 }
 
-/// The simulation reads the line, and the menu does not: it would offer no
-/// way to start the map.
+/// The menus read a map as a game does, so only a line that another one
+/// replaces is told.
 #[test]
-fn a_line_that_only_the_menu_passes_over_is_told() {
+fn a_line_of_a_map_that_a_later_line_replaces_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let start = "player 10 10 a1 peasant\n".repeat(2);
-    let map = format!("{MAP}nb_players_min 2\nnb_players_max 2 ; a duel\n{start}");
+    let map =
+        format!("{MAP}nb_players_min 1\nnb_players_min 2\nnb_players_max 2 ; a duel\n{start}");
     write(dir.path(), &[("duel.txt", &map)]);
     assert_eq!(
         check(dir.path().join("duel.txt").to_str().unwrap()),
         "the map duel: 1 mistake.\n\
-         map duel, line 5: the menu passes over the whole line, because it holds a comment\n"
+         map duel, line 4: the nb_players_min line below, line 5, replaces it\n"
     );
 }
 

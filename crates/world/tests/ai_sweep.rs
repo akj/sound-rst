@@ -234,7 +234,7 @@ impl Files {
             "no mod with a rules.txt or an ai.txt at {the_mod:?}"
         );
         assert_eq!(Rules::load(&files.rules).err(), None);
-        assert_eq!(AiScripts::load(&files.ai).warnings, Vec::<String>::new());
+        assert_eq!(AiScripts::load(&files.ai).warnings, []);
         files
     }
 
@@ -267,7 +267,7 @@ struct Who {
 /// turns at most.
 fn play(files: &Files, map: &str, seed: i64, ais: &[String], turns: usize) -> Played {
     let w = world(files, map, seed);
-    let seats = usize::try_from(w.map.nb_players_max).unwrap();
+    let seats = usize::try_from(w.map.header.nb_players_max).unwrap();
     let who: Vec<Who> = (0..seats)
         .map(|i| Who {
             ai: ais[i % ais.len()].clone(),

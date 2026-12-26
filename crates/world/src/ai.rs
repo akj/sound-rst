@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::abort::{Abort, Res};
+use crate::defs::{FileLine, Problem};
 use crate::entity::{EntityId, Place, SquareId};
 use crate::nofloat::{floordiv, square_of_distance};
 use crate::orders::{Keyword, Request, TargetRef};
@@ -264,14 +265,13 @@ impl Door<'_> {
         let plan = match self.script(&name) {
             Some(script) => Some(script.plan(self.rules(), &mut warnings)),
             None => {
-                warnings.push(format!(
-                    "no script '{name}' in ai.txt: the computer plays without one"
-                ));
+                let what = format!("no script '{name}' in ai.txt: the computer plays without one");
+                warnings.push(Problem::new(FileLine::default(), what));
                 None
             }
         };
         for w in warnings {
-            self.warn(w);
+            self.warn(w.to_string());
         }
         let time = self.time();
         let c = self.state_mut();
@@ -2139,7 +2139,7 @@ starting_resources 100 100
             "townhall 2 peasant",
         );
         assert_eq!(
-            w.ai_scripts.warnings,
+            crate::defs::sentences(&w.ai_scripts.warnings),
             [
                 "line 2: in easy, \"watchdog soon\": watchdog needs a number",
                 "line 3: in easy, \"goto_random\": goto_random needs labels",

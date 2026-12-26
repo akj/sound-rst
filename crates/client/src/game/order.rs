@@ -2,6 +2,7 @@
 //! comment, requirements and costs, shortcut and place in the menu.
 
 use soundrts_world::msg::{Msg, MsgPart, Phrase, msg, nb2msg};
+use soundrts_world::nofloat::py_float;
 use soundrts_world::orders::{Keyword, MenuEntry};
 use soundrts_world::rules::{ClassId, TypeId};
 use soundrts_world::{EntityId, KeywordOrder, SeatView};
@@ -35,33 +36,21 @@ pub fn substitute_args(t: Msg, arg: &Msg) -> Msg {
 }
 
 /// The place of an order kind in the menu: its style `index`, or the end.
-pub fn ord_index(style: &Style, log: &crate::log::Log, keyword: &str) -> f64 {
+pub fn ord_index(style: &Style, keyword: &str) -> f64 {
     let words = style.get(keyword).index.as_deref().unwrap_or_default();
-    match words.first() {
-        Some(w) => match soundrts_world::nofloat::py_float(w) {
-            Ok(f) => f,
-            Err(_) => {
-                log.warning(format!(
-                    "{keyword}.index should be a number or nothing (check style.txt)"
-                ));
-                9999.0
-            }
-        },
-        None => 9999.0,
-    }
+    let index = words.first().and_then(|w| py_float(w).ok());
+    index.unwrap_or(9999.0)
 }
 
 /// The order kinds of the menus: those with an `index` in style, in index
 /// order.
-pub fn orders_list(style: &Style, log: &crate::log::Log) -> Vec<Keyword> {
+pub fn orders_list(style: &Style) -> Vec<Keyword> {
     let mut list: Vec<Keyword> = Keyword::ALL
         .iter()
         .copied()
         .filter(|k| style.get(k.as_str()).index.is_some())
         .collect();
-    list.sort_by(|a, b| {
-        ord_index(style, log, a.as_str()).total_cmp(&ord_index(style, log, b.as_str()))
-    });
+    list.sort_by(|a, b| ord_index(style, a.as_str()).total_cmp(&ord_index(style, b.as_str())));
     list
 }
 
@@ -130,7 +119,7 @@ impl OrderTypeView {
             requirements: entry.requirements.clone(),
             title,
             shortcut,
-            index: ord_index(style, log, keyword.as_str()),
+            index: ord_index(style, keyword.as_str()),
             comment,
             cost: info.cost,
             food_cost: info.food_cost,
@@ -252,14 +241,14 @@ mod tests {
 
     #[test]
     fn the_menu_lists_the_order_kinds_with_an_index_in_index_order() {
-        let mut style = Style::new(crate::log::Log::silent());
+        let mut style = Style::default();
         let text = "def go\nindex 1\ndef train\nindex 7\ndef stop\nindex 0.5\ndef gather\nindex 3\ndef build\nindex x\n";
         let file = crate::package::TextFile {
             path: "ui/style.txt".to_owned(),
             text: text.to_owned(),
         };
         style.load(&[file], &|_| true);
-        let list = orders_list(&style, &crate::log::Log::silent());
+        let list = orders_list(&style);
         assert_eq!(
             list,
             [

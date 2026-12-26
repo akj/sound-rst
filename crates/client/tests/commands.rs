@@ -3,7 +3,6 @@
 
 use soundrts::bindings::{Bindings, game_bindings_text};
 use soundrts::game::command::{GameCommand, is_command};
-use soundrts::log::Log;
 use soundrts::package::TextFile;
 use soundrts::testkit::{Harness, Script, game_root};
 
@@ -28,11 +27,9 @@ fn every_command_of_bindings_txt_is_parsed_into_a_handled_command() {
     // Every distinct name, as written in the file.
     let mut names: Vec<String> = Vec::new();
     let mut raw: Bindings<String> = Bindings::new();
-    raw.load(
-        &file("res/ui/bindings.txt", &text),
-        &|name, _| Ok(name.to_owned()),
-        &Log::silent(),
-    );
+    raw.load(&file("res/ui/bindings.txt", &text), &|name, _| {
+        Ok(name.to_owned())
+    });
     for (_, name) in raw.iter() {
         if !names.contains(name) {
             names.push(name.clone());
@@ -47,14 +44,13 @@ fn every_command_of_bindings_txt_is_parsed_into_a_handled_command() {
     let h = Harness::new("en", Script::new());
     let mut typed: Bindings<GameCommand> = Bindings::new();
     let text = game_bindings_text(&h.client.res, &h.client.paths.custom_bindings());
-    typed.load(&text, &GameCommand::parse, &h.client.log);
+    typed.load(&text, &GameCommand::parse);
     // The client's own bindings come on top of the file's, and replace
     // its six modifiers pressed alone.
     let mut own: Bindings<String> = Bindings::new();
     own.load(
         &file("client", soundrts::bindings::CLIENT_BINDINGS),
         &|name, _| Ok(name.to_owned()),
-        &Log::silent(),
     );
     let replaced = own.iter().filter(|(c, _)| raw.get(c).is_some()).count();
     assert_eq!(replaced, 6);

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use crate::ai::script::{Line, Script};
-use crate::defs::{Source, check_size, preprocess_within_limits, source_lines};
+use crate::defs::{FileLine, Problem, Source, check_size, code_lines_within_limits};
 use crate::nofloat::PRECISION;
 
 mod definitions;
@@ -591,7 +591,7 @@ pub struct Faction {
     /// script, or a [`Role`] the rules lack.
     words: BTreeMap<String, String>,
     /// Where each of them is.
-    places: BTreeMap<String, String>,
+    places: BTreeMap<String, FileLine>,
 }
 
 /// A type the simulation itself names. A computer player trains the
@@ -686,18 +686,20 @@ impl Rules {
     /// first of all.
     pub fn load<S: AsRef<str>>(texts: &[S]) -> Result<Rules, String> {
         Rules::read_all(texts).map_err(|(source, mistakes)| {
-            let first = mistakes.first(&source);
+            let first = mistakes
+                .first(&source)
+                .map_or_else(String::new, |p| p.to_string());
             let first: String = first.chars().take(MAX_REFUSAL_CHARS).collect();
             format!("the rules are refused: {first}")
         })
     }
 
-    /// The same, with a sentence for each line that has a mistake, in the
+    /// The same, with the problem of each line that has a mistake, in the
     /// order of the texts. It gives the line in its file if the texts name
     /// their files ([`crate::defs::with_file_name`]), else the text's, or
     /// with several texts, its number too.
-    pub fn check<S: AsRef<str>>(texts: &[S]) -> Result<Rules, Vec<String>> {
-        Rules::read_all(texts).map_err(|(source, mistakes)| mistakes.sentences(&source))
+    pub fn check<S: AsRef<str>>(texts: &[S]) -> Result<Rules, Vec<Problem>> {
+        Rules::read_all(texts).map_err(|(source, mistakes)| mistakes.problems(&source))
     }
 
     fn read_all<S: AsRef<str>>(texts: &[S]) -> Result<Rules, (Source, Mistakes)> {
@@ -1685,7 +1687,7 @@ fn versus(words: &[String], names: &Names) -> Result<Vec<(ClassId, i64)>, String
 pub struct AiScripts {
     scripts: Vec<(String, Script)>,
     /// What went wrong while reading.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Problem>,
 }
 
 impl AiScripts {
@@ -1704,7 +1706,10 @@ impl AiScripts {
         if let Err(e) = read {
             return AiScripts {
                 scripts: Vec::new(),
-                warnings: vec![format!("the computer player scripts are refused: {e}")],
+                warnings: vec![Problem::new(
+                    FileLine::default(),
+                    format!("the computer player scripts are refused: {e}"),
+                )],
             };
         }
         ai
@@ -1713,7 +1718,7 @@ impl AiScripts {
     /// What is wrong with the scripts when they are played with `rules`: the
     /// warnings of reading them, each unit to get that the rules lack, and
     /// each script that a faction names and that is not there.
-    pub fn check(&self, rules: &Rules) -> Vec<String> {
+    pub fn check(&self, rules: &Rules) -> Vec<Problem> {
         let mut mistakes = self.warnings.clone();
         for (_, script) in &self.scripts {
             script.plan(rules, &mut mistakes);
@@ -1724,11 +1729,10 @@ impl AiScripts {
             });
             for (word, own) in scripts {
                 if let Some(missing) = [word, own].into_iter().find(|n| self.get(n).is_none()) {
-                    let place = faction.places.get(word).map_or("", String::as_str);
+                    let place = faction.places.get(word).cloned().unwrap_or_default();
                     let faction = &faction.name;
-                    mistakes.push(format!(
-                        "{place}: error in {faction}.{word}: ai.txt has no script {missing}"
-                    ));
+                    let what = format!("error in {faction}.{word}: ai.txt has no script {missing}");
+                    mistakes.push(Problem::new(place, what));
                 }
             }
         }
@@ -1736,16 +1740,14 @@ impl AiScripts {
     }
 
     fn read(&mut self, source: &Source) -> Result<(), String> {
-        let s = preprocess_within_limits(&source.text)?;
+        let lines = code_lines_within_limits(&source.text)?;
         for &line in &source.unfinished {
-            let place = source.place(line);
-            self.warnings.push(format!(
-                "{place}: a backslash ends the last line of the file"
-            ));
+            let what = "a backslash ends the last line of the file";
+            self.warnings.push(Problem::new(source.place(line), what));
         }
         let mut scripts: Vec<(String, Vec<Line>)> = Vec::new();
         let mut name: Option<String> = None;
-        for (line, number) in s.split('\n').zip(source_lines(&source.text)) {
+        for (number, line) in lines {
             let words: Vec<&str> = line.split_whitespace().collect();
             let Some(&w0) = words.first() else {
                 continue;
@@ -1753,7 +1755,8 @@ impl AiScripts {
             if w0 == "def" {
                 let Some(n) = words.get(1) else {
                     let place = source.place(number);
-                    self.warnings.push(format!("{place}: a def without a name"));
+                    self.warnings
+                        .push(Problem::new(place, "a def without a name"));
                     continue;
                 };
                 let n = (*n).to_owned();
@@ -1769,14 +1772,14 @@ impl AiScripts {
             } else if let Some(n) = &name {
                 if let Some(e) = scripts.iter_mut().find(|(k, _)| k == n) {
                     e.1.push(Line {
-                        text: line.to_owned(),
+                        text: line,
                         place: source.place(number),
                     });
                 }
             } else {
                 let place = source.place(number);
                 self.warnings
-                    .push(format!("{place}: 'def <AI_name>' is missing above it"));
+                    .push(Problem::new(place, "'def <AI_name>' is missing above it"));
             }
         }
         self.scripts = scripts
@@ -1804,6 +1807,7 @@ impl AiScripts {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use crate::defs::sentences;
 
     /// The rules of `text`, which have no mistake.
     fn loaded(text: &str) -> Rules {
@@ -2130,8 +2134,10 @@ mod tests {
         );
         // A parent misspelt is the mistake, not the class it leaves out.
         assert_eq!(
-            Rules::check(&["def a\nclass building\ncan_train c\ndef c\nis_a aa\nhp_max 5\n"])
-                .unwrap_err(),
+            sentences(
+                &Rules::check(&["def a\nclass building\ncan_train c\ndef c\nis_a aa\nhp_max 5\n"])
+                    .unwrap_err()
+            ),
             ["line 5: error in c.is_a: aa doesn't exist"]
         );
         // The class that a misspelt parent leaves without a child is right.
@@ -2207,7 +2213,7 @@ mod tests {
                     def d\nhp_max 1\n\
                     def e\nclass faction\na z\n";
         assert_eq!(
-            Rules::check(&[text]).unwrap_err(),
+            sentences(&Rules::check(&[text]).unwrap_err()),
             [
                 "line 1: hp_max is before the first def",
                 "line 5: error in a.hp_max: x is not a number",
@@ -2310,12 +2316,12 @@ mod tests {
         let ai = AiScripts::load(&[(0..501).map(|i| format!("def s{i}\n")).collect::<String>()]);
         assert!(ai.names().is_empty());
         assert_eq!(
-            ai.warnings,
+            sentences(&ai.warnings),
             ["the computer player scripts are refused: more than 500 scripts"]
         );
         let ai = AiScripts::load(&["def a\n".repeat(10_001)]);
         assert_eq!(
-            ai.warnings,
+            sentences(&ai.warnings),
             ["the computer player scripts are refused: 10002 lines, more than 10000"]
         );
     }

@@ -11,11 +11,8 @@ fn command(name: &str, args: &str) -> GameCommand {
 
 fn load(h: &Harness) -> Bindings<GameCommand> {
     let mut b = Bindings::new();
-    b.load(
-        &game_bindings_text(&h.client.res, &h.client.paths.custom_bindings()),
-        &GameCommand::parse,
-        &h.client.log,
-    );
+    let files = game_bindings_text(&h.client.res, &h.client.paths.custom_bindings());
+    h.client.log.problems(&b.load(&files, &GameCommand::parse));
     b
 }
 
@@ -51,9 +48,11 @@ fn a_refused_line_of_the_players_bindings_is_logged_with_its_file_and_its_line()
     let log = h.log_text();
     let custom = custom.display();
     for refused in [
-        format!("{custom} line 4 is ignored ('WIN' is not an allowed key modifier): WIN a: escape"),
         format!(
-            "{custom} line 5 is ignored ('no_such_command' is not a command): F11: no_such_command"
+            "{custom}, line 4: it is ignored ('WIN' is not an allowed key modifier): WIN a: escape"
+        ),
+        format!(
+            "{custom}, line 5: it is ignored ('no_such_command' is not a command): F11: no_such_command"
         ),
     ] {
         assert!(log.contains(&refused), "{refused} in:\n{log}");

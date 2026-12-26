@@ -196,7 +196,7 @@ fn two_player_games_run_200_turns_on_every_multiplayer_map() {
     assert!(maps.len() >= 60, "only {} maps found", maps.len());
     for (i, m) in maps.iter().enumerate() {
         let mut w = build(&rules, &ai, &common::read(m), i as i64).unwrap();
-        if w.map.nb_players_max < 2 {
+        if w.map.header.nb_players_max < 2 {
             continue;
         }
         let players = w
