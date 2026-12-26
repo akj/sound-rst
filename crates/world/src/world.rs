@@ -11,7 +11,7 @@ use crate::collision::CollisionMatrix;
 use crate::command::Command;
 use crate::entity::{
     Action, ActionKind, COLLISION_RADIUS, Creature, Entity, EntityId, Kind, MemoryRef, Names,
-    Place, PlayerId, SquareId, Target,
+    Place, PlayerId, SquareId, Target, hash_apart,
 };
 use crate::events::{EntityEvent, Event};
 use crate::known::KnownEntity;
@@ -315,7 +315,7 @@ impl World {
 
     /// The bytes a clone of this world takes, at most or nearly: its
     /// longest lists as stored, and the bytes that the hash of everything
-    /// a clone does not share takes in.
+    /// a clone does not share takes in, with each remembered entity once.
     pub(crate) fn copy_size(&self) -> u64 {
         /// A list's pointer, length and capacity, and the least that is
         /// allocated for what it holds.
@@ -348,7 +348,13 @@ impl World {
             size_of_val(self.players_arena.as_slice()),
         ];
         let mut count = Count(lists.iter().fold(0, |sum, &n| sum.saturating_add(n as u64)));
-        self.hash(&mut count);
+        let mut remembered = hash_apart(self, &mut count);
+        let mut counted = BTreeSet::new();
+        while let Some(e) = remembered.pop() {
+            if counted.insert(Arc::as_ptr(&e)) {
+                remembered.extend(hash_apart(&*e, &mut count));
+            }
+        }
         // What the hash of a world leaves out, and a large map, or a long
         // or hostile game, can make large.
         self.grid_names.hash(&mut count);

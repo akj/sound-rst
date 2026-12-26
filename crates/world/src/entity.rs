@@ -11,7 +11,9 @@
 //! corpse the unit it was, a creature its owner, hit points and orders. The
 //! state that only some creatures have is in [`CreatureKind`].
 
+use std::cell::RefCell;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::nofloat::PRECISION;
@@ -83,10 +85,45 @@ pub(crate) enum TargetIdentity {
 
 /// A remembered entity: a copy of the entity made when it went out of
 /// sight, owned by one player's memory.
-#[derive(Clone, Debug, Hash)]
+#[derive(Clone, Debug)]
 pub struct MemoryRef {
     pub owner: PlayerId,
     pub snapshot: Arc<Entity>,
+}
+
+impl Hash for MemoryRef {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let MemoryRef { owner, snapshot } = self;
+        owner.hash(state);
+        hash_snapshot(snapshot, state);
+    }
+}
+
+thread_local! {
+    /// The remembered entities met by [`hash_apart`], while it runs.
+    static MET: RefCell<Option<Vec<Arc<Entity>>>> = const { RefCell::new(None) };
+}
+
+/// Hashes a remembered entity, with those that its orders aim at, and
+/// theirs: as often as each is named.
+pub(crate) fn hash_snapshot(snapshot: &Arc<Entity>, state: &mut impl Hasher) {
+    let apart = MET.with_borrow_mut(|met| {
+        met.as_mut()
+            .map(|met| met.push(Arc::clone(snapshot)))
+            .is_some()
+    });
+    if !apart {
+        snapshot.hash(state);
+    }
+}
+
+/// Hashes `value` without the remembered entities it names, and returns
+/// those. Remembered entities name each other through their orders, so to
+/// follow every name takes time without limit in a hostile game.
+pub(crate) fn hash_apart(value: &impl Hash, state: &mut impl Hasher) -> Vec<Arc<Entity>> {
+    MET.set(Some(Vec::new()));
+    value.hash(state);
+    MET.take().unwrap_or_default()
 }
 
 /// What an order or an action aims at.

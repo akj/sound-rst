@@ -505,7 +505,7 @@ fn a_hostile_record_that_plays_as_a_player_without_a_seat_keeps_nothing_it_is_to
         .find(|p| !host.seats().contains(p))
         .unwrap();
     let _ = host.queue(me, Command::Cheat(Cheat::PlayAs(other)));
-    host.queue_line(other, "speed 1");
+    host.queue_line(me, "speed 1");
     host.step_seats(&[]);
     assert!(host.world().player(other).end_of_turn.is_none());
     assert!(host.world.drain_events(other).is_empty());

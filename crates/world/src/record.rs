@@ -385,11 +385,8 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     }
 
     /// What `seat` is told of the game as it is now, as [`Host::message`].
-    /// A command refused leaves the game as it was after the turn before.
     pub fn message(&mut self, seat: PlayerId) -> Result<TurnMessage, ReplayError> {
-        if !matches!(self.broken, Some(ReplayError::Refused { .. })) {
-            self.check()?;
-        }
+        self.check_state()?;
         let host = &self.host;
         guarded(|| Ok(host.message(seat))).inspect_err(|e| self.broken = Some(e.clone()))
     }
@@ -397,7 +394,7 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// What `seat` is sent when the game is over for it, as
     /// [`Host::game_end`].
     pub fn game_end(&mut self, seat: PlayerId) -> Result<GameEnd, ReplayError> {
-        self.check()?;
+        self.check_state()?;
         let host = &self.host;
         Self::failing(&mut self.broken, || Ok(host.game_end(seat)))
     }
@@ -405,6 +402,15 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// The error that broke the replay earlier.
     fn check(&self) -> Result<(), ReplayError> {
         self.broken.clone().map_or(Ok(()), Err)
+    }
+
+    /// The error that left no game to ask. A command refused leaves the
+    /// game as it was after the turn before.
+    fn check_state(&self) -> Result<(), ReplayError> {
+        match self.broken {
+            Some(ReplayError::Refused { .. }) => Ok(()),
+            _ => self.check(),
+        }
     }
 
     /// Runs `f`; its error, or a panic of the simulation, breaks the
@@ -421,9 +427,8 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     }
 
     /// Queues the commands the record gives before the next step, if any.
-    /// Each was taken when it was given, so the game takes it again; one
-    /// refused is not in the host's own record, which then differs from
-    /// the record replayed.
+    /// Each was taken when it was given, so the game takes it again; if it
+    /// refuses one, none is queued.
     fn queue_turn(&mut self) -> Result<(), ReplayError> {
         let step = self.turns_run();
         let Some(turn) = self
@@ -438,17 +443,20 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
         self.next = self.next.saturating_add(1);
         let host = &mut self.host;
         Self::failing(&mut self.broken, || {
+            if turn
+                .commands
+                .iter()
+                .any(|(p, c)| host.takes(*p, c).is_err())
+            {
+                return Err(ReplayError::Refused { turn: step });
+            }
             for (player, command) in &turn.commands {
                 // A cheat that acts at once tells the seat what it knows
                 // now: the next step tells it too.
                 let _told = host.queue(*player, command.clone());
             }
             host.drain_warnings();
-            if host.record().turns.last() == Some(turn) {
-                Ok(())
-            } else {
-                Err(ReplayError::Refused { turn: step })
-            }
+            Ok(())
         })
     }
 }

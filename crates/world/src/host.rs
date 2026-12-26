@@ -103,14 +103,13 @@ impl SeatTurn {
     }
 }
 
-/// Whether a cheat changes the game at once.
-enum AtOnce {
-    /// It waits for the next step.
-    No,
-    /// The game refused it.
-    Refused,
-    /// It changed the game; this seat gave it, or now plays.
-    Done(PlayerId),
+/// Whether a cheat changes the game at once. The other cheats wait for the
+/// next step.
+fn acts_at_once(cheat: &Cheat) -> bool {
+    match cheat {
+        Cheat::ToggleMode | Cheat::Victory | Cheat::AddUnits { .. } | Cheat::Trigger(_) => false,
+        Cheat::Resources | Cheat::AllTechs | Cheat::InfiniteMana | Cheat::PlayAs(_) => true,
+    }
 }
 
 impl Host {
@@ -141,20 +140,16 @@ impl Host {
     /// every command taken, in the order taken.
     #[must_use = "a cheat carried out at once changes what the seat is told now"]
     pub fn queue(&mut self, player: PlayerId, command: Command) -> Option<TurnMessage> {
-        if let Err(r) = self.check(player, &command) {
-            self.warnings
-                .push(format!("command {command:?} refused: {r}"));
+        if let Err(why) = self.takes(player, &command) {
+            self.warnings.push(why);
             return None;
         }
-        if let Command::Cheat(cheat) = &command {
-            match self.cheat_at_once(player, cheat) {
-                AtOnce::No => {}
-                AtOnce::Refused => return None,
-                AtOnce::Done(seat) => {
-                    self.record.push(player, command);
-                    return Some(self.message(seat));
-                }
-            }
+        if let Command::Cheat(cheat) = &command
+            && acts_at_once(cheat)
+        {
+            let seat = self.cheat_at_once(player, cheat);
+            self.record.push(player, command);
+            return Some(self.message(seat));
         }
         self.record.push(player, command.clone());
         self.world.queue(player, command);
@@ -166,6 +161,23 @@ impl Host {
     /// have: what no player's interface sends.
     pub fn check(&self, player: PlayerId, command: &Command) -> Result<(), Refused> {
         self.world.check_command(player, command)
+    }
+
+    /// Whether [`Host::queue`] takes a command of `player`, or why not. No
+    /// command queued or cheat carried out before the next step changes the
+    /// answer.
+    pub(crate) fn takes(&self, player: PlayerId, command: &Command) -> Result<(), String> {
+        self.check(player, command)
+            .map_err(|r| format!("command {command:?} refused: {r}"))?;
+        match command {
+            Command::Cheat(cheat) if acts_at_once(cheat) && !self.world.allow_cheatmode => {
+                Err(format!("cheat mode is not allowed: {cheat:?}"))
+            }
+            Command::Cheat(Cheat::PlayAs(other)) if !self.world.players.contains(other) => {
+                Err(format!("no player {} to play as", other.0))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Queues a command of `player` written as the original's line of
@@ -304,20 +316,9 @@ impl Host {
         &self.world
     }
 
-    /// Carries out a cheat that changes the game at once, or refuses it if
-    /// the game allows no cheat. The other cheats wait for the next step.
-    fn cheat_at_once(&mut self, player: PlayerId, cheat: &Cheat) -> AtOnce {
-        if matches!(
-            cheat,
-            Cheat::ToggleMode | Cheat::Victory | Cheat::AddUnits { .. } | Cheat::Trigger(_)
-        ) {
-            return AtOnce::No;
-        }
-        if !self.world.allow_cheatmode {
-            self.warnings
-                .push(format!("cheat mode is not allowed: {cheat:?}"));
-            return AtOnce::Refused;
-        }
+    /// Carries out a cheat that [`acts_at_once`] and that the game
+    /// [`takes`](Host::takes). Returns the seat that gave it, or now plays.
+    fn cheat_at_once(&mut self, player: PlayerId, cheat: &Cheat) -> PlayerId {
         let w = &mut self.world;
         match cheat {
             Cheat::Resources => {
@@ -334,11 +335,6 @@ impl Host {
                 }
             }
             &Cheat::PlayAs(other) => {
-                if !w.players.contains(&other) {
-                    self.warnings
-                        .push(format!("no player {} to play as", other.0));
-                    return AtOnce::Refused;
-                }
                 if other != player {
                     let login = w.player(other).controller.login();
                     w.player_mut(other).controller.kind =
@@ -349,11 +345,11 @@ impl Host {
                         *local = false;
                     }
                 }
-                return AtOnce::Done(other);
+                return other;
             }
             Cheat::ToggleMode | Cheat::Victory | Cheat::AddUnits { .. } | Cheat::Trigger(_) => {}
         }
-        AtOnce::Done(player)
+        player
     }
 }
 

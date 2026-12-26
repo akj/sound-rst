@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::ai::{Computer, Handicap, Skill, TacticalKnowledge, handicapped_name};
-use crate::entity::{Entity, EntityId, Names, SquareId, StatType};
+use crate::entity::{Entity, EntityId, Names, SquareId, StatType, hash_snapshot};
 use crate::events::Event;
 use crate::ledger::Ledger;
 use crate::message::TurnMessage;
@@ -201,10 +201,21 @@ pub struct Objective {
 }
 
 /// A remembered entity and when it was last seen.
-#[derive(Clone, Debug, Hash)]
+#[derive(Clone, Debug)]
 pub struct Remembrance {
     pub time_stamp: i64,
     pub snapshot: Arc<Entity>,
+}
+
+impl Hash for Remembrance {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let Remembrance {
+            time_stamp,
+            snapshot,
+        } = self;
+        time_stamp.hash(state);
+        hash_snapshot(snapshot, state);
+    }
 }
 
 /// What the game statistics count.

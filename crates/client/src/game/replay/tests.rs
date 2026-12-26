@@ -582,13 +582,10 @@ fn a_record_that_breaks_part_way_stops_there_and_the_keys_still_answer() {
 fn a_jump_to_where_a_record_breaks_says_the_same_each_time() {
     let text = String::from_utf8(record_of(700).to_bytes()).unwrap();
     let end = r#"{"end":700}"#;
-    let cheat = r#"{"turn":430,"commands":[[0,{"Cheat":"Resources"}]]}"#;
-    let changed = text.replacen(end, &format!("{cheat}\n{end}"), 1).replacen(
-        r#""allow_cheatmode":true"#,
-        r#""allow_cheatmode":false"#,
-        1,
-    );
-    assert!(changed.contains(cheat));
+    // The cheat acts at once, and there is no player 99.
+    let bad = r#"{"turn":430,"commands":[[0,{"Cheat":"Resources"}],[99,"Quit"]]}"#;
+    let changed = text.replacen(end, &format!("{bad}\n{end}"), 1);
+    assert!(changed.contains(bad));
     let (record, _) = Record::read(changed.as_bytes()).unwrap();
     let mut h = Harness::new("en", Script::new().keep_open());
     let mut g = listening(&mut h, record);
@@ -603,6 +600,7 @@ fn a_jump_to_where_a_record_breaks_says_the_same_each_time() {
             answer(&mut h, &mut g, Key::F3, Mods::NONE),
             "2 minutes 9 seconds of 3 minutes 30 seconds , speed normal , paused"
         );
+        assert_eq!(answer(&mut h, &mut g, Key::Z, Mods::NONE), "6 gold");
         h.key(&mut g, Key::LeftBracket, Mods::SHIFT);
         while g.game.muted() {
             h.step(&mut g);
@@ -710,6 +708,30 @@ fn a_jump_past_the_players_departure_ends_with_its_result() {
     let from = h.utterances().len();
     h.finish(&mut g);
     assert_eq!(h.said_since(from)[0], "Defeat at 0 minutes 3 seconds");
+}
+
+#[test]
+fn a_jump_past_the_players_departure_into_damage_still_says_the_result() {
+    let text = String::from_utf8(quit_at_10(40).to_bytes()).unwrap();
+    let end = r#"{"end":40}"#;
+    let bad = r#"{"turn":30,"commands":[[99,"Quit"]]}"#;
+    let changed = text.replacen(end, &format!("{bad}\n{end}"), 1);
+    assert!(changed.contains(bad));
+    let (record, _) = Record::read(changed.as_bytes()).unwrap();
+    let mut h = Harness::new("en", Script::new().keep_open());
+    let mut g = listening(&mut h, record);
+    let from = h.utterances().len();
+    h.press(Key::RightBracket, Mods::SHIFT);
+    while !g.game.end_loop {
+        h.step(&mut g);
+    }
+    h.finish(&mut g);
+    let said = h.said_since(from);
+    let damaged = said
+        .iter()
+        .position(|s| s == "the recording is damaged: it stops here")
+        .expect("the damage said");
+    assert_eq!(said[damaged + 1], "Defeat at 0 minutes 3 seconds");
 }
 
 #[test]

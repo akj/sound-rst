@@ -1179,6 +1179,35 @@ fn a_build_on_remembered_land_taken_this_turn_is_impossible_and_refunded() {
     assert_eq!(w.pl(me).resources, before);
 }
 
+/// Players who see and forget each other's units in turn remember units
+/// whose orders aim at remembered units, and so on: to count a unit again
+/// for each order that aims at it doubled the work with each step.
+#[test]
+fn hostile_orders_at_remembered_units_are_counted_once_each() {
+    let (mut w, me, [peasant, ..]) = three_peasants("");
+    for square in ["a1", "b1"] {
+        let square = w.square_by_name(square).unwrap();
+        let go = Request::go(TargetRef::Square(square));
+        w.take_order(peasant, go, false, false, None).unwrap();
+    }
+    let before = w.copy_size();
+    for _ in 0..60 {
+        let snapshot = std::sync::Arc::new(w.e(peasant).clone());
+        let uids: Vec<u64> = w.e(peasant).orders().iter().map(|o| o.uid).collect();
+        assert_eq!(uids.len(), 2);
+        for uid in uids {
+            let snapshot = snapshot.clone();
+            let memory = crate::entity::MemoryRef {
+                owner: me,
+                snapshot,
+            };
+            w.set_target(peasant, uid, Some(Target::Memory(memory)));
+        }
+    }
+    let each = (w.copy_size() - before) / 60;
+    assert!((500..5000).contains(&each), "{each} bytes each");
+}
+
 /// One human on a1 of two squares with meadows and no deposit, so that
 /// nothing gathered changes the resources: 100 gold and 100 wood, a town
 /// hall and three peasants.
