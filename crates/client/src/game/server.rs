@@ -32,10 +32,11 @@
 //! and the flares are not taken.
 //! Meanwhile the client opens a new connection to the same server, says
 //! hello, and presents the seat's token, again after a pause, for as long as
-//! the server holds the seat. The server sends the seat, the start and
-//! the whole message again, which replace the seat's view once checked
-//! ([`ReturnStream`]): the same slot, the same game, the same player, not
-//! back in time. A seat the server no longer holds ends the game with the
+//! the server holds the seat. The server gives the seat back whether or not
+//! it has noticed that the old connection is lost. It sends the seat, the
+//! start and the whole message again, which replace the seat's view once
+//! checked ([`ReturnStream`]): the same slot, the same game, the same
+//! player, not back in time. A seat the server no longer holds ends the game with the
 //! reason said, as a lost connection did. Each step polls; nothing waits.
 
 use std::sync::Arc;
@@ -151,7 +152,7 @@ enum Link {
 struct Return {
     room: RoomId,
     /// The player's login when the connection was lost: while the server
-    /// still has it playing, it has not noticed the loss yet.
+    /// still has it playing, its hold of the seat has not started.
     login: Login,
     /// When the server no longer holds the seat, as far as the client can
     /// tell: the hold from when the client noticed the loss.
@@ -182,6 +183,10 @@ struct Presented {
     /// watches may have changed while the connection was lost.
     room: Option<RoomState>,
     since: f64,
+    /// The server had not noticed the loss when it welcomed this
+    /// connection. An older server refuses the token until it has, so a
+    /// refusal is not the end of the seat.
+    unnoticed: bool,
     /// The seat's stream on the new connection.
     stream: ReturnStream,
 }
@@ -421,10 +426,9 @@ impl Return {
     }
 
     /// A new connection is open: presents the token, unless the game is
-    /// over, on the server or for the seat's stream, or the server still has
-    /// the player playing and has not noticed the old connection is lost:
-    /// then the server's hold has not started yet, and the next attempt
-    /// follows a pause.
+    /// over, on the server or for the seat's stream. While the server still
+    /// has the player playing, it has not noticed that the old connection
+    /// is lost, and its hold has not started yet.
     fn welcomed(
         &mut self,
         key: &SeatKey,
@@ -444,16 +448,12 @@ impl Return {
                 Outcome::Failed(Failure::GameOver),
             );
         };
-        let still_playing = snapshot
+        let unnoticed = snapshot
             .players
             .iter()
             .any(|p| p.login == self.login && p.whereabouts == Whereabouts::Playing(self.room));
-        if still_playing {
+        if unnoticed {
             self.until = now + key.hold;
-            let retry = Attempt::Pause {
-                at: now + RETRY_PAUSE,
-            };
-            return (retry, Outcome::Waiting);
         }
         conn.send(ClientMsg::ReturnToGame {
             room: self.room,
@@ -464,6 +464,7 @@ impl Return {
             lobby: LobbyModel::new(snapshot),
             room: None,
             since: now,
+            unnoticed,
             stream: returning,
         };
         (Attempt::Presented(Box::new(presented)), Outcome::Waiting)
@@ -473,8 +474,9 @@ impl Return {
 /// What came of one message the server sent after the token.
 enum Answer {
     GoOn,
-    /// The connection is lost: another attempt may follow.
-    Lost,
+    /// The connection is lost, or it is too early: another attempt may
+    /// follow.
+    Again,
     /// The return is over, without the seat.
     Over(Outcome),
     /// A frame of the seat's stream, for the stream to check.
@@ -499,7 +501,7 @@ impl Presented {
             };
             let frame = match p.answer(cx, event) {
                 Answer::GoOn => continue,
-                Answer::Lost => return (retry, Outcome::Waiting),
+                Answer::Again => return (retry, Outcome::Waiting),
                 Answer::Over(outcome) => return (retry, outcome),
                 Answer::Frame(frame) => frame,
             };
@@ -529,11 +531,16 @@ impl Presented {
             NetEvent::Closed(reason) => {
                 cx.log
                     .info(format!("the connection to return on closed: {reason}"));
-                Answer::Lost
+                Answer::Again
             }
             NetEvent::Msg(ServerMsg::Refused {
                 reason: Refusal::NoSuchRoom,
             }) => Answer::Over(Outcome::Failed(Failure::GameOver)),
+            NetEvent::Msg(ServerMsg::Refused { .. }) if self.unnoticed => {
+                cx.log
+                    .info("the server has not noticed the lost connection yet");
+                Answer::Again
+            }
             NetEvent::Msg(ServerMsg::Refused { .. }) => {
                 Answer::Over(Outcome::Failed(Failure::SeatGivenUp))
             }

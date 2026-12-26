@@ -166,6 +166,17 @@ impl Room {
             .or_else(|| self.slot_of(conn).map(SeatId::Player))
     }
 
+    /// The connection that has, or last had, this seat.
+    pub fn conn_of(&self, seat: SeatId) -> Option<ConnId> {
+        match seat {
+            SeatId::Player(slot) => self
+                .members()
+                .find(|(i, _)| *i == slot)
+                .map(|(_, m)| m.conn),
+            SeatId::Watcher(id) => self.watchers.iter().find(|w| w.id == id).map(|w| w.conn),
+        }
+    }
+
     /// Everyone in the room, players and watchers, each connection once:
     /// a player whose game is over may also watch it.
     pub fn everyone(&self) -> impl Iterator<Item = (ConnId, &Outbox)> {

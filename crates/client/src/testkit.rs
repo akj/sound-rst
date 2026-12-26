@@ -1795,6 +1795,8 @@ struct CableState {
     /// Each pull starts a new one: connections of an earlier one are cut.
     era: std::sync::atomic::AtomicU64,
     pulled: std::sync::atomic::AtomicBool,
+    /// Connections cut are never closed: neither end is told.
+    silent: std::sync::atomic::AtomicBool,
     stop: std::sync::atomic::AtomicBool,
 }
 
@@ -1809,7 +1811,7 @@ impl CableState {
         let pulled = self.pulled.load(SeqCst);
         if self.era.load(SeqCst) != era {
             // Made before the last pull: held while pulled, then cut.
-            return pulled.then_some(false);
+            return (pulled || self.silent.load(SeqCst)).then_some(false);
         }
         Some(!pulled)
     }
@@ -1826,6 +1828,7 @@ impl Cable {
         let state = Arc::new(CableState {
             era: std::sync::atomic::AtomicU64::new(0),
             pulled: std::sync::atomic::AtomicBool::new(false),
+            silent: std::sync::atomic::AtomicBool::new(false),
             stop: std::sync::atomic::AtomicBool::new(false),
         });
         let shared = Arc::clone(&state);
@@ -1861,6 +1864,15 @@ impl Cable {
     pub fn pull(&self) {
         use std::sync::atomic::Ordering::SeqCst;
         self.state.pulled.store(true, SeqCst);
+        self.state.era.fetch_add(1, SeqCst);
+    }
+
+    /// Moves the clients to another network, as a computer that goes from
+    /// Wi-Fi to a phone's connection: new connections pass at once, and
+    /// those of before pass nothing and are never closed.
+    pub fn move_network(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.state.silent.store(true, SeqCst);
         self.state.era.fetch_add(1, SeqCst);
     }
 
