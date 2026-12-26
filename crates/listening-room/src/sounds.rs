@@ -64,12 +64,9 @@ impl Sounds {
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let buffer = SoundBuffer::decode(bytes, name, "default", 1.0)
                 .map_err(|e| format!("{}: {e}", path.display()))?;
-            let mono: Vec<f32> = buffer
-                .samples
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|f| (f[0] + f[1]) / 2.0)
+            let mono: Vec<f32> = (0..buffer.frames())
+                .filter_map(|n| buffer.frame(n))
+                .map(|[left, right]| (left + right) / 2.0)
                 .collect();
             Ok::<Clip, String>(resample(&mono, buffer.sample_rate))
         };

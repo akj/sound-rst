@@ -120,6 +120,10 @@ struct Playback {
     /// went away stops taking samples, so `done` alone would never be set
     /// and whoever waits for the sound would wait forever.
     deadline: Option<Instant>,
+    /// The frames of silence played where the sound was not decoded yet:
+    /// it ends that much later.
+    waited: AtomicU32,
+    sample_rate: u32,
 }
 
 impl Playback {
@@ -129,11 +133,15 @@ impl Playback {
             stop: AtomicBool::new(false),
             done: AtomicBool::new(false),
             deadline: (!looping).then(|| now + length + LATE),
+            waited: AtomicU32::new(0),
+            sample_rate: sound.sample_rate,
         }
     }
 
     fn is_busy(&self, now: Instant) -> bool {
-        !self.done.load(Ordering::Relaxed) && self.deadline.is_none_or(|end| now < end)
+        let waited = f64::from(self.waited.load(Ordering::Relaxed)) / f64::from(self.sample_rate);
+        let waited = Duration::from_secs_f64(waited);
+        !self.done.load(Ordering::Relaxed) && self.deadline.is_none_or(|end| now < end + waited)
     }
 }
 
@@ -141,7 +149,10 @@ impl Playback {
 /// sound card's thread: nothing here allocates or waits.
 struct ChannelSource {
     sound: Sound,
+    /// The next frame to play.
     pos: usize,
+    /// The right sample of the frame whose left sample was just taken.
+    right: Option<f32>,
     looping: bool,
     gains: Arc<Gains>,
     playback: Arc<Playback>,
@@ -159,6 +170,7 @@ impl ChannelSource {
         ChannelSource {
             sound: sound.clone(),
             pos: 0,
+            right: None,
             looping,
             gains,
             playback,
@@ -204,24 +216,29 @@ impl Iterator for ChannelSource {
     type Item = f32;
 
     fn next(&mut self) -> Option<f32> {
-        if self.pos >= self.sound.samples.len() {
-            if self.looping && !self.sound.samples.is_empty() {
-                self.pos = 0;
-            } else {
-                self.playback.done.store(true, Ordering::Relaxed);
-                return None;
-            }
+        if let Some(right) = self.right.take() {
+            return Some(right);
         }
-        let side = self.pos % 2;
-        if side == 0 && !self.next_frame() {
+        let frames = self.sound.frames();
+        if self.pos >= frames && self.looping {
+            self.pos = 0;
+        }
+        if self.pos >= frames || !self.next_frame() {
             self.playback.done.store(true, Ordering::Relaxed);
             return None;
         }
-        let level = self.ramp.as_ref()?.now;
-        let gain = if side == 0 { level.left } else { level.right };
-        let x = self.filters[side].blend(self.sound.samples[self.pos], level.behind);
+        let Some([left, right]) = self.sound.frame(self.pos) else {
+            // Not decoded yet: silence, and the sound goes on from here.
+            self.playback.waited.fetch_add(1, Ordering::Relaxed);
+            self.right = Some(0.0);
+            return Some(0.0);
+        };
         self.pos += 1;
-        Some(x * gain * self.sound.volume())
+        let level = self.ramp.as_ref()?.now;
+        let volume = self.sound.volume();
+        let [l, r] = &mut self.filters;
+        self.right = Some(r.blend(right, level.behind) * level.right * volume);
+        Some(l.blend(left, level.behind) * level.left * volume)
     }
 }
 
@@ -378,6 +395,10 @@ mod tests {
         let once = Playback::starting(&sound, false, start);
         assert!(once.is_busy(start + Duration::from_millis(1_400)));
         assert!(!once.is_busy(start + Duration::from_millis(1_600)));
+        // Unless it waited a second for its pieces on the way.
+        once.waited.store(44_100, Ordering::Relaxed);
+        assert!(once.is_busy(start + Duration::from_millis(2_400)));
+        assert!(!once.is_busy(start + Duration::from_millis(2_600)));
         // A loop plays until it is stopped.
         let looped = Playback::starting(&sound, true, start);
         assert!(looped.is_busy(start + Duration::from_secs(3_600)));
@@ -620,5 +641,53 @@ mod tests {
         assert!((l[0] - (0.15 + 0.5)).abs() < 0.01, "left {}", l[0]);
         assert!((r[0] - (0.075 + 0.5)).abs() < 0.01, "right {}", r[0]);
         assert!((l[999] - 0.15).abs() < 1e-6 && (r[999] - 0.075).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_sound_waits_in_silence_for_a_piece_and_goes_on_where_it_was() {
+        const PIECE: usize = 32_768;
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let bytes = std::fs::read(path).unwrap();
+        let (sound, rest) = SoundBuffer::open(bytes, "ambience/lake", "default", 1.0).unwrap();
+        let (mut audio, mut out) = output();
+        audio.play(CH, &sound, true);
+        pull(&mut out, PIECE);
+        assert_eq!(pull(&mut out, 100), (vec![0.0; 100], vec![0.0; 100]));
+        assert!(audio.is_busy(CH));
+        // The piece comes between a left sample and its right one.
+        assert_eq!(out.next(), Some(0.0));
+        assert!(rest.unwrap().decode_piece());
+        assert_eq!(out.next(), Some(0.0));
+        let next = (PIECE..PIECE + 100).map(|n| sound.frame(n).unwrap());
+        let (left, right): (Vec<f32>, Vec<f32>) = next.map(|[l, r]| (l, r)).unzip();
+        assert_ne!(left, right);
+        assert_eq!(pull(&mut out, 100), (left, right));
+        let playback = audio.channels[CH.index()].playback.as_ref().unwrap();
+        assert_eq!(playback.waited.load(Ordering::Relaxed), 101);
+    }
+
+    #[test]
+    fn a_loop_found_bad_while_it_plays_gives_up_its_channel() {
+        use crate::sound::{Audio, Placement};
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let mut bytes = std::fs::read(path).unwrap();
+        // The file says it has 1,000,000 frames, and has more.
+        let page = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+        bytes[page + 6..page + 14].copy_from_slice(&1_000_000_i64.to_le_bytes());
+        let (bad, rest) =
+            SoundBuffer::open_within(bytes, "bad", "default", 1.0, 1_100_000).unwrap();
+        // One channel for the voice, and one for all the rest.
+        let (output, mut out) = output();
+        let clock = std::rc::Rc::new(crate::clock::ManualClock::new());
+        let rng = crate::rng::ClientRng::new(1);
+        let audio = Audio::new(Box::new(output), 2, clock, 2.0, rng, 1.0);
+        let ahead = Placement::new(1.0, 0.0, 2.0, 0);
+        audio.play_loop(Some(bad), ahead);
+        pull(&mut out, 100);
+        rest.unwrap().finish();
+        assert_eq!(out.next(), None);
+        audio.update();
+        let good = sound(vec![0.5; 200], 1.0);
+        assert!(audio.play(Some(good), ahead).is_some());
     }
 }
