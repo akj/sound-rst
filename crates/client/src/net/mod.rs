@@ -159,7 +159,21 @@ pub struct Net {
     pub closed: Option<String>,
     pub content: ContentHash,
     /// The map of the room being created, for the server to ask for.
-    pub creating: Option<Arc<Map>>,
+    pub creating: Option<Creating>,
+}
+
+/// The map of a room being created. A server that asks for it again gets
+/// no answer: what waits to be sent on a slow link would grow each time.
+pub struct Creating {
+    pub map: Arc<Map>,
+    /// Whether the server asked for it.
+    asked: bool,
+}
+
+impl Creating {
+    pub fn new(map: Arc<Map>) -> Creating {
+        Creating { map, asked: false }
+    }
 }
 
 impl Net {
@@ -287,7 +301,7 @@ impl Net {
             ServerMsg::Room { change, room } => {
                 if change == soundrts_protocol::RoomChange::Entered {
                     self.invitations.retain(|i| i.room != room.id);
-                    let local = match self.creating.take() {
+                    let local = match self.creating.take().map(|c| c.map) {
                         Some(m) if m.hash().as_ref() == Some(&room.map.hash) => Some(m),
                         _ => cx.res.find_multiplayer_map(&room.map.hash),
                     };
@@ -325,15 +339,24 @@ impl Net {
                 }
                 self.changed();
             }
-            ServerMsg::SendMap { hash } => match self.creating.as_ref().and_then(|m| m.data()) {
-                Some(data) if data.hash() == hash => self.send(ClientMsg::Map { map: data }),
-                _ => cx
-                    .log
-                    .warning(format!("the server asked for an unknown map: {hash}")),
-            },
+            ServerMsg::SendMap { hash } => {
+                let map = self.creating.as_mut().filter(|c| !c.asked).and_then(|c| {
+                    c.asked = true;
+                    c.map.data()
+                });
+                match map {
+                    Some(data) if data.hash() == hash => self.send(ClientMsg::Map { map: data }),
+                    _ => cx.log.warning(format!(
+                        "the server asked for an unknown map, or again: {hash}"
+                    )),
+                }
+            }
             ServerMsg::Map { map } => {
+                let asked_for = self.downloading();
                 self.map_received(cx, map);
-                self.changed();
+                if asked_for && !self.downloading() {
+                    self.download_over();
+                }
             }
             ServerMsg::GameEnded => {
                 if let Some(g) = &mut self.game {
@@ -346,11 +369,11 @@ impl Net {
                 // The answer to the map asked for when entering the room: it
                 // does not come.
                 if matches!(reason, Refusal::WrongMap | Refusal::SlowDown)
+                    && self.downloading()
                     && let Some(r) = &mut self.room
-                    && matches!(r.map, MapState::Downloading)
                 {
                     r.map = MapState::Refused;
-                    self.changed();
+                    self.download_over();
                 }
                 let m = match reason {
                     Refusal::TooManyRooms => msg(Phrase::TooManyGames),
@@ -451,6 +474,21 @@ impl Net {
             return self.give_up(cx, TooMany("frames ahead of the game"));
         }
         game.frames.push_back(frame);
+    }
+
+    /// Whether the map of the room is still to come.
+    pub fn downloading(&self) -> bool {
+        let room = self.room.as_ref();
+        room.is_some_and(|r| matches!(r.map, MapState::Downloading))
+    }
+
+    /// The map of the room came, or does not come. A game that waits for it
+    /// goes on: a prompt open meanwhile gives up, as when a game starts.
+    fn download_over(&mut self) {
+        if self.game.is_some() {
+            self.interrupts += 1;
+        }
+        self.changed();
     }
 
     /// A map asked for: checked, saved with the downloaded maps as the

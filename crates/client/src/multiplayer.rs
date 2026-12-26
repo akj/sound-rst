@@ -561,7 +561,7 @@ fn speed_menu(cx: &mut Client, map: Arc<Map>, open: bool, title: &Msg) -> Result
         let watchers = watchers.clone();
         Action::run(move |cx| {
             if let Some(info) = map.info() {
-                net_mut(cx).creating = Some(map.clone());
+                net_mut(cx).creating = Some(net::Creating::new(map.clone()));
                 net::send(
                     cx,
                     ClientMsg::CreateRoom {
@@ -887,11 +887,7 @@ fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
     };
     let stop = |cx: &Client| {
         let n = net_ref(cx);
-        n.closed.is_some()
-            || !n
-                .room
-                .as_ref()
-                .is_some_and(|r| matches!(r.map, MapState::Downloading))
+        n.closed.is_some() || !n.downloading()
     };
     net::pump(cx);
     let left = run_live(cx, &build, &stop)?;

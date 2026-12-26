@@ -658,6 +658,26 @@ fn a_watcher_waits_as_long_as_it_takes_for_the_map_of_a_game_that_runs() {
     );
 }
 
+/// A prompt left open would keep the game's turns waiting, until there are
+/// too many.
+#[test]
+fn a_map_that_comes_while_a_watcher_writes_a_chat_line_starts_the_game() {
+    let script = Script::new()
+        .at(100.0)
+        .tap(Key::F7)
+        .at(320.0)
+        .tap(Key::LShift);
+    let (said, _) = watching_before_the_map_comes(script, |s, map| {
+        s.at(300.0, ServerMsg::Map { map });
+        s.close_at(330.0);
+    });
+    let said = from(&said, "Downloading...");
+    let first = |what| said.iter().position(|s| s == what);
+    let watching = first("watching bob").expect("the game started");
+    let lost = first("the connection was interrupted").unwrap_or(said.len());
+    assert!(watching < lost, "{said:#?}");
+}
+
 #[test]
 fn escape_leaves_a_game_whose_map_is_still_coming() {
     let script = Script::new()
@@ -2322,6 +2342,26 @@ fn the_host_says_whether_a_room_takes_watchers_when_creating_it() {
         })
         .collect();
     assert_eq!(created, [false], "{:?}", server.sent());
+}
+
+/// The map waits to be sent on a slow link, whole each time.
+#[test]
+fn a_hostile_server_that_asks_for_a_new_rooms_map_again_and_again_gets_it_once() {
+    let mut h = Harness::with_config("en", Script::new().keep_open(), config("andrew"));
+    let server = h.join_fake_server("andrew", &[]);
+    let map = h.multiplayer_map("jl1");
+    let hash = map.data().unwrap().hash();
+    h.client.net.as_mut().unwrap().creating = Some(soundrts::net::Creating::new(map));
+    for _ in 0..3 {
+        server.at(0.0, ServerMsg::SendMap { hash: hash.clone() });
+    }
+    soundrts::net::pump(&mut h.client);
+    let sent = server.sent();
+    assert!(
+        matches!(sent[..], [ClientMsg::Map { .. }]),
+        "{}",
+        sent.len()
+    );
 }
 
 /// Carol watches Andrew's game against a computer on jl1, on a fake

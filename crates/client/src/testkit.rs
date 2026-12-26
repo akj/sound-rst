@@ -1536,7 +1536,7 @@ impl Harness {
         let m = self.multiplayer_map(map);
         let info = m.info().expect("a map file");
         let net = self.client.net.as_mut().expect("on the server");
-        net.creating = Some(m);
+        net.creating = Some(crate::net::Creating::new(m));
         net.send(ClientMsg::CreateRoom {
             map: info,
             speed,
