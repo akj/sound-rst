@@ -704,6 +704,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_sound_of_less_than_it_says_ends_where_its_file_does() {
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let mut bytes = std::fs::read(path).unwrap();
+        let page = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+        bytes[page + 6..page + 14].copy_from_slice(&5_000_000_i64.to_le_bytes());
+        let (sound, rest) = SoundBuffer::open(bytes, "ambience/lake", "default", 1.0).unwrap();
+        assert_eq!(sound.frames(), 5_000_000);
+        rest.unwrap().finish();
+        assert!(sound.frames() < 2_300_000, "{}", sound.frames());
+        assert!(sound.frame(sound.frames() - 1).is_some());
+    }
+
+    #[test]
     fn a_dropped_sound_leaves_nothing_to_decode() {
         let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
         let bytes = std::fs::read(path).unwrap();
