@@ -92,6 +92,8 @@ pub fn check_with(
     }
     let target = find(&mut res, package)?;
     let mut mistakes = Vec::new();
+    // The words of `campaign.txt` that name nothing in the menus.
+    let mut not_in_the_menus = Vec::new();
     let what = match &target {
         Target::Mod(p) => {
             let mut below = Below::default();
@@ -132,6 +134,8 @@ pub fn check_with(
             format!("the {kind} {}", p.name)
         }
         Target::Campaign(c) => {
+            let text = c.resources.read_text("campaign.txt").unwrap_or_default();
+            not_in_the_menus = res.words_that_name_nothing(&text);
             if let Some(needed) = &c.mods {
                 let mut below = Below::default();
                 for name in names(needed) {
@@ -159,22 +163,18 @@ pub fn check_with(
             mistakes.extend(mistakes_of_recordings(&res, p));
         }
         Target::Campaign(c) => {
-            // The menu of campaigns says the title in the campaign's own
-            // words, but cannot play a recording that only it has.
-            let title = c.resources.read_text("campaign.txt").unwrap_or_default();
-            let unsaid = res.words_that_name_nothing(&title);
             res.set_campaign(Some(c));
-            let still_unsaid = res.words_that_name_nothing(&title);
-            for (line, word) in unsaid.iter().filter(|w| !still_unsaid.contains(w)) {
+            // The menu of campaigns says the title in the words of the
+            // campaign and its mods, but cannot play their recordings.
+            for (line, word) in &not_in_the_menus {
                 let word = word.split(' ').next().unwrap_or_default();
-                if res.sounds().text(word).is_some() {
-                    continue;
+                if res.sounds().has(word) && res.sounds().text(word).is_none() {
+                    mistakes.push(format!(
+                        "{}/campaign.txt, line {line}: the menu cannot play {word}, a recording \
+                         of the campaign or of a mod that it needs",
+                        c.name
+                    ));
                 }
-                mistakes.push(format!(
-                    "{}/campaign.txt, line {line}: the menu cannot play {word}, a recording that \
-                     only the campaign has",
-                    c.name
-                ));
             }
             mistakes.extend(mistakes_of_layers(&mut res, &log));
             mistakes.extend(mistakes_of_recordings(&res, &c.resources));

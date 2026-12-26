@@ -65,10 +65,10 @@ pub fn training_menu(cx: &mut Client) -> Result<(), Exit> {
     let mut menu = Menu::remembering(cx, msg(Phrase::StartAGameOn), "mapmenu");
     for m in cx.res.multiplayer_maps() {
         let title = cx.res.map_title(&m);
-        menu.append(
+        menu.append_map(
+            &m.title.clone(),
             title,
             Action::run(move |cx| players_menu(cx, m.clone()).map(|()| Flow::Stay)),
-            None,
         );
     }
     menu.append(msg(Phrase::QuitMenuItem), Action::Nothing, None);

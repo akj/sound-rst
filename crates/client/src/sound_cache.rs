@@ -70,6 +70,19 @@ impl Recording {
     }
 }
 
+/// What a part of a message kept to be said again became: its words, or the
+/// recording to open again, since a decoded sound is large and the map it
+/// came with may be gone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept {
+    Text(String),
+    Sound {
+        name: String,
+        package: Package,
+        path: String,
+    },
+}
+
 /// The phrases of a language file, in the order of the file: each line is
 /// `name = words`, blank, or a comment that starts with `#`. This is the
 /// simple subset of Fluent. Any other line refuses the whole file: the
@@ -280,11 +293,7 @@ impl SoundCache {
         if let Some(recording) = self.sounds.get(name) {
             match self.open(name, recording) {
                 Ok((sound, rest)) => {
-                    if let Some(rest) = rest {
-                        self.decoder
-                            .get_or_insert_with(DecoderThread::spawn)
-                            .take(rest);
-                    }
+                    self.decode(rest);
                     if let Some(recording) = self.sounds.get_mut(name) {
                         recording.sound = Some(sound.clone());
                     }
@@ -343,18 +352,65 @@ impl SoundCache {
         })
     }
 
-    /// Applies the parameters' volume to a sound that may no longer be
-    /// loaded.
-    fn update_volume(&self, sound: &Sound) {
-        sound.set_volume(self.params.sound_volume(&sound.key, &sound.mod_name));
+    /// What a message part becomes, to be said later with
+    /// [`SoundCache::spoken`], whatever is loaded then.
+    pub fn keep(&mut self, part: &MsgPart) -> Option<Kept> {
+        let name = match self.translate(part)? {
+            Spoken::Text(t) => return Some(Kept::Text(t)),
+            Spoken::Sound(s) => s.key.clone(),
+        };
+        let recording = self.sounds.get(&name)?;
+        Some(Kept::Sound {
+            package: recording.package.clone(),
+            path: recording.path.clone(),
+            name,
+        })
+    }
+
+    /// The words, or the sound with its volume of now, of a part kept.
+    /// None for a recording that cannot be opened.
+    pub fn spoken(&mut self, kept: &Kept) -> Option<Spoken> {
+        let (name, package, path) = match kept {
+            Kept::Text(t) => return Some(Spoken::Text(t.clone())),
+            Kept::Sound {
+                name,
+                package,
+                path,
+            } => (name, package, path),
+        };
+        let loaded = |r: &Recording| r.package == *package && r.path == *path;
+        if self.sounds.get(name).is_some_and(loaded) {
+            return self.get_sound(name, false).map(Spoken::Sound);
+        }
+        match self.open(name, &Recording::new(package, path.clone())) {
+            Ok((sound, rest)) => {
+                self.decode(rest);
+                Some(Spoken::Sound(sound))
+            }
+            Err(e) => {
+                let package = &package.name;
+                self.log
+                    .warning(format!("couldn't load {path} from {package}: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Decodes the rest of a sound in the background.
+    fn decode(&mut self, rest: Option<Decoding>) {
+        if let Some(rest) = rest {
+            self.decoder
+                .get_or_insert_with(DecoderThread::spawn)
+                .take(rest);
+        }
     }
 
     /// Applies the parameters' volumes again to the loaded sounds.
     pub fn update_volumes(&mut self, params: Arc<Parameters>) {
-        self.params = params;
         for s in self.sounds.values().filter_map(|r| r.sound.as_ref()) {
-            self.update_volume(s);
+            s.set_volume(params.sound_volume(&s.key, &s.mod_name));
         }
+        self.params = params;
     }
 }
 
@@ -393,8 +449,12 @@ impl Sounds {
         self.0.borrow_mut().translate(part)
     }
 
-    pub fn update_volume(&self, sound: &Sound) {
-        self.0.borrow().update_volume(sound);
+    pub fn keep(&self, part: &MsgPart) -> Option<Kept> {
+        self.0.borrow_mut().keep(part)
+    }
+
+    pub fn spoken(&self, kept: &Kept) -> Option<Spoken> {
+        self.0.borrow_mut().spoken(kept)
     }
 
     pub fn update_volumes(&self, params: Arc<Parameters>) {

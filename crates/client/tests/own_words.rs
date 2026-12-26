@@ -6,16 +6,19 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
+use soundrts::campaign::Chapter;
 use soundrts::config::Config;
 use soundrts::input::Key;
 use soundrts::mapfile::Map;
 use soundrts::message::{Category, News, Policy};
 use soundrts::parameters::Parameters;
 use soundrts::saves::{InterfaceState, Slot as SaveSlot, list_saves, write_save};
-use soundrts::testkit::{FakeServer, Harness, Script, snapshot};
+use soundrts::session::Session;
+use soundrts::testkit::{AudioEvent, FakeServer, Harness, Script, game_root, snapshot};
 use soundrts_protocol::{
     ContentHash, LobbyChange, Login, RoomChange, RoomId, RoomState, RoomSummary, ServerMsg, Speed,
 };
+use soundrts_world::Skill;
 use soundrts_world::msg::{Msg, MsgPart};
 
 const MAP: &str = "square_width 12\nnb_columns 2\nnb_lines 1\nwest_east_paths a1\n\
@@ -159,7 +162,10 @@ fn the_load_menu_says_a_save_in_the_words_of_its_map() {
         script,
         &[
             ("multi/xisle/map.txt", &title),
-            ("multi/xisle/text/fr.txt", "my_isle = L'Île de Skye\n"),
+            (
+                "multi/xisle/text/fr.txt",
+                "my_isle = L'I\u{302}le de Skye & environs!\n",
+            ),
         ],
     );
     let g = h.start_training("xisle", &["quiet"], 1);
@@ -175,7 +181,7 @@ fn the_load_menu_says_a_save_in_the_words_of_its_map() {
     let _ = soundrts::saves::load::load_menu(&mut h.client);
     let said = h.said_since(from);
     assert!(
-        said[1].starts_with("<event/healed> xisle L'Île de Skye 1 , 0 minutes"),
+        said[1].starts_with("<event/healed> xisle L'I\u{302}le de Skye & environs! 1 , 0 minutes"),
         "{said:?}"
     );
 }
@@ -252,19 +258,87 @@ fn a_room_says_the_title_of_a_map_from_a_server_which_replaces_no_word_of_the_ga
     );
 }
 
+/// The log keeps the recording of a map to be played again, and plays it at
+/// the volume of now.
 #[test]
-fn a_volume_changed_later_applies_to_a_sound_kept_in_the_log() {
-    let mut h = Harness::new("en", Script::new());
-    let conversion = News::new(Category::Production, named("magic/conversion"));
-    h.client.voice.news(conversion, Policy::Log);
-    let played = h.client.sounds.get_sound("magic/conversion").unwrap();
-    assert_eq!(played.volume(), 1.0);
-    // The sound is read again with the map: the log keeps the old one.
-    let map = h.multiplayer_map("jl4");
+fn news_keeps_a_recording_of_the_map_it_was_made_on() {
+    let mut h = with_files(Script::new(), &[("multi/xisle/map.txt", MAP)]);
+    let folder = h.user_dir.path().join("multi/xisle/sounds/song");
+    std::fs::create_dir_all(&folder).unwrap();
+    let recording = game_root().join("res/sounds/ambience/wood_1.ogg");
+    std::fs::copy(recording, folder.join("isle.ogg")).unwrap();
+    let map = h.multiplayer_map("xisle");
     h.client.res.set_map(Some(&map));
+    let song = News::new(Category::Production, named("song/isle"));
+    h.client.voice.news(song, Policy::Log);
+    h.client.res.set_map(None);
     let mut params = Parameters::default();
-    params.volume.insert("magic/conversion".to_owned(), 0.25);
+    params.volume.insert("song/isle".to_owned(), 0.25);
     h.client.sounds.update_volumes(Arc::new(params));
     h.client.voice.previous();
-    assert_eq!(played.volume(), 0.25);
+    let volumes: Vec<(String, f32)> = h
+        .audio
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            AudioEvent::Play { sound, volume, .. } => Some((sound, volume)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(volumes, [("song/isle".to_owned(), 0.25)]);
+}
+
+/// The campaign, the mod that it needs and the mission each name a word of
+/// the titles. The mission wins over the campaign where both have one.
+#[test]
+fn a_save_of_a_mission_keeps_its_titles_when_the_mod_of_the_campaign_is_off() {
+    let mut h = with_files(
+        Script::new(),
+        &[
+            ("mods/lands/text/en.txt", "my_land = Land of Mods\n"),
+            ("single/saga/campaign.txt", "title my_land\n"),
+            ("single/saga/mods.txt", "lands\n"),
+            ("single/saga/text/en.txt", "numeral_1 = the first\n"),
+        ],
+    );
+    let mission = format!("title my_land numeral_1\n{MAP}");
+    let zip = zipped(&[("map.txt", &mission), ("text/en.txt", "numeral_1 = 1\n")]);
+    std::fs::write(h.user_dir.path().join("single/saga/0.zip"), zip).unwrap();
+    let campaigns = h.client.res.campaigns();
+    let saga = campaigns.iter().find(|c| c.name == "saga").unwrap();
+    h.client.res.set_mods("lands");
+    h.client.res.set_campaign(Some(saga));
+    let Chapter::Mission { map, .. } = &saga.chapters[0] else {
+        panic!("a mission");
+    };
+    let map = Arc::new(map.clone());
+    let session = Session::mission(&h.client, map, saga, 0, Skill::NORMAL);
+    h.client.res.set_campaign(None);
+    h.client.res.set_mods("");
+    h.client.voice.item(&session.save.title);
+    assert_eq!(h.said_since(0), ["Land of Mods 0 Land of Mods 1"]);
+}
+
+#[test]
+fn the_map_chosen_last_is_found_again_in_another_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let title = format!("title my_isle\n{MAP}");
+    write(
+        dir.path(),
+        &[
+            ("multi/xisle/map.txt", &title),
+            ("multi/xisle/text/en.txt", "my_isle = The Isle of Skye\n"),
+            ("multi/xisle/text/fr.txt", "my_isle = L'île de Skye\n"),
+        ],
+    );
+    let choose = Script::new().at(5.0).type_text("x").at(20.0);
+    // Escape leaves the menu of the players, and the choice is kept.
+    let choose = choose.tap(Key::Return).at(40.0).tap(Key::Escape);
+    let mut h = Harness::with_player_folder("en", choose, Config::default(), dir);
+    let _ = soundrts::singleplayer::training_menu(&mut h.client);
+    let dir = h.user_dir;
+    let open = Script::new().at(5.0).tap(Key::Down).at(20.0);
+    let mut h = Harness::with_player_folder("fr", open.tap(Key::Escape), Config::default(), dir);
+    let _ = soundrts::singleplayer::training_menu(&mut h.client);
+    assert_eq!(h.said_since(0)[1], "<event/healed> xisle L'île de Skye ,");
 }

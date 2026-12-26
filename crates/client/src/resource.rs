@@ -375,13 +375,14 @@ impl Resources {
         mistakes.collect()
     }
 
-    /// The title of a map as a game on it says it, whatever is loaded. The
-    /// menus and a save say it so without the map.
+    /// The title of a map in the words that a game on it has for it. The
+    /// menus and a save keep them, whatever is loaded when they are said.
     pub fn map_title(&self, map: &Map) -> Msg {
         self.title_over(&map.title, &self.mods, self.campaign.clone(), map.layer())
     }
 
-    /// The title of a campaign as the campaign says it, whatever is loaded.
+    /// The title of a campaign in the words that the campaign and its mods
+    /// have for it.
     pub fn campaign_title(&self, campaign: &Campaign) -> Msg {
         let mods = campaign.mods.as_deref().unwrap_or(&self.mods);
         self.title_over(
@@ -395,16 +396,13 @@ impl Resources {
     /// The title of the map of a room, in the words of `map` if the player
     /// has it.
     pub fn room_title(&self, info: &MapInfo, map: Option<&Map>) -> Msg {
-        let title = title_of(info);
-        match map {
-            Some(map) => self.title_over(&title, &self.mods, self.campaign.clone(), map.layer()),
-            None => title,
-        }
+        let layer = map.and_then(Map::layer);
+        self.title_over(&title_of(info), &self.mods, self.campaign.clone(), layer)
     }
 
-    /// `title` with the words that these mods, this campaign and this map
-    /// have for its names, where the game with the player's mods does not
-    /// say the same. A name that they have no words for stays a name.
+    /// `title` with its names turned into the words of these mods, this
+    /// campaign and this map. A name without words, such as a recording's,
+    /// stays a name.
     fn title_over(
         &self,
         title: &Msg,
@@ -412,27 +410,24 @@ impl Resources {
         campaign: Option<Package>,
         map: Option<Layer>,
     ) -> Msg {
-        let has_words = |p: &Package| p.isdir(TEXT_FOLDER);
-        let adds_words = mods != self.mods
-            || campaign.as_ref().is_some_and(has_words)
-            || map.as_ref().and_then(Layer::package).is_some_and(has_words);
-        if !adds_words || !title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
+        if !title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
             return title.clone();
         }
-        let menus = if self.campaign.is_none() && self.map.is_none() {
+        let map = map.filter(|l| l.package().is_some_and(|p| p.isdir(TEXT_FOLDER)));
+        let loaded = mods == self.mods && campaign == self.campaign && map == self.map;
+        let sounds = if loaded {
             self.sounds.clone()
         } else {
-            self.phrases_with(&self.mods, None, None)
+            self.phrases_with(mods, campaign, map)
         };
-        let own = self.phrases_with(mods, campaign, map);
-        let bind = |part: &MsgPart| match part {
-            MsgPart::Name(name) => own
-                .text(name)
-                .filter(|words| menus.text(name).as_ref() != Some(words))
-                .map_or_else(|| part.clone(), MsgPart::Literal),
-            _ => part.clone(),
+        let words = |part: &MsgPart| match part {
+            MsgPart::Name(name) => sounds.text(name).map(MsgPart::Literal),
+            _ => None,
         };
-        title.iter().map(bind).collect()
+        title
+            .iter()
+            .map(|p| words(p).unwrap_or_else(|| p.clone()))
+            .collect()
     }
 
     /// The phrases and the sounds with these layers, which are not loaded.

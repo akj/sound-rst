@@ -8,7 +8,7 @@ use soundrts_world::events::Reason;
 use soundrts_world::msg::{Msg, Phrase, comma, msg, nb2msg};
 use soundrts_world::{Place, SquareId};
 
-use crate::sound_cache::{Sounds, Spoken};
+use crate::sound_cache::{Kept, Sounds, Spoken};
 
 /// The kind of news a message is. What the player asks for (moving the
 /// cursor, a status key, an order's confirmation) is not news.
@@ -368,22 +368,25 @@ pub enum Parts {
 /// What each part of a message becomes with the resources loaded now. It
 /// stays so when others are loaded: a message kept is said again in the
 /// words it had.
-pub fn translate(parts: &Msg, sounds: &Sounds) -> Vec<Spoken> {
-    parts.iter().filter_map(|p| sounds.translate(p)).collect()
+pub fn keep(parts: &Msg, sounds: &Sounds) -> Vec<Kept> {
+    parts.iter().filter_map(|p| sounds.keep(p)).collect()
 }
 
 /// A message as texts and sounds, with neighbouring texts joined by a
 /// space. Texts that a sound separated stay separate even without the
 /// sounds.
-pub fn collapse(parts: &[Spoken], which: Parts) -> Vec<Spoken> {
+pub fn translate_and_collapse(parts: &[Kept], sounds: &Sounds, which: Parts) -> Vec<Spoken> {
     let mut result: Vec<Spoken> = Vec::new();
     let mut after_text = false;
     for part in parts {
-        match part {
+        let Some(spoken) = sounds.spoken(part) else {
+            continue;
+        };
+        match spoken {
             Spoken::Sound(s) => {
                 after_text = false;
                 if which != Parts::Texts {
-                    result.push(Spoken::Sound(s.clone()));
+                    result.push(Spoken::Sound(s));
                 }
             }
             Spoken::Text(_) if which == Parts::Sounds => {}
@@ -391,9 +394,9 @@ pub fn collapse(parts: &[Spoken], which: Parts) -> Vec<Spoken> {
                 match result.last_mut() {
                     Some(Spoken::Text(previous)) if after_text => {
                         previous.push(' ');
-                        previous.push_str(t);
+                        previous.push_str(&t);
                     }
-                    _ => result.push(Spoken::Text(t.clone())),
+                    _ => result.push(Spoken::Text(t)),
                 }
                 after_text = true;
             }

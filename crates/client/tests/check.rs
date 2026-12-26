@@ -267,7 +267,7 @@ fn a_title_that_the_menu_cannot_say_is_told() {
     assert_eq!(
         check(saga.to_str().unwrap()),
         "the campaign saga: 1 mistake.\n\
-         saga/campaign.txt, line 1: the menu cannot play song/saga, a recording that only the \
-         campaign has\n"
+         saga/campaign.txt, line 1: the menu cannot play song/saga, a recording of the \
+         campaign or of a mod that it needs\n"
     );
 }

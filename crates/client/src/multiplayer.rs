@@ -8,15 +8,15 @@
 //! server interrupts them (see [`crate::net`]).
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use soundrts_protocol::{
-    ClientMsg, Computer, Faction, GameText, GameTexts, Login, MAX_ALLIANCE, PROTOCOL_VERSION,
-    Rejection, RoomSummary, ServerName, Slot, SlotIndex, SlotPlayer, Speed,
+    ClientMsg, Computer, Faction, GameText, GameTexts, Login, MAX_ALLIANCE, MapInfo,
+    PROTOCOL_VERSION, Rejection, RoomSummary, ServerName, Slot, SlotIndex, SlotPlayer, Speed,
 };
 use soundrts_server::{ServerConfig, ServerHandle, UpnpOutcome};
 use soundrts_world::Rules;
@@ -26,7 +26,7 @@ use crate::client::Client;
 use crate::config::DEFAULT_LOGIN;
 use crate::input::{Event, InputPoint, Key};
 use crate::mainmenu::modify_login;
-use crate::mapfile::{Map, title_of};
+use crate::mapfile::Map;
 use crate::menu::{Action, Choice, Exit, Flow, Menu, input_string, string_to_msg};
 use crate::net::conn::{self, BadCertificate, ConnectError, Connection, ServerAddress, Transport};
 use crate::net::lobby::{
@@ -518,23 +518,16 @@ fn watch(room: soundrts_protocol::RoomId) -> Action {
 
 fn build_lobby(cx: &mut Client, favorite: Option<&ListedServer>) -> Menu {
     let rooms = net_ref(cx).lobby.rooms.iter();
-    let rooms: Vec<_> = rooms.map(|r| (r.id, r.map.clone())).collect();
-    // Many rooms can be on one map, whose words are read once.
-    let mut read: HashMap<_, Msg> = HashMap::new();
-    let mut titles: HashMap<_, Msg> = HashMap::new();
-    for (id, info) in rooms {
-        let words = read
-            .entry((info.hash.clone(), info.title.clone()))
-            .or_insert_with(|| {
-                let map = cx.res.map_with_words_for(&info);
-                cx.res.room_title(&info, map.as_deref()).split_off(1)
-            });
-        let mut title = title_of(&info);
-        title.truncate(1);
-        title.extend(words.iter().cloned());
-        titles.insert(id, title);
-    }
-    let title = |r: &RoomSummary| titles.get(&r.id).cloned().unwrap_or_default();
+    let maps: HashSet<MapInfo> = rooms.map(|r| r.map.clone()).collect();
+    let titles: HashMap<MapInfo, Msg> = maps
+        .into_iter()
+        .map(|info| {
+            let map = cx.res.map_with_words_for(&info);
+            let title = cx.res.room_title(&info, map.as_deref());
+            (info, title)
+        })
+        .collect();
+    let title = |r: &RoomSummary| titles.get(&r.map).cloned().unwrap_or_default();
     let net = net_ref(cx);
     let mut choices = Vec::new();
     for i in &net.invitations {
@@ -641,10 +634,10 @@ fn create_menu(cx: &mut Client, open: bool) -> Result<(), Exit> {
         }
         let map_title = cx.res.map_title(&m);
         let speed_title = [title.clone(), map_title.clone()].concat();
-        menu.append(
+        menu.append_map(
+            &m.title.clone(),
             map_title,
             Action::run(move |cx| speed_menu(cx, m.clone(), open, &speed_title)),
-            None,
         );
     }
     menu.append(msg(Phrase::Cancel), Action::Nothing, None);

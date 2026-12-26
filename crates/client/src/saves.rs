@@ -44,7 +44,7 @@ pub const MAX_SAVES_LISTED: usize = 500;
 pub const MAX_TITLE_PARTS: usize = 16;
 
 /// The most characters of a word of a save's title read.
-pub const MAX_TITLE_WORD_CHARS: usize = 64;
+pub const MAX_TITLE_WORD_CHARS: usize = 200;
 
 /// The most units selected a save may restore.
 pub const MAX_SELECTION: usize = 10_000;
@@ -319,13 +319,16 @@ fn parse_header(line: &[u8]) -> Option<SaveHeader> {
 }
 
 /// A title written to a file or read from it, kept to what a title is: a
-/// few words of letters of any language, digits, spaces and the marks inside
-/// words and sentences, names and counts.
+/// few words, names and counts. Words keep the marks of their language, but
+/// no character that cannot be heard and could change how the words around
+/// it are said, and no markup.
 fn clean_title(title: &Msg) -> Msg {
     let clean = |s: &str| -> String {
         s.chars()
             .filter(|c| {
-                c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | ',' | '\'' | '’')
+                let of_direction = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}');
+                !c.is_control() && !of_direction && !matches!(c, '<' | '>')
             })
             .take(MAX_TITLE_WORD_CHARS)
             .collect()

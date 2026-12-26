@@ -578,7 +578,7 @@ impl Computer {
 
 /// What a host tells the server about a map. The host's client read it
 /// from the file; the server checks only the hash.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MapInfo {
     pub file_name: MapFileName,
     pub hash: MapHash,
