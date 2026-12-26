@@ -588,7 +588,7 @@ impl World {
                 }
                 if self.exit_is_blocked(ex, Viewer::Unit(id), false, ignore_forests) {
                     if let Some(p) = player {
-                        for b in self.exit_blockers(ex) {
+                        for b in self.exit_blockers(ex).collect::<Vec<_>>() {
                             self.observe(p, b);
                         }
                     }
