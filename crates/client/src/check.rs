@@ -92,7 +92,7 @@ pub fn check_with(
     }
     let target = find(&mut res, package)?;
     let mut mistakes = Vec::new();
-    // The words of `campaign.txt` that name nothing in the menus.
+    // The words of the title that name nothing in the menu of campaigns.
     let mut not_in_the_menus = Vec::new();
     let what = match &target {
         Target::Mod(p) => {
@@ -135,7 +135,7 @@ pub fn check_with(
         }
         Target::Campaign(c) => {
             let text = c.resources.read_text("campaign.txt").unwrap_or_default();
-            not_in_the_menus = res.words_that_name_nothing(&text);
+            not_in_the_menus = unnamed_in_the_title(&res, &text);
             if let Some(needed) = &c.mods {
                 let mut below = Below::default();
                 for name in names(needed) {
@@ -164,18 +164,8 @@ pub fn check_with(
         }
         Target::Campaign(c) => {
             res.set_campaign(Some(c));
-            // The menu of campaigns says the title in the words of the
-            // campaign and its mods, but cannot play their recordings.
-            for (line, word) in &not_in_the_menus {
-                let word = word.split(' ').next().unwrap_or_default();
-                if res.sounds().has(word) && res.sounds().text(word).is_none() {
-                    mistakes.push(format!(
-                        "{}/campaign.txt, line {line}: the menu cannot play {word}, a recording \
-                         of the campaign or of a mod that it needs",
-                        c.name
-                    ));
-                }
-            }
+            let file = format!("{}/campaign.txt", c.name);
+            mistakes.extend(recordings_in_the_title(&res, &file, &not_in_the_menus));
             mistakes.extend(mistakes_of_layers(&mut res, &log));
             mistakes.extend(mistakes_of_recordings(&res, &c.resources));
             let text = c.resources.read_text("campaign.txt").unwrap_or_default();
@@ -381,6 +371,43 @@ fn mistakes_of_layers(res: &mut Resources, log: &Log) -> Vec<String> {
     mistakes
 }
 
+/// Each word of the `title` lines of a map or of a `campaign.txt` that names
+/// nothing with what is loaded, with its line.
+fn unnamed_in_the_title(res: &Resources, text: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let is_title = |line: usize| {
+        let line = lines.get(line.saturating_sub(1));
+        line.and_then(|l| l.split_whitespace().next()) == Some("title")
+    };
+    let unnamed = res.words_that_name_nothing(text).into_iter();
+    unnamed
+        .filter(|(line, _)| is_title(*line))
+        .filter_map(|(line, what)| Some((line, what.split(' ').next()?.to_owned())))
+        .collect()
+}
+
+/// Each word of `unnamed` that is a recording now that the package of the
+/// title is loaded. The menus say a title in the words of its package, but
+/// cannot play its recordings.
+fn recordings_in_the_title(
+    res: &Resources,
+    file: &str,
+    unnamed: &[(usize, String)],
+) -> Vec<String> {
+    let sounds = res.sounds();
+    let recordings = unnamed
+        .iter()
+        .filter(|(_, word)| sounds.has(word) && sounds.text(word).is_none());
+    recordings
+        .map(|(line, word)| {
+            format!(
+                "{file}, line {line}: the menu cannot play {word}: a recording of the package \
+                 is not loaded there, so write the title in words"
+            )
+        })
+        .collect()
+}
+
 /// Every mistake in a file of a campaign that holds only lines of
 /// `keywords`, after the first `skip` lines.
 fn mistakes_of_story(
@@ -497,11 +524,17 @@ fn mistakes_of_map(
     // A mission is called by its number in the campaign.
     let mut map = map.clone();
     map.resources = map.resources.map(|r| r.with_name(name));
+    let is_read = map.definition.len() <= MAX_TEXT_BYTES;
+    let unnamed = match is_read {
+        true => unnamed_in_the_title(res, &map.definition),
+        false => Vec::new(),
+    };
     res.set_map(Some(&map));
     log.take_kept();
-    let mut mistakes = Vec::new();
+    let file = format!("map {name}");
+    let mut mistakes = recordings_in_the_title(res, &file, &unnamed);
     // A longer text is refused as it is built.
-    if map.definition.len() <= MAX_TEXT_BYTES {
+    if is_read {
         // The counts of players of a mission are not used.
         let keywords: &[&str] = match is_a_mission {
             true => &["title"],

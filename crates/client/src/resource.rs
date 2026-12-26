@@ -397,7 +397,7 @@ impl Resources {
     /// has it.
     pub fn room_title(&self, info: &MapInfo, map: Option<&Map>) -> Msg {
         let layer = map.and_then(Map::layer);
-        self.title_over(&title_of(info), &self.mods, self.campaign.clone(), layer)
+        self.title_over(&title_of(info), &self.mods, None, layer)
     }
 
     /// `title` with its names turned into the words of these mods, this
@@ -430,13 +430,18 @@ impl Resources {
             .collect()
     }
 
-    /// The phrases and the sounds with these layers, which are not loaded.
+    /// The phrases with these layers, which are not loaded.
     /// Their mistakes are told when they are.
     fn phrases_with(&self, mods: &str, campaign: Option<Package>, map: Option<Layer>) -> Sounds {
         let (layers, _, _) = self.layers_with(mods, campaign, map);
         let language = self.best_language(&layers);
         let phrases = layers.phrases(&languages_read(&language));
-        let sounds = layers.sounds(&language);
+        // Recordings matter only to a map from a server, which cannot take
+        // their names. To list them reads every folder of them.
+        let mut sounds = layers.sounds(&language);
+        if phrases.add_only.is_empty() {
+            sounds.replace.clear();
+        }
         let mut cache = SoundCache::new(
             &phrases.replace,
             &sounds.replace,
@@ -622,9 +627,9 @@ impl Resources {
         if !info.title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
             return None;
         }
-        // The hash comes last: it reads the whole file of the map.
+        // The hash comes last: it takes the whole file of the map.
         self.multiplayer_maps().into_iter().find(|m| {
-            m.resources.is_some()
+            m.resources.as_ref().is_some_and(|p| p.isdir(TEXT_FOLDER))
                 && m.named_title() == info.title
                 && m.hash().as_ref() == Some(&info.hash)
         })
