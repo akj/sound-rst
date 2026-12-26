@@ -35,6 +35,22 @@ pub struct GameSetup {
     pub equivalents: bool,
 }
 
+/// Why no game can be built from a set-up. Each is a sentence that says
+/// what is wrong and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BuildError {
+    Rules(String),
+    Map(String),
+}
+
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BuildError::Rules(e) | BuildError::Map(e) => f.write_str(e),
+        }
+    }
+}
+
 impl GameSetup {
     /// A game with other players on a server: the map's default triggers
     /// if it has none, no cheats, random starting places, and the
@@ -63,18 +79,19 @@ impl GameSetup {
     }
 
     /// Builds the world and its map, and creates the players. Returns the
-    /// world and the players of the controllers, in order; the error is the
-    /// map's.
-    pub(crate) fn build_world(&self) -> Result<(World, Vec<PlayerId>), String> {
-        let rules = Rules::load(&[self.rules.as_str()]);
+    /// world and the players of the controllers, in order.
+    pub(crate) fn build_world(&self) -> Result<(World, Vec<PlayerId>), BuildError> {
+        let rules = Rules::load(&[self.rules.as_str()]).map_err(BuildError::Rules)?;
         let ai = AiScripts::load(&[self.ai.as_str()]);
         let mut world = World::new(rules, ai, self.default_triggers.clone(), self.seed);
         world.allow_cheatmode = self.allow_cheatmode;
         world.computer_skill = self.computer_skill;
-        world.load_and_build_map(&self.map).map_err(|e| e.0)?;
+        world
+            .load_and_build_map(&self.map)
+            .map_err(|e| BuildError::Map(e.0))?;
         let players = world
             .populate_map(&self.controllers, self.random_starts, self.equivalents)
-            .map_err(|e| e.0)?;
+            .map_err(|e| BuildError::Map(e.0))?;
         Ok((world, players))
     }
 }

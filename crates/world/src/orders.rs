@@ -4,6 +4,8 @@
 //! that take one, and a target (`go 12`, `train footman`, `build farm
 //! 25`). A unit keeps a queue of orders and executes the first one.
 
+use std::sync::Arc;
+
 use crate::abort::{Invariant, Res};
 use crate::command::{KeywordOrder, OrderTarget};
 use crate::entity::{
@@ -1482,9 +1484,15 @@ impl World {
                 self.notify(unit, ok, false);
             }
             Immediate::JoinGroup(name) => {
-                if !self.groups.iter().any(|(n, _)| *n == name) {
-                    self.groups.push((name.clone(), Vec::new()));
-                }
+                let known = self.groups.iter().find(|(n, _)| **n == *name);
+                let name = match known {
+                    Some((n, _)) => Arc::clone(n),
+                    None => {
+                        let name: Arc<str> = name.into();
+                        self.groups.push((Arc::clone(&name), Vec::new()));
+                        name
+                    }
+                };
                 let target_list = self.group_list(&name).cloned().unwrap_or_default();
                 let current = self
                     .c(unit)
@@ -1532,7 +1540,10 @@ impl World {
     }
 
     pub(crate) fn group_list(&self, name: &str) -> Option<&Vec<EntityId>> {
-        self.groups.iter().find(|(n, _)| n == name).map(|(_, l)| l)
+        self.groups
+            .iter()
+            .find(|(n, _)| **n == *name)
+            .map(|(_, l)| l)
     }
 
     // order state
@@ -2549,7 +2560,7 @@ impl World {
     /// which took its place: the recallable groups, the units a player
     /// controls, and the interface of each player that may give it orders,
     /// told by an event.
-    fn replace_unit(&mut self, old: EntityId, new: EntityId, group: Option<String>) {
+    fn replace_unit(&mut self, old: EntityId, new: EntityId, group: Option<Arc<str>>) {
         let replace = |units: &mut Vec<EntityId>| {
             for u in units.iter_mut().filter(|u| **u == old) {
                 *u = new;

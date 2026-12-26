@@ -49,7 +49,7 @@ fn old_build_world(
     random_starts: bool,
     equivalents: bool,
 ) -> Result<(World, Vec<PlayerId>), String> {
-    let rules = Rules::load(&[rules]);
+    let rules = Rules::load(&[rules]).unwrap();
     let ai = AiScripts::load(&[ai]);
     let mut world = World::new(rules, ai, default_triggers, seed);
     world.allow_cheatmode = allow_cheatmode;
@@ -112,7 +112,22 @@ fn a_map_error_is_the_old_one() {
     let mut s = training("res/multi/jl1.txt", 1);
     s.map = "nb_columns x\n".into();
     let old = old_build(&s).map(|_| ()).unwrap_err();
-    assert_eq!(Host::new(&s).map(|_| ()).unwrap_err(), old);
+    assert_eq!(Host::new(&s).map(|_| ()).unwrap_err(), BuildError::Map(old));
+}
+
+#[test]
+fn no_game_is_built_with_refused_rules() {
+    let mut s = training("res/multi/jl1.txt", 1);
+    s.rules
+        .push_str("\n; file: orc/rules.txt\ndef footman\nhp_max fourty\n");
+    assert_eq!(
+        Host::new(&s).map(|_| ()).unwrap_err(),
+        BuildError::Rules(
+            "the rules are refused: orc/rules.txt, line 2: error in footman.hp_max: \
+             fourty is not a number"
+                .to_owned()
+        )
+    );
 }
 
 /// A training game after a few turns, with a priest so that mana matters.
@@ -626,7 +641,7 @@ fn a_command_naming_no_entity_no_type_or_a_point_far_off_its_square_comes_to_not
     warnings.extend(host.step(me).warnings);
     assert_eq!(host.world.player(me).group, Some(own.clone()));
     assert!(own.iter().all(|&u| host.world.e(u).orders().is_empty()));
-    let names: Vec<&str> = host.world.groups.iter().map(|(n, _)| n.as_str()).collect();
+    let names: Vec<&str> = host.world.groups.iter().map(|(n, _)| &**n).collect();
     assert_eq!(names, [long.as_str()]);
     assert_eq!(warnings, Vec::<String>::new());
 }

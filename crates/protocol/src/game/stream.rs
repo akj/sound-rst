@@ -51,7 +51,7 @@ pub struct JoinStream {
 #[derive(Clone, Debug)]
 enum Join {
     /// The start, read with these rules.
-    Start(Rules),
+    Start(Result<Rules, String>),
     Whole(Arc<GameStart>),
 }
 
@@ -131,6 +131,7 @@ impl JoinStream {
                         ours: seat.rules,
                     });
                 }
+                let rules = rules.map_err(refused)?;
                 let start = Arc::new(GameStart::from_message(start, rules));
                 Ok(Joining::Started(JoinStream {
                     seat,

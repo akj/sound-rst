@@ -139,7 +139,7 @@ The game plays at normal speed, as it was played, and you set the pace:
 | Left bracket | Go back a minute. With Shift, five minutes. |
 | F3 | Where you are, of the whole game, the pace, and whether it is paused: "3 minutes 20 seconds of 12 minutes 0 seconds , speed normal". |
 
-A jump forward plays the game again silently and fast; a jump back plays it again from its start. Then you hear where you are. Nothing of the stretch you skipped is said: the news that waited is kept in the log, unheard. An hour of play takes a few seconds at most on a fast computer. The game menu has the same choices, for the pace, the pause and the jumps, and "keep this game's record", which copies the game you listen to into the `records` folder, so that the next game does not replace it.
+A jump forward plays the game on silently and fast. A jump back plays it again from a point the game kept a little before, so it is quick late in a long game too. In a large game with many players it can take a second or more. Then you hear where you are. Nothing of the stretch you skipped is said: the news that waited is kept in the log, unheard. An hour of play takes a few seconds on a fast computer, and longer with many players. The game menu has the same choices, for the pace, the pause and the jumps, and "keep this game's record", which copies the game you listen to into the `records` folder, so that the next game does not replace it.
 
 When the game ends, you hear "end of the recording", then the result and the score of the player you follow. A player still in the game when the recording ends has a game "Not over". If a part of the file is damaged, you hear "the recording is damaged: it stops here". The game stays where it stopped, and you can still review what came before, go back, or leave from the game menu. A game made by another version of the game is refused, as loading refuses it.
 
@@ -229,7 +229,7 @@ The game reads its rules, maps, words and sounds from text files and recordings.
 - `ui/style.txt` gives each type its name, its sounds, and its place in the menus. `ui/bindings.txt` holds the keys. `ui/game_help.txt` and `ui/menu_help.txt` hold the help.
 - `text/en.txt` holds the English words, and `text/fr.txt` the French ones, with one file for each language. A line is `name = words`. A line that starts with `#` is a comment.
 - `sounds/` holds the recordings, as `.ogg` files in folders. The name of a sound is its path without `.ogg`: `footstep/grass_1` is the file `sounds/footstep/grass_1.ogg`.
-- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, a help file, or recordings under `sounds/`.
+- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, or recordings under `sounds/`.
 
 A style, a map and a help file name a phrase by the name of its line, `cannot_build_there`, and a sound by its path, `footstep/grass_1`. A whole number in the same place is a count, which the game reads aloud. In a map, the names are the words of the `title`, `objective` and `intro` lines and of the `add_objective` and `cut_scene` actions.
 
@@ -238,11 +238,47 @@ The game checks the names when it loads the files:
 - A word of a style, a help file or a map that names no phrase and no sound says nothing. The log `tmp/client.log` gives the file, the line and the word.
 - An attribute that the game does not have in a style is ignored, with its file and line in the log.
 - A language file with a line that is not `name = words` is refused whole, with the line.
-- Rules that name a unit or give a type a property that does not exist are refused whole, with the file and the line.
+- Rules with a mistake are refused whole. When you start a game with them, you hear what is wrong, with the file and the line, for example "the rules are refused: orc/rules.txt, line 12: error in grunt.hp_max: fourty is not a number", and no game starts. A mistake is any of these:
+  - A name of a unit, an upgrade or an ability that does not exist.
+  - A property that the game does not have, or that the class does not have, and a `class` that the game does not have.
+  - A value that is missing, is not a number, is below 0, or is one too many. Only `armor`, `mana_start`, a bonus, and a value of `damage_vs` or `armor_vs` can be below 0. `splash` and `special_range` take only 1: to have neither, leave the line out.
+  - A property given twice in the same definition. A mod can still define a unit of the game again, to change some of its properties.
+  - A property before the first `def` of its file.
+  - A `cost` or a `storage_bonus` that does not give one amount for each type of resource, and an `nb_of_resource_types` lower than the number that the lines above it use.
+  - A faction's unit or building that does not exist.
+  - A definition with properties but no `class`, unless another one names it in `is_a`. This is usually a typing mistake in the name of the unit to change.
+
+  The name of a terrain in `speed_on_terrain` is not checked, because the maps name the terrains.
 
 Each package's names are its own. A mod that you install can give other words, or another recording, for a name of the game. A map that came from a server can only add names: see [Play with others](#play-with-others).
 
 The mods that come with the game are in the folder `data\mods` next to the program, which is not the data folder. A mod of the same name in the `mods` folder of your settings folder takes the place of the one that comes with the game.
+
+### Check a mod, a campaign or a map
+
+To hear every mistake in your files at once, without starting a game, run this command:
+
+```powershell
+soundrts --check <package>
+```
+
+`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a soundpack, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line:
+
+```
+the mod orc: 2 mistakes.
+orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
+orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
+```
+
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built until each choice was used once, but not in each combination of choices. A line or a file that the game passes over without a word is told too, for example a `title` line with a comment, or a recording that is not an `.ogg` file.
+
+Three things need a second run after you correct what you heard:
+
+- The names that the computer players and the factions use are checked only once the rules have no mistake.
+- Maps are not built with rules that have a mistake. The last line then names them.
+- A map gives the first mistake that keeps it from loading.
+
+If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`. To check a mission, give its campaign: a mission alone does not have the campaign's words and mods.
 
 ### Import a mod or a map of the original
 
@@ -256,7 +292,7 @@ soundrts --import <from> <to>
 
 A number that the original game has gets the game's name for it. A number that only the package has becomes `phrase_<number>` or `unnamed/sound_<number>`. You can give it a better name: change it in the language files, or rename the recording, and change it wherever the style and the maps use it.
 
-Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
+The original ignored many mistakes that the game refuses, so [check](#check-a-mod-a-campaign-or-a-map) the result before you play it. Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
 
 ## Translate the game
 

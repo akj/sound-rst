@@ -343,7 +343,7 @@ impl OwnPart {
             inside: c.inside.clone(),
             stance: c.stance(),
 
-            group: c.group.clone(),
+            group: c.group.as_deref().map(str::to_owned),
             is_idle: c.is_idle(),
             auto_gather: work.map(|w| w.auto_gather),
             auto_repair: work.map(|w| w.auto_repair),

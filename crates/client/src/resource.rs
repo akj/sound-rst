@@ -72,6 +72,8 @@ pub struct Resources {
     package_paths: Vec<PathBuf>,
     /// The player's folder, whose language files come after every layer's.
     player: PathBuf,
+    /// Whether they are read.
+    with_player: bool,
     /// The player's folder of maps that came from a server.
     downloaded: PathBuf,
     pub packages: PackageStack,
@@ -96,13 +98,16 @@ pub struct Resources {
 }
 
 impl Resources {
-    /// The stack for these package paths (the base package first).
-    /// `player` is the player's folder: its `downloaded` folder holds the
-    /// maps that came from a server, and its `text` folder the player's
-    /// own language files.
+    /// The stack for these package paths (the base package first), with
+    /// the mods and the soundpacks of these lists that exist. `player` is
+    /// the player's folder: its `downloaded` folder holds the maps that
+    /// came from a server, and its `text` folder the player's own language
+    /// files.
     pub fn new(
         package_paths: Vec<PathBuf>,
         player: PathBuf,
+        mods: &str,
+        soundpacks: &str,
         preferred_language: Option<String>,
         params: Arc<Parameters>,
         log: Log,
@@ -113,10 +118,11 @@ impl Resources {
             package_paths,
             downloaded: player.join("downloaded"),
             player,
+            with_player: true,
             layers: Layers::new(Vec::new(), None),
             previous_layers: None,
-            mods: String::new(),
-            soundpacks: String::new(),
+            mods: mods.to_owned(),
+            soundpacks: soundpacks.to_owned(),
             campaign: None,
             map: None,
             language: "en".to_owned(),
@@ -231,7 +237,8 @@ impl Resources {
         self.soundpacks = self.add_layers(&self.soundpacks.clone(), &mut layers);
         layers.extend(self.campaign.clone().map(Layer::Campaign));
         layers.extend(self.map.clone());
-        let player = Package::from_path(&self.player).ok().map(|p| {
+        let player = Package::from_path(&self.player).ok();
+        let player = player.filter(|_| self.with_player).map(|p| {
             let name = self.player.display().to_string();
             p.with_name(&name)
         });
@@ -327,30 +334,50 @@ impl Resources {
     }
 
     /// Reports each word of a map that should name a phrase or a sound and
-    /// names none, with the map and the line. Such a word says nothing in
-    /// the game.
+    /// names none, with the map and the line, up to 20 of them. Such a word
+    /// says nothing in the game.
     fn check_map(&self, map: &Map) {
-        let mut reports = 0_usize;
-        for (line, word) in soundrts_import::words_a_map_says(&map.definition) {
+        for (line, word) in self
+            .words_that_name_nothing(&map.definition)
+            .iter()
+            .take(20)
+        {
+            self.log
+                .error(format!("map {}, line {line}: {word}", map.name));
+        }
+    }
+
+    /// Each word of a map, a cut scene or a `campaign.txt` that should name a
+    /// phrase or a sound and names none, with its line.
+    pub fn words_that_name_nothing(&self, text: &str) -> Vec<(usize, String)> {
+        let words = soundrts_import::words_a_map_says(text).into_iter();
+        let mistakes = words.filter_map(|(line, word)| {
             let what = match soundrts_world::msg::MsgPart::named(&word) {
                 Some(soundrts_world::msg::MsgPart::Name(n)) if !self.sounds.has(&n) => {
                     "names no phrase and no sound"
                 }
-                Some(_) => continue,
+                Some(_) => return None,
                 None => "is not a name or a count",
             };
-            reports = reports.saturating_add(1);
-            if reports > 20 {
-                break;
-            }
-            self.log
-                .error(format!("map {}, line {line}: {word} {what}", map.name));
-        }
+            Some((line, format!("{word} {what}")))
+        });
+        mistakes.collect()
     }
 
     /// Adds the campaign's resources as a layer, or removes them.
     pub fn set_campaign(&mut self, campaign: Option<&Campaign>) {
-        self.campaign = campaign.map(|c| c.resources.clone());
+        self.set_top(campaign.map(|c| c.resources.clone()));
+    }
+
+    /// Reads a package over the game and its mods, where a campaign is read.
+    pub fn set_top(&mut self, package: Option<Package>) {
+        self.campaign = package;
+        self.reload();
+    }
+
+    /// Leaves out the player's own words, which other players do not have.
+    pub fn leave_out_the_player(&mut self) {
+        self.with_player = false;
         self.reload();
     }
 
@@ -564,6 +591,8 @@ mod tests {
                 })
                 .collect(),
             dir.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
@@ -671,6 +700,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), root.clone()],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
@@ -728,6 +759,8 @@ mod tests {
         Resources::new(
             vec![root.join("res"), root.clone()],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),
@@ -823,6 +856,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), mods],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             log.clone(),
@@ -912,6 +947,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), root.clone()],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             log.clone(),
@@ -939,7 +976,7 @@ mod tests {
                 r.set_soundpacks("");
             }
             r.set_mods("");
-            assert_eq!(log.take_errors(), Vec::<String>::new(), "{language}");
+            assert_eq!(log.take_kept(), Vec::<String>::new(), "{language}");
         }
         // Every map of the game names only what the game has.
         r.set_language("en");
@@ -948,7 +985,7 @@ mod tests {
         for map in &maps {
             r.set_map(Some(map));
         }
-        assert_eq!(log.take_errors(), Vec::<String>::new());
+        assert_eq!(log.take_kept(), Vec::<String>::new());
     }
 
     #[test]
@@ -959,6 +996,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res")],
             root.join("no-player"),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             log.clone(),
@@ -969,7 +1008,7 @@ mod tests {
         let map = Map::from_bytes(text.as_bytes().to_vec(), "typo.txt").unwrap();
         r.set_map(Some(&map));
         assert_eq!(
-            log.take_errors(),
+            log.take_kept(),
             [
                 "map typo, line 1: no_such_title names no phrase and no sound",
                 "map typo, line 3: Enemy is not a name or a count",
@@ -998,6 +1037,8 @@ mod tests {
         let mut r = Resources::new(
             vec![root.join("res"), mine, downloaded],
             user.path().to_path_buf(),
+            "",
+            "",
             Some("en".into()),
             Arc::new(Parameters::default()),
             Log::silent(),

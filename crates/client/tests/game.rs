@@ -6,6 +6,7 @@
 mod common;
 
 use common::{N, ScriptedPlayer, Step, install};
+use soundrts::config::Config;
 use soundrts::input::{Key, Mods};
 use soundrts::mainmenu::main_menu;
 use soundrts::testkit::{Harness, LiveKeys, Script};
@@ -19,6 +20,28 @@ fn map_index(map: &str) -> usize {
         .iter()
         .position(|m| m.name == map)
         .expect("the map exists")
+}
+
+/// The keys from the main menu to jl1 in the training menu's map list, and
+/// the time of the next key.
+fn to_jl1() -> (Script, f64) {
+    let index = map_index("jl1");
+    let mut script = Script::new()
+        .keep_open()
+        .at(5.0)
+        .tap(Key::Down)
+        .at(15.0)
+        .tap(Key::Return)
+        .at(30.0)
+        .type_text("s")
+        .at(50.0)
+        .tap(Key::Return);
+    let mut t = 65.0;
+    for _ in 0..=index {
+        script = script.at(t).tap(Key::Down);
+        t += 10.0;
+    }
+    (script, t)
 }
 
 fn peasant_orders(g: &soundrts::game::GameInterface) -> String {
@@ -40,23 +63,8 @@ fn peasant_orders(g: &soundrts::game::GameInterface) -> String {
 
 #[test]
 fn a_training_game_on_jl1_through_the_menus() {
-    let index = map_index("jl1");
-    let mut script = Script::new()
-        .keep_open()
-        .at(5.0)
-        .tap(Key::Down)
-        .at(15.0)
-        .tap(Key::Return)
-        .at(30.0)
-        .type_text("s")
-        .at(50.0)
-        .tap(Key::Return);
-    let mut t = 65.0;
-    for _ in 0..=index {
-        script = script.at(t).tap(Key::Down);
-        t += 10.0;
-    }
-    script = script
+    let (script, t) = to_jl1();
+    let script = script
         .at(t)
         .tap(Key::Return)
         .at(t + 15.0)
@@ -326,22 +334,7 @@ fn the_training_menu_offers_level_four() {
 /// A training game on jl1 with a quiet computer set from level 3 to
 /// `level`, and the player at 200 percent income.
 fn training_at_level(level: u8) {
-    let index = map_index("jl1");
-    let mut script = Script::new()
-        .keep_open()
-        .at(5.0)
-        .tap(Key::Down)
-        .at(15.0)
-        .tap(Key::Return)
-        .at(30.0)
-        .type_text("s")
-        .at(50.0)
-        .tap(Key::Return);
-    let mut t = 65.0;
-    for _ in 0..=index {
-        script = script.at(t).tap(Key::Down);
-        t += 10.0;
-    }
+    let (mut script, mut t) = to_jl1();
     // The map; invite a quiet computer; "set quiet computer, level 3, to
     // level 2", the seventh item, or "to level 4", the eighth; "set player
     // to 200 percent income", the fifth; start, the first.
@@ -389,5 +382,44 @@ fn training_at_level(level: u8) {
     assert_eq!(
         player.borrow().note("seats"),
         format!("player 200%, easy {level} 100%")
+    );
+}
+
+/// A mod whose rules have a mistake: the player hears what is wrong and
+/// where, in place of a game, and is back in the menus.
+#[test]
+fn a_mod_with_a_mistake_in_its_rules_says_the_file_and_the_line_and_starts_no_game() {
+    let user_dir = tempfile::tempdir().unwrap();
+    let broken = user_dir.path().join("mods/broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("rules.txt"), "def footman\r\nhp_max fourty\r\n").unwrap();
+    let (script, t) = to_jl1();
+    // The map; invite a quiet computer; start.
+    let script = script
+        .at(t)
+        .tap(Key::Return)
+        .at(t + 15.0)
+        .tap(Key::Down)
+        .at(t + 25.0)
+        .tap(Key::Return)
+        .at(t + 40.0)
+        .tap(Key::Down)
+        .at(t + 50.0)
+        .tap(Key::Return);
+    let config = Config {
+        mods: "broken".to_owned(),
+        ..Config::default()
+    };
+    let mut h = Harness::with_player_folder("en", script.deadline(t + 100.0), config, user_dir);
+    let _ = main_menu(&mut h.client);
+    let spoken = h.spoken();
+    assert_eq!(
+        spoken[spoken.len() - 3..],
+        [
+            "start",
+            "the rules are refused: broken/rules.txt, line 2: error in footman.hp_max: \
+             fourty is not a number",
+            "please make a selection",
+        ]
     );
 }

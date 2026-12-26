@@ -37,9 +37,8 @@ fn ai_text() -> Vec<String> {
 }
 
 #[test]
-fn the_rules_and_the_computers_load_without_a_warning() {
-    let rules = Rules::load(&rules_text());
-    assert_eq!(rules.warnings, Vec::<String>::new());
+fn the_rules_load_and_the_computers_have_no_warning() {
+    let rules = Rules::load(&rules_text()).unwrap();
     assert_eq!(rules.factions(), RACES);
     let ai = AiScripts::load(&ai_text());
     assert_eq!(ai.warnings, Vec::<String>::new());
@@ -49,7 +48,7 @@ fn the_rules_and_the_computers_load_without_a_warning() {
 /// alone: `seats` gives the faction and the computer type of each.
 fn game(map: &str, seed: i64, seats: [(&str, &str); 2]) -> (World, Vec<PlayerId>) {
     let mut w = World::new(
-        Rules::load(&rules_text()),
+        Rules::load(&rules_text()).unwrap(),
         AiScripts::load(&ai_text()),
         multiplayer_default_triggers(),
         seed,

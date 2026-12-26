@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Range;
+use std::sync::Arc;
 
 use regex::Regex;
 
@@ -23,7 +24,7 @@ use crate::entity::{Place, PlayerId, SquareId};
 use crate::msg::{Msg, MsgPart};
 use crate::nofloat::{PRECISION, floordiv, py_float, py_int, to_int};
 use crate::player::{Controller, ControllerKind, Player, PlayerKind, Upgrades};
-use crate::rules::AirGround;
+use crate::rules::{AirGround, BaseClass};
 use crate::square::Square;
 use crate::triggers::{Expr, Trigger, is_trigger_name, list_to_tree};
 use crate::world::World;
@@ -260,7 +261,48 @@ fn patterns() -> &'static Patterns {
     })
 }
 
+/// Up to `most` maps that `map_definition` can become, which together have
+/// every choice of each `#random_choice`, and how many that takes. A map
+/// without one is its only way.
+pub fn random_ways(map_definition: &str, most: usize) -> (Vec<String>, usize) {
+    let only = || (vec![map_definition.to_owned()], 1);
+    let p = patterns();
+    let Ok(s) = preprocess_within_limits(map_definition) else {
+        return only();
+    };
+    let s = p.strip_lines.replace_all(&s, "\n").into_owned();
+    let bodies = p.random_choice.captures_iter(&s);
+    let bodies = bodies.filter_map(|c| c.get(1).map(|m| m.as_str()));
+    let Some(count) = bodies.map(|b| choices(b).len()).max() else {
+        return only();
+    };
+    let way = |n: usize| {
+        let nth = |c: &regex::Captures| {
+            let choices = choices(c.get(1).map_or("", |m| m.as_str()));
+            choices
+                .iter()
+                .cycle()
+                .nth(n)
+                .copied()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        p.random_choice.replace_all(&s, nth).into_owned()
+    };
+    ((0..count.min(most)).map(way).collect(), count)
+}
+
+/// The choices of the text inside a `#random_choice`.
+fn choices(body: &str) -> Vec<&str> {
+    body.split("\n#end_choice\n").collect()
+}
+
 impl World {
+    /// The map definition, to change while the map loads.
+    fn map_mut(&mut self) -> &mut MapDef {
+        Arc::make_mut(&mut self.map)
+    }
+
     fn check_squares(&mut self, line: &str, squares: &mut Vec<String>) {
         let mut kept = Vec::new();
         for sq in squares.drain(..) {
@@ -388,7 +430,7 @@ impl World {
                 ));
             }
             for s in self
-                .map
+                .map_mut()
                 .computers_starts
                 .get_mut(to_computers)
                 .unwrap_or_default()
@@ -396,7 +438,7 @@ impl World {
                 s.triggers.push(trigger.clone());
             }
             for s in self
-                .map
+                .map_mut()
                 .players_starts
                 .get_mut(to_players)
                 .unwrap_or_default()
@@ -422,7 +464,7 @@ impl World {
             .random_choice
             .replace_all(&s, |c: &regex::Captures| {
                 let body = c.get(1).map_or("", |m| m.as_str());
-                let choices: Vec<&str> = body.split("\n#end_choice\n").collect();
+                let choices = choices(body);
                 let i = self.random.choice_index(choices.len()).unwrap_or(0);
                 choices.get(i).copied().unwrap_or_default().to_owned()
             })
@@ -501,9 +543,9 @@ impl World {
                     .map_err(|word| map_error(line, &format!("{word} is not a name or a count")))
             };
             match w {
-                "title" => self.map.title = named(args)?,
-                "objective" => self.map.objective = named(args)?,
-                "intro" => self.map.intro = named(args)?,
+                "title" => self.map_mut().title = named(args)?,
+                "objective" => self.map_mut().objective = named(args)?,
+                "intro" => self.map_mut().intro = named(args)?,
                 "square_width"
                 | "nb_rows"
                 | "nb_columns"
@@ -519,7 +561,7 @@ impl World {
                         .and_then(|x| py_int(x).ok())
                         .ok_or_else(|| map_error(line, &format!("{w} must be an integer")))?;
                     let v = number(line, v)?;
-                    let m = &mut self.map;
+                    let m = self.map_mut();
                     match w {
                         "square_width" => m.square_width = v,
                         "nb_rows" => {
@@ -547,15 +589,15 @@ impl World {
                     let mut squares = rest.to_vec();
                     self.check_squares(line, &mut squares);
                     if w == "south_north" {
-                        self.map.south_north.push((t, squares));
+                        self.map_mut().south_north.push((t, squares));
                     } else {
-                        self.map.west_east.push((t, squares));
+                        self.map_mut().west_east.push((t, squares));
                     }
                 }
                 "starting_squares" | "additional_meadows" | "remove_meadows" | "high_grounds" => {
                     let mut squares = args.to_vec();
                     self.check_squares(line, &mut squares);
-                    let m = &mut self.map;
+                    let m = self.map_mut();
                     let list = match w {
                         "starting_squares" => &mut m.starting_squares,
                         "additional_meadows" => &mut m.additional_meadows,
@@ -565,7 +607,7 @@ impl World {
                     list.extend(squares);
                 }
                 "starting_resources" => {
-                    self.map.starting_resources = Some(args.join(" "));
+                    self.map_mut().starting_resources = Some(args.join(" "));
                     starting_resources = Vec::new();
                     for c in args {
                         let v = to_int(c).map_err(|_| {
@@ -574,20 +616,22 @@ impl World {
                         starting_resources.push(number(line, v)?);
                     }
                 }
-                _ if self.rules.get_words(w, "class").as_deref()
-                    == Some(&["deposit".to_owned()][..]) =>
+                _ if self
+                    .rules
+                    .unit_type(w)
+                    .is_some_and(|t| t.base == BaseClass::Deposit) =>
                 {
                     let qty = args.first().cloned().unwrap_or_default();
                     for sq in rest {
-                        self.map
+                        self.map_mut()
                             .map_objects
                             .push((sq.clone(), w.to_owned(), qty.clone()));
                     }
                 }
-                "starting_units" => self.map.starting_units.extend(args.iter().cloned()),
+                "starting_units" => self.map_mut().starting_units.extend(args.iter().cloned()),
                 "player" | "computer_only" | "computer" => {
                     self.check_starts(1)?;
-                    self.map.specific_starts.push(words.join(" "));
+                    self.map_mut().specific_starts.push(words.join(" "));
                     let (resources, units) = convert_and_split_first_numbers(args);
                     for &r in &resources {
                         number(line, r)?;
@@ -601,9 +645,9 @@ impl World {
                     }
                     let start = self.add_start_to(resources, &units, None)?;
                     if w == "player" {
-                        self.map.players_starts.push(start);
+                        self.map_mut().players_starts.push(start);
                     } else {
-                        self.map.computers_starts.push(start);
+                        self.map_mut().computers_starts.push(start);
                     }
                 }
                 "trigger" => {
@@ -623,7 +667,7 @@ impl World {
                     let mut squares = rest.to_vec();
                     self.check_squares(line, &mut squares);
                     for sq in squares {
-                        self.map.terrain.insert(sq, t.clone());
+                        self.map_mut().terrain.insert(sq, t.clone());
                     }
                 }
                 "speed" | "cover" => {
@@ -641,9 +685,9 @@ impl World {
                     let mut squares = words.iter().skip(3).cloned().collect();
                     self.check_squares(line, &mut squares);
                     let target = if w == "speed" {
-                        &mut self.map.terrain_speed
+                        &mut self.map_mut().terrain_speed
                     } else {
-                        &mut self.map.terrain_cover
+                        &mut self.map_mut().terrain_cover
                     };
                     for sq in squares {
                         target.insert(sq, (a, b));
@@ -652,7 +696,7 @@ impl World {
                 "water" | "ground" | "no_air" => {
                     let mut squares = args.to_vec();
                     self.check_squares(line, &mut squares);
-                    let m = &mut self.map;
+                    let m = self.map_mut();
                     let set = match w {
                         "water" => &mut m.water_squares,
                         "ground" => &mut m.ground_squares,
@@ -679,7 +723,7 @@ impl World {
         for sq in self.map.starting_squares.clone() {
             let units = self.map.starting_units.clone();
             let start = self.add_start_to(starting_resources.clone(), &units, Some(sq))?;
-            self.map.players_starts.push(start);
+            self.map_mut().players_starts.push(start);
         }
         let passages = self
             .map
@@ -792,7 +836,7 @@ impl World {
                 "a square width of {sw}, not from 1 to {MAX_SQUARE_WIDTH}"
             )));
         }
-        self.map.square_width = sw.saturating_mul(PRECISION);
+        self.map_mut().square_width = sw.saturating_mul(PRECISION);
         self.build_map()?;
         self.add_triggers(triggers)
     }
@@ -1469,7 +1513,14 @@ mod tests {
     /// intro, then the words that the action of each trigger says, in the
     /// order of the file.
     fn said_by_the_loader(rules: &[String], ai: &[String], text: &str) -> Result<Said, String> {
-        let world = || World::new(Rules::load(rules), AiScripts::load(ai), Vec::new(), 0);
+        let world = || {
+            World::new(
+                Rules::load(rules).unwrap(),
+                AiScripts::load(ai),
+                Vec::new(),
+                0,
+            )
+        };
         // Built as a game builds it, so that the actions can name squares.
         let mut w = world();
         w.load_and_build_map(text).map_err(|e| e.0)?;

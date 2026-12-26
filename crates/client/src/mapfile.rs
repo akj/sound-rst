@@ -14,6 +14,7 @@ use std::sync::Arc;
 use soundrts_protocol::{MAX_TITLE_PARTS, MapData, MapFileName, MapHash, MapInfo};
 use soundrts_world::msg::{Msg, MsgPart};
 
+use crate::campaign::header_line;
 use crate::package::{MAX_PACKAGE_BYTES, Package, decode_text, read_file};
 
 /// A map, as the menus and the resource stack see it.
@@ -61,19 +62,6 @@ pub fn name_from_path(path: &str) -> String {
     stem.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
         .collect()
-}
-
-/// The words after `keyword` on a line holding only names, counts and
-/// spaces.
-fn find_a_line_with<'a>(definition: &'a str, keyword: &str) -> Option<&'a str> {
-    definition.split('\n').find_map(|line| {
-        let rest = line.strip_prefix(keyword)?;
-        let value = rest.trim_start_matches([' ', '\t']);
-        let valid = value.len() < rest.len()
-            && !value.is_empty()
-            && value.chars().all(crate::campaign::is_name_char);
-        valid.then_some(value)
-    })
 }
 
 impl Map {
@@ -167,14 +155,14 @@ impl Map {
     fn from_package(package: Package, name: String) -> std::io::Result<Map> {
         let resources = package.with_name(&name);
         let definition = resources.read_text("map.txt").ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, format!("{name}: map.txt"))
+            std::io::Error::new(std::io::ErrorKind::NotFound, "it holds no map.txt")
         })?;
         Ok(Self::from_definition(definition, name, Some(resources)))
     }
 
     fn from_definition(definition: String, name: String, resources: Option<Package>) -> Map {
         let mut title: Msg = vec![MsgPart::literal(name.as_str())];
-        if let Some(line) = find_a_line_with(&definition, "title") {
+        if let Some(line) = header_line(&definition, "title") {
             title.extend(
                 line.split(' ')
                     .filter_map(MsgPart::named)
@@ -182,7 +170,7 @@ impl Map {
             );
         }
         let int = |keyword| {
-            find_a_line_with(&definition, keyword)
+            header_line(&definition, keyword)
                 .and_then(|l| l.trim().parse().ok())
                 .unwrap_or(1)
         };

@@ -13,7 +13,7 @@ fn read(f: &str) -> String {
 
 /// jl1 with a human, `me`, against an easy computer.
 fn game() -> (World, PlayerId, PlayerId) {
-    let rules = Rules::load(&[read("res/rules.txt")]);
+    let rules = Rules::load(&[read("res/rules.txt")]).unwrap();
     let ai = AiScripts::load(&[read("res/ai.txt")]);
     let mut w = World::new(rules, ai, Vec::new(), 0);
     w.load_and_build_map(&read("res/multi/jl1.txt")).unwrap();
@@ -403,7 +403,7 @@ fn a_place_inside_a_unit_is_no_target() {
 /// `b` on b1, in a game that allows cheats, with the base rules and then
 /// a mod's `extra` rules.
 fn two_humans(extra: &str) -> (World, PlayerId, PlayerId) {
-    let rules = Rules::load(&[read("res/rules.txt"), extra.to_owned()]);
+    let rules = Rules::load(&[read("res/rules.txt"), extra.to_owned()]).unwrap();
     let ai = AiScripts::load(&[read("res/ai.txt")]);
     let mut w = World::new(rules, ai, Vec::new(), 0);
     w.allow_cheatmode = true;
@@ -568,6 +568,23 @@ fn units_upgraded_take_the_place_of_the_old_ones_where_the_player_named_them() {
     assert_eq!(groups, [("6".to_owned(), vec![first, second])]);
     assert_eq!(w.pl(a).group, Some(vec![first, second]));
     assert_eq!(w.c(first).unwrap().group.as_deref(), Some("6"));
+}
+
+/// A command of a stranger's record can be of a megabyte: a group's name
+/// stored for each unit, in each copy of the game, took gigabytes.
+#[test]
+fn a_hostile_name_of_a_group_is_stored_once() {
+    let (mut w, a, _) = two_humans("");
+    w.queue_command(a, "cmd add_units a1 2 archer");
+    w.update();
+    let archers = all(&w, a, "archer");
+    order(&mut w, a, &archers, "join_group 6");
+    w.update();
+    let name = |w: &World, unit| w.c(unit).unwrap().group.clone().unwrap();
+    let first = name(&w, archers[0]);
+    assert_eq!(&*first, "6");
+    assert!(std::sync::Arc::ptr_eq(&first, &name(&w, archers[1])));
+    assert!(std::sync::Arc::ptr_eq(&first, &w.groups[0].0));
 }
 
 #[test]
@@ -893,29 +910,13 @@ fn a_way_that_avoids_danger_finds_no_path_to_a_very_dangerous_square() {
 }
 
 #[test]
-fn an_effect_the_rules_cannot_apply_is_dropped_when_they_load_and_its_research_has_none() {
-    let extra = "def u_bad\nclass upgrade\neffect bonus nosuchstat 1\n\
-                 def a_bad\nclass ability\neffect summon soon footman\n\
-                 def footman\ncan_use u_bad\n";
-    let (mut w, a, b) = two_humans(extra);
-    for name in ["u_bad", "a_bad"] {
-        assert_eq!(w.rules.unit_type(name).unwrap().effect, None, "{name}");
-    }
-    assert!(
-        w.rules
-            .warnings
-            .contains(&"in u_bad: the effect 'bonus nosuchstat 1' cannot be applied".to_owned())
-    );
+fn an_allys_research_that_is_not_an_upgrade_is_copied_with_no_effect() {
+    let (mut w, a, b) = two_humans("");
     w.queue_command(a, "cmd add_units a1 footman");
     w.update();
     let footman = find(&w, a, "footman");
     let stats = w.e(footman).stats.clone();
-    let bad = w.rules.type_id("u_bad").unwrap();
-    assert_eq!(w.upgrade_player(bad, a), Ok(()));
-    assert_eq!(w.pl(a).upgrades.level(bad), 1);
-    assert_eq!(w.e(footman).stats, stats);
-    // An ally's research that is not an upgrade, as a mod may allow, is
-    // copied with no effect.
+    // As a mod may allow.
     w.plm(a).allied.push(b);
     w.plm(b).allied.push(a);
     let peasant = w.rules.type_id("peasant").unwrap();
@@ -924,6 +925,21 @@ fn an_effect_the_rules_cannot_apply_is_dropped_when_they_load_and_its_research_h
     assert_eq!(w.pl(a).upgrades.level(peasant), 1);
     assert_eq!(w.e(footman).stats, stats);
     assert_eq!(w.drain_warnings(), Vec::<String>::new());
+}
+
+/// The rules can name an upgrade with no effect: its research counts, and
+/// changes nothing.
+#[test]
+fn the_research_of_an_upgrade_without_an_effect_changes_no_unit() {
+    let (mut w, a, _) = two_humans("def u_idle\nclass upgrade\ndef footman\ncan_use u_idle\n");
+    w.queue_command(a, "cmd add_units a1 footman");
+    w.update();
+    let footman = find(&w, a, "footman");
+    let stats = w.e(footman).stats.clone();
+    let idle = w.rules.type_id("u_idle").unwrap();
+    assert_eq!(w.upgrade_player(idle, a), Ok(()));
+    assert_eq!(w.pl(a).upgrades.level(idle), 1);
+    assert_eq!(w.e(footman).stats, stats);
 }
 
 #[test]
@@ -1183,7 +1199,7 @@ fn a_build_on_remembered_land_taken_this_turn_is_impossible_and_refunded() {
 /// nothing gathered changes the resources: 100 gold and 100 wood, a town
 /// hall and three peasants.
 fn three_peasants(extra_rules: &str) -> (World, PlayerId, [EntityId; 3]) {
-    let rules = Rules::load(&[read("res/rules.txt"), extra_rules.to_owned()]);
+    let rules = Rules::load(&[read("res/rules.txt"), extra_rules.to_owned()]).unwrap();
     let ai = AiScripts::load(&[read("res/ai.txt")]);
     let mut w = World::new(rules, ai, Vec::new(), 0);
     let map = "square_width 12\nnb_columns 2\nnb_lines 1\nnb_meadows_by_square 2\n\
@@ -1321,7 +1337,9 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
     let uid = |w: &World, u: EntityId| w.e(u).orders()[0].uid;
     // The first to arrive finds the limit reached, and the payment is
     // given back.
-    let farm = w.rules.unit_type_mut("farm").unwrap();
+    let farm = std::sync::Arc::make_mut(&mut w.rules)
+        .unit_type_mut("farm")
+        .unwrap();
     farm.stats.count_limit = 1;
     entity_events(&mut w, me);
     assert_eq!(w.order_execute(first, uid(&w, first)), Ok(()));
@@ -1329,7 +1347,11 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
     assert!(entity_events(&mut w, me).contains(&refused));
     assert_eq!(w.pl(me).resources, before);
     // The second arrives once the limit allows it, and pays for the site.
-    w.rules.unit_type_mut("farm").unwrap().stats.count_limit = 2;
+    std::sync::Arc::make_mut(&mut w.rules)
+        .unit_type_mut("farm")
+        .unwrap()
+        .stats
+        .count_limit = 2;
     assert_eq!(w.order_execute(second, uid(&w, second)), Ok(()));
     assert_eq!(all(&w, me, "buildingsite").len(), 1);
     assert_eq!(w.pl(me).resources, paid);
@@ -1341,7 +1363,7 @@ fn a_group_pays_once_for_a_building_and_again_after_a_refused_worker_was_refunde
 /// What one load of gold, gathered and delivered by a peasant of a seat
 /// at `percent` income, adds to the seat's gold.
 fn one_load_of_gold(percent: u16) -> i64 {
-    let rules = Rules::load(&[read("res/rules.txt")]);
+    let rules = Rules::load(&[read("res/rules.txt")]).unwrap();
     let ai = AiScripts::load(&[read("res/ai.txt")]);
     let mut w = World::new(rules, ai, Vec::new(), 0);
     let map = "square_width 12\nnb_columns 1\nnb_lines 1\nnb_meadows_by_square 9\n\

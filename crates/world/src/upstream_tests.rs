@@ -30,7 +30,7 @@ fn read(relative: &str) -> String {
 
 /// `World()` then `load_and_build_map` with the default rules.
 fn world_text(text: &str) -> World {
-    let rules = Rules::load(&[read("res/rules.txt")]);
+    let rules = Rules::load(&[read("res/rules.txt")]).unwrap();
     let ai = AiScripts::load(&[read("res/ai.txt")]);
     let mut w = World::new(rules, ai, Vec::new(), 0);
     w.load_and_build_map(text).unwrap();
@@ -234,7 +234,12 @@ is_a cavalry archer
 ";
 
     fn rules_world(text: &str) -> World {
-        World::new(Rules::load(&[text]), AiScripts::default(), Vec::new(), 0)
+        World::new(
+            Rules::load(&[text]).unwrap(),
+            AiScripts::default(),
+            Vec::new(),
+            0,
+        )
     }
 
     #[test]
@@ -458,7 +463,10 @@ starting_resources 10 10
     }
 
     fn set_rule(w: &mut World, t: &str, f: impl FnOnce(&mut crate::rules::Stats)) {
-        f(&mut w.rules.unit_type_mut(t).unwrap().stats);
+        f(&mut std::sync::Arc::make_mut(&mut w.rules)
+            .unit_type_mut(t)
+            .unwrap()
+            .stats);
     }
 
     fn run_until_idle(w: &mut World, units: &[EntityId], n: usize) {
@@ -561,7 +569,12 @@ starting_resources 10 10
              trigger all (has 1 buildingsite) (order (a1 buildingsite) ((cancel_building)))\n"
         );
         let ai = AiScripts::load(&[read("res/ai.txt")]);
-        let mut w = World::new(Rules::load(&[read("res/rules.txt")]), ai.clone(), vec![], 0);
+        let mut w = World::new(
+            Rules::load(&[read("res/rules.txt")]).unwrap(),
+            ai.clone(),
+            vec![],
+            0,
+        );
         assert_eq!(
             w.load_and_build_map(&map).map_err(|e| e.0),
             Err(
@@ -570,7 +583,7 @@ starting_resources 10 10
                     .to_owned()
             )
         );
-        let rules = Rules::load(&[read("res/rules.txt"), "def buildingsite\n".to_owned()]);
+        let rules = Rules::load(&[read("res/rules.txt"), "def buildingsite\n".to_owned()]).unwrap();
         let mut w = World::new(rules, ai, vec![], 0);
         w.load_and_build_map(&map).unwrap();
         let cp = w
@@ -772,7 +785,7 @@ starting_resources 10 10
     fn set_up(alliance: (&str, &str), cloak: bool, map_name: &str, ai: (&str, &str)) -> Setup {
         let mut w = world(&format!("soundrts/tests/{map_name}.txt"));
         if cloak {
-            w.rules
+            std::sync::Arc::make_mut(&mut w.rules)
                 .unit_type_mut("new_flyingmachine")
                 .unwrap()
                 .stats
@@ -1237,7 +1250,11 @@ starting_resources 10 10
     fn computer_test_offensive_not_smart_unit_must_always_attack2() {
         let mut s = set_up(("1", "2"), false, "jl1_extended", ("timers", "timers"));
         let w = &mut s.w;
-        w.rules.unit_type_mut("footman").unwrap().stats.speed = 10 * PRECISION;
+        std::sync::Arc::make_mut(&mut w.rules)
+            .unit_type_mut("footman")
+            .unwrap()
+            .stats
+            .speed = 10 * PRECISION;
         let p = find(w, s.cp, "peasant", 0).unwrap();
         let pp = place_of(w, p);
         let n0 = w.square(pp).neighbors[0];
@@ -1755,9 +1772,9 @@ mod test_definitions {
 
     #[test]
     fn test_load_rules() {
-        // The original loads a class on Python's `int`; the rules classes
-        // here are the game's base classes.
-        let rules = Rules::load(&["def number\nclass soldier\ndef other\nclass int"]);
+        // The original loads a class on Python's `int`, which the port
+        // refuses: the rules classes here are the game's base classes.
+        let rules = Rules::load(&["def number\nclass soldier\ndef other"]).unwrap();
         assert!(rules.unit_type("number").is_some());
         assert!(rules.unit_type("other").is_none());
         assert!(rules.classnames().contains(&"other"));

@@ -8,7 +8,7 @@ fn jl1() -> World {
             .unwrap_or_else(|e| panic!("{f}: {e}: run cargo fetch-upstream"));
         String::from_utf8_lossy(&bytes).into_owned()
     };
-    let rules = Rules::load(&[read("res/rules.txt")]);
+    let rules = Rules::load(&[read("res/rules.txt")]).unwrap();
     let ai = AiScripts::load(&[read("res/ai.txt")]);
     let mut w = World::new(rules, ai, Vec::new(), 0);
     w.load_and_build_map(&read("res/multi/jl1.txt")).unwrap();

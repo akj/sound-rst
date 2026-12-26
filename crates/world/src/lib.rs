@@ -9,7 +9,7 @@
 //! ```no_run
 //! use soundrts_world::{AiScripts, Command, Controller, Rules, World, multiplayer_default_triggers};
 //! # let (rules_txt, ai_txt, map_txt) = ("", "", "");
-//! let rules = Rules::load(&[rules_txt]);
+//! let rules = Rules::load(&[rules_txt]).expect("valid rules");
 //! let ai = AiScripts::load(&[ai_txt]);
 //! let mut world = World::new(rules, ai, multiplayer_default_triggers(), 42);
 //! world.load_and_build_map(map_txt).expect("a valid map");
@@ -146,14 +146,14 @@ pub use record::{Completeness, ReadError};
 pub use record::{Record, RecordedTurn, ReplayError, Replayer};
 pub use rules::{AiScripts, Rules, VIRTUAL_TIME_INTERVAL};
 pub use seat_view::{Comrades, MapSquare, SeatView};
-pub use setup::GameSetup;
+pub use setup::{BuildError, GameSetup};
 pub use world::{DefaultTrigger, INF, World, multiplayer_default_triggers};
 
 /// The version of the simulation. Players can join the same game only with
 /// the same version. Bump it whenever a change makes the simulation compute
 /// a different result from the same inputs, which includes a change to
 /// the digest of a world (`World::digest_u64`).
-pub const SIM_VERSION: u32 = 23;
+pub const SIM_VERSION: u32 = 24;
 
 /// The hash of the recorded traces under `tests/traces/expected` for
 /// [`SIM_VERSION`]. A test fails when the traces change and this does not.

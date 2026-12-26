@@ -233,9 +233,8 @@ impl Files {
             the_mod.is_none() || files.rules.len() + files.ai.len() > 2,
             "no mod with a rules.txt or an ai.txt at {the_mod:?}"
         );
-        let mut warnings = Rules::load(&files.rules).warnings;
-        warnings.extend(AiScripts::load(&files.ai).warnings);
-        assert_eq!(warnings, Vec::<String>::new());
+        assert_eq!(Rules::load(&files.rules).err(), None);
+        assert_eq!(AiScripts::load(&files.ai).warnings, Vec::<String>::new());
         files
     }
 
@@ -281,7 +280,7 @@ fn play(files: &Files, map: &str, seed: i64, ais: &[String], turns: usize) -> Pl
 /// The world of `map`, built with `seed`.
 fn world(files: &Files, map: &str, seed: i64) -> World {
     let mut w = World::new(
-        Rules::load(&files.rules),
+        Rules::load(&files.rules).unwrap(),
         AiScripts::load(&files.ai),
         multiplayer_default_triggers(),
         seed,
