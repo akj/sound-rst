@@ -364,7 +364,7 @@ fn a_jump_lands_on_its_turn_and_says_nothing_of_the_stretch_skipped() {
 /// How many passes of the loop, 50 turns each, a jump takes tells from
 /// where it replayed.
 #[test]
-fn a_jump_back_replays_a_minute_at_most_however_far_the_game_has_got() {
+fn a_jump_back_replays_from_the_last_copy_before_where_it_goes() {
     let mut h = Harness::new("en", Script::new().keep_open());
     let mut g = listening(&mut h, record_against("quiet", 1500));
     h.run_until_turn(&mut g, 110);

@@ -227,7 +227,7 @@ pub struct World {
     previous_slow_update: i64,
     /// Groups joined with `join_group`, shared by all players as in the
     /// original (where the dict is a class attribute).
-    pub groups: Vec<(String, Vec<EntityId>)>,
+    pub groups: Vec<(Arc<str>, Vec<EntityId>)>,
     pending_commands: Vec<(PlayerId, Command)>,
     warnings: Vec<String>,
 }

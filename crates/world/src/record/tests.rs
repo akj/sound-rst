@@ -240,6 +240,9 @@ fn a_replay_that_goes_back_or_on_tells_every_seat_what_it_was_told_live() {
                     assert_eq!(a.message, b.message, "turn {turn}");
                 }
             }
+            if replayer.is_over() {
+                assert_eq!(replayer.host().record(), live.record());
+            }
         }
         // A turn ahead is gone to by stepping: the replay stays where it is.
         replayer.go_back(750).unwrap();

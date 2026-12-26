@@ -570,6 +570,23 @@ fn units_upgraded_take_the_place_of_the_old_ones_where_the_player_named_them() {
     assert_eq!(w.c(first).unwrap().group.as_deref(), Some("6"));
 }
 
+/// A command of a stranger's record can be of a megabyte: a group's name
+/// stored for each unit, in each copy of the game, took gigabytes.
+#[test]
+fn a_hostile_name_of_a_group_is_stored_once() {
+    let (mut w, a, _) = two_humans("");
+    w.queue_command(a, "cmd add_units a1 2 archer");
+    w.update();
+    let archers = all(&w, a, "archer");
+    order(&mut w, a, &archers, "join_group 6");
+    w.update();
+    let name = |w: &World, unit| w.c(unit).unwrap().group.clone().unwrap();
+    let first = name(&w, archers[0]);
+    assert_eq!(&*first, "6");
+    assert!(std::sync::Arc::ptr_eq(&first, &name(&w, archers[1])));
+    assert!(std::sync::Arc::ptr_eq(&first, &w.groups[0].0));
+}
+
 #[test]
 fn a_building_upgraded_keeps_its_rallying_point() {
     let (mut w, a, _) = two_humans("");
