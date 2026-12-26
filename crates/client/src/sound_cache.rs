@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use soundrts_world::msg::{Cue, MsgPart, Pause, Phrase, is_name};
 
-use crate::audio::{Sound, SoundBuffer};
+use crate::audio::{DecoderThread, Decoding, Sound, SoundBuffer};
 use crate::log::Log;
 use crate::package::{Package, TextFile};
 use crate::parameters::Parameters;
@@ -53,9 +53,21 @@ impl PartialEq for Spoken {
     }
 }
 
-enum SoundRef {
-    Unloaded(Package, String),
-    Loaded(Sound),
+/// A recording of a package, opened when first used.
+struct Recording {
+    package: Package,
+    path: String,
+    sound: Option<Sound>,
+}
+
+impl Recording {
+    fn new(package: &Package, path: String) -> Recording {
+        Recording {
+            package: package.clone(),
+            path,
+            sound: None,
+        }
+    }
 }
 
 /// The phrases of a language file, in the order of the file: each line is
@@ -107,14 +119,17 @@ fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
 }
 
 /// The phrases and sounds of the resource layers, merged: a later layer
-/// replaces an earlier one, a translation replaces the English. Sounds are
-/// decoded when first used.
+/// replaces an earlier one, a translation replaces the English. A sound is
+/// opened when first used: it can play at once, and the rest of a long one
+/// is decoded meanwhile.
 pub struct SoundCache {
     txt: HashMap<String, String>,
     /// The place of each phrase among the phrases, in the order the
     /// language files give them.
     rank: HashMap<String, usize>,
-    sounds: HashMap<String, SoundRef>,
+    sounds: HashMap<String, Recording>,
+    /// Started by the first long sound.
+    decoder: Option<DecoderThread>,
     /// The names that named nothing, each reported once.
     missing: HashSet<String>,
     params: Arc<Parameters>,
@@ -139,6 +154,7 @@ impl SoundCache {
             txt: HashMap::new(),
             rank: HashMap::new(),
             sounds: HashMap::new(),
+            decoder: None,
             missing: HashSet::new(),
             params,
             log,
@@ -158,7 +174,7 @@ impl SoundCache {
                     cache
                         .sounds
                         .entry(name)
-                        .or_insert_with(|| SoundRef::Unloaded(package.clone(), path));
+                        .or_insert_with(|| Recording::new(package, path));
                 }
             }
         }
@@ -220,7 +236,7 @@ impl SoundCache {
             for (name, path) in recordings(package, dir) {
                 sounds
                     .entry(name)
-                    .or_insert_with(|| SoundRef::Unloaded(package.clone(), path));
+                    .or_insert_with(|| Recording::new(package, path));
             }
         }
         for (name, sound) in sounds {
@@ -244,30 +260,40 @@ impl SoundCache {
         self.rank.get(name).copied().unwrap_or(usize::MAX)
     }
 
+    /// The sound of a recording, and what is left to decode of it if this
+    /// is its first use.
+    fn open(&self, name: &str, recording: &Recording) -> Result<(Sound, Option<Decoding>), String> {
+        if let Some(sound) = &recording.sound {
+            let refusal = sound.refusal().map(str::to_owned);
+            return refusal.map_or_else(|| Ok((sound.clone(), None)), Err);
+        }
+        let Recording { package, path, .. } = recording;
+        let bytes = package.open_binary(path).map_err(|e| e.to_string())?;
+        let volume = self.params.sound_volume(name, &package.name);
+        SoundBuffer::open(bytes, name, &package.name, volume)
+    }
+
     pub fn get_sound(&mut self, name: &str, warn: bool) -> Option<Sound> {
-        match self.sounds.get(name) {
-            Some(SoundRef::Loaded(s)) => return Some(s.clone()),
-            Some(SoundRef::Unloaded(package, path)) => {
-                let volume = self.params.sound_volume(name, &package.name);
-                let loaded = package
-                    .open_binary(path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| SoundBuffer::decode(bytes, name, &package.name, volume));
-                match loaded {
-                    Ok(buffer) => {
-                        let sound: Sound = buffer.into();
-                        self.sounds
-                            .insert(name.to_owned(), SoundRef::Loaded(sound.clone()));
-                        return Some(sound);
+        if let Some(recording) = self.sounds.get(name) {
+            match self.open(name, recording) {
+                Ok((sound, rest)) => {
+                    if let Some(rest) = rest {
+                        self.decoder
+                            .get_or_insert_with(DecoderThread::spawn)
+                            .take(rest);
                     }
-                    Err(e) => {
-                        self.log
-                            .warning(format!("couldn't load {path} from {}: {e}", package.name));
-                        self.sounds.remove(name);
+                    if let Some(recording) = self.sounds.get_mut(name) {
+                        recording.sound = Some(sound.clone());
                     }
+                    return Some(sound);
+                }
+                Err(e) => {
+                    let (path, package) = (&recording.path, &recording.package.name);
+                    self.log
+                        .warning(format!("couldn't load {path} from {package}: {e}"));
+                    self.sounds.remove(name);
                 }
             }
-            None => {}
         }
         if warn {
             self.log
@@ -316,10 +342,8 @@ impl SoundCache {
 
     /// Applies the parameters' volumes again to the loaded sounds.
     pub fn update_volumes(&mut self, params: Arc<Parameters>) {
-        for s in self.sounds.values() {
-            if let SoundRef::Loaded(s) = s {
-                s.set_volume(params.sound_volume(&s.key, &s.mod_name));
-            }
+        for s in self.sounds.values().filter_map(|r| r.sound.as_ref()) {
+            s.set_volume(params.sound_volume(&s.key, &s.mod_name));
         }
         self.params = params;
     }
@@ -366,9 +390,14 @@ impl Sounds {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod tests {
     use super::*;
+    use crate::testkit::{Harness, Script};
 
     fn file(text: &str) -> TextFile {
         TextFile {
@@ -487,5 +516,55 @@ mod tests {
         );
         assert_eq!(cache.rank("awaiting_your_orders"), 0);
         assert_eq!(cache.rank("welcome"), usize::MAX);
+    }
+
+    /// The last frame of `ambience/lake`, 51 seconds long.
+    const LAST: usize = 2_261_767;
+
+    #[test]
+    fn a_long_sound_is_handed_out_before_it_is_decoded_whole() {
+        let h = Harness::new("en", Script::new());
+        let (started, received) = std::sync::mpsc::channel();
+        h.client.sounds.0.borrow_mut().decoder = Some(DecoderThread(started));
+        let lake = h.client.sounds.get_sound("ambience/lake").unwrap();
+        assert!(lake.frame(0).is_some());
+        assert_eq!(lake.frame(LAST), None);
+        // Asked for again, it is the same sound, decoded once.
+        let again = h.client.sounds.get_sound("ambience/lake").unwrap();
+        assert!(Arc::ptr_eq(&lake, &again));
+        assert_eq!(received.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn the_rest_of_a_long_sound_is_decoded_in_the_background() {
+        let h = Harness::new("en", Script::new());
+        let lake = h.client.sounds.get_sound("ambience/lake").unwrap();
+        let start = std::time::Instant::now();
+        while lake.frame(LAST).is_none() {
+            assert!(start.elapsed().as_secs() < 60, "never decoded");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_sound_found_bad_while_it_plays_is_refused_from_then_on() {
+        let path = crate::testkit::game_root().join("res/sounds/ambience/lake.ogg");
+        let mut bytes = std::fs::read(path).unwrap();
+        // The file says it has 1,000,000 frames, and has more than twice
+        // that many.
+        let page = bytes.windows(4).rposition(|w| w == b"OggS").unwrap();
+        bytes[page + 6..page + 14].copy_from_slice(&1_000_000_i64.to_le_bytes());
+        let (sound, rest) =
+            SoundBuffer::open_within(bytes, "ambience/lake", "default", 1.0, 1_100_000).unwrap();
+        let h = Harness::new("en", Script::new());
+        let mut cache = h.client.sounds.0.borrow_mut();
+        cache.sounds.get_mut("ambience/lake").unwrap().sound = Some(sound.clone());
+        assert!(cache.get_sound("ambience/lake", true).is_some());
+        rest.unwrap().finish();
+        assert_eq!(sound.frames(), 0);
+        assert!(cache.get_sound("ambience/lake", true).is_none());
+        let refused =
+            "ambience/lake.ogg from default: longer than 1100000 frames, the most a sound may have";
+        assert!(h.log_text().contains(refused), "{}", h.log_text());
     }
 }
