@@ -9,7 +9,7 @@ use crate::entity::{Entity, EntityId, MemoryRef, Place, PlayerId, SquareId, Targ
 use crate::events::Event;
 use crate::ledger::{Project, Purpose};
 use crate::msg::{Msg, msg};
-use crate::nofloat::{PRECISION, floordiv, square_of_distance, to_int};
+use crate::nofloat::{PRECISION, floordiv, square_of_distance};
 use crate::orders::TargetRef;
 use crate::phrases::Phrase;
 use crate::player::{PlayerKind, Remembrance, StatEvent, StatTarget};
@@ -286,8 +286,10 @@ impl World {
                 };
                 let sq = self.square(s);
                 let sot = e.type_id().map(|t| &self.rules.ty(t).speed_on_terrain)?;
-                let mut actual = if let Some(i) = sot.iter().position(|t| *t == sq.type_name) {
-                    to_int(sot.get(i + 1)?).ok()?
+                let mut actual = if let Some((_, speed)) =
+                    sot.iter().find(|(terrain, _)| *terrain == sq.type_name)
+                {
+                    *speed
                 } else if e.airground_type == AirGround::Water {
                     speed
                 } else {

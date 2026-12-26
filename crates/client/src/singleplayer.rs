@@ -154,7 +154,9 @@ fn build_players_menu(cx: &Client, t: &TrainingRef) -> Menu {
     if n >= map.nb_players_min {
         menu.append(msg(Phrase::Start), run_game(t), None);
     }
-    let rule_factions = Rules::load(&[cx.res.rules_text()]).factions();
+    // Refused rules have no faction to choose: starting the game says why.
+    let rule_factions =
+        Rules::load(&[cx.res.rules_text()]).map_or_else(|_| Vec::new(), |r| r.factions());
     if rule_factions.len() > 1 {
         for (pn, p) in players.iter().enumerate() {
             for r in std::iter::once("random_faction".to_owned()).chain(rule_factions.clone()) {

@@ -1967,7 +1967,7 @@ mod tests {
 
     /// A world of the game's rules, then of `extra`, as a mod adds to them.
     pub(super) fn world_with_extra_rules(extra: &str, map: &str) -> World {
-        let rules = crate::Rules::load(&[read("res/rules.txt"), extra.to_owned()]);
+        let rules = crate::Rules::load(&[read("res/rules.txt"), extra.to_owned()]).unwrap();
         let ai = crate::AiScripts::load(&[read("res/ai.txt")]);
         let mut w = World::new(rules, ai, Vec::new(), 0);
         w.load_and_build_map(map).unwrap();
@@ -1975,7 +1975,7 @@ mod tests {
     }
 
     fn world_with_rules(rules: &str, map: &str) -> World {
-        let rules = crate::Rules::load(&[rules]);
+        let rules = crate::Rules::load(&[rules]).unwrap();
         let ai = crate::AiScripts::load(&[read("res/ai.txt")]);
         let mut w = World::new(rules, ai, Vec::new(), 0);
         w.load_and_build_map(map).unwrap();
@@ -2141,8 +2141,8 @@ starting_resources 100 100
         assert_eq!(
             w.ai_scripts.warnings,
             [
-                "in ai.txt, easy, \"watchdog soon\": watchdog needs a number",
-                "in ai.txt, easy, \"goto_random\": goto_random needs labels",
+                "line 2: in easy, \"watchdog soon\": watchdog needs a number",
+                "line 3: in easy, \"goto_random\": goto_random needs labels",
             ]
         );
         // The computer plays one turn in 10.

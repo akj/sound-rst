@@ -182,7 +182,7 @@ impl Record {
 /// Why a record cannot be replayed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayError {
-    /// The game cannot be built from the set-up: the map's error.
+    /// The game cannot be built from the set-up: what is wrong with its rules or its map.
     Build(String),
     /// The game refused a command of the record: it is not a record this
     /// game made, or it was changed.
@@ -252,6 +252,11 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, ReplayError>) -> Result<T, ReplayErr
     })
 }
 
+/// The game of a set-up, before its first turn.
+fn build(setup: &GameSetup) -> Result<Host, ReplayError> {
+    guarded(|| Host::new(setup).map_err(|e| ReplayError::Build(e.to_string())))
+}
+
 /// A record replayed a turn at a time, for someone who listens to it: the
 /// host built from the record's set-up. Each step queues the commands the
 /// record gives before it, runs one turn, and gives what the seats asked
@@ -282,7 +287,7 @@ pub struct Replayer<R: std::borrow::Borrow<Record>> {
 impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// The game of `record` built from its set-up, before its first turn.
     pub fn new(record: R) -> Result<Replayer<R>, ReplayError> {
-        let host = guarded(|| Host::new(&record.borrow().setup).map_err(ReplayError::Build))?;
+        let host = build(&record.borrow().setup)?;
         Ok(Replayer {
             record,
             host,
@@ -335,10 +340,7 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
         }
         match self.copies.back_to(target) {
             Some((turn, world)) => self.host.go_back(turn, world.clone()),
-            None => {
-                let setup = &self.record.borrow().setup;
-                self.host = guarded(|| Host::new(setup).map_err(ReplayError::Build))?;
-            }
+            None => self.host = build(&self.record.borrow().setup)?,
         }
         self.next = self.record().index_of(self.turns_run());
         self.broken = None;
