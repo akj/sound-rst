@@ -106,7 +106,7 @@ pub fn language_lines(text: &str) -> impl Iterator<Item = Result<(&str, &str), S
 }
 
 /// The recordings under `sounds/` of a layer, by name.
-pub(crate) fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
+fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for path in package.relative_paths_of_files_in_subtree(dir) {
         let name = path

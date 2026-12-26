@@ -334,18 +334,19 @@ impl Resources {
     /// names none, with the map and the line, up to 20 of them. Such a word
     /// says nothing in the game.
     fn check_map(&self, map: &Map) {
-        for word in self
+        for (line, word) in self
             .words_that_name_nothing(&map.definition)
             .iter()
             .take(20)
         {
-            self.log.error(format!("map {}, {word}", map.name));
+            self.log
+                .error(format!("map {}, line {line}: {word}", map.name));
         }
     }
 
     /// Each word of a map, a cut scene or a `campaign.txt` that should name a
-    /// phrase or a sound and names none, after its line.
-    pub fn words_that_name_nothing(&self, text: &str) -> Vec<String> {
+    /// phrase or a sound and names none, with its line.
+    pub fn words_that_name_nothing(&self, text: &str) -> Vec<(usize, String)> {
         let words = soundrts_import::words_a_map_says(text).into_iter();
         let mistakes = words.filter_map(|(line, word)| {
             let what = match soundrts_world::msg::MsgPart::named(&word) {
@@ -355,7 +356,7 @@ impl Resources {
                 Some(_) => return None,
                 None => "is not a name or a count",
             };
-            Some(format!("line {line}: {word} {what}"))
+            Some((line, format!("{word} {what}")))
         });
         mistakes.collect()
     }

@@ -260,6 +260,42 @@ fn patterns() -> &'static Patterns {
     })
 }
 
+/// Up to `most` maps that `map_definition` can become, which together have
+/// every choice of each `#random_choice`, and how many that takes. A map
+/// without one is its only way.
+pub fn random_ways(map_definition: &str, most: usize) -> (Vec<String>, usize) {
+    let only = || (vec![map_definition.to_owned()], 1);
+    let p = patterns();
+    let Ok(s) = preprocess_within_limits(map_definition) else {
+        return only();
+    };
+    let s = p.strip_lines.replace_all(&s, "\n").into_owned();
+    let bodies = p.random_choice.captures_iter(&s);
+    let bodies = bodies.filter_map(|c| c.get(1).map(|m| m.as_str()));
+    let Some(count) = bodies.map(|b| choices(b).len()).max() else {
+        return only();
+    };
+    let way = |n: usize| {
+        let nth = |c: &regex::Captures| {
+            let choices = choices(c.get(1).map_or("", |m| m.as_str()));
+            choices
+                .iter()
+                .cycle()
+                .nth(n)
+                .copied()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        p.random_choice.replace_all(&s, nth).into_owned()
+    };
+    ((0..count.min(most)).map(way).collect(), count)
+}
+
+/// The choices of the text inside a `#random_choice`.
+fn choices(body: &str) -> Vec<&str> {
+    body.split("\n#end_choice\n").collect()
+}
+
 impl World {
     fn check_squares(&mut self, line: &str, squares: &mut Vec<String>) {
         let mut kept = Vec::new();
@@ -422,7 +458,7 @@ impl World {
             .random_choice
             .replace_all(&s, |c: &regex::Captures| {
                 let body = c.get(1).map_or("", |m| m.as_str());
-                let choices: Vec<&str> = body.split("\n#end_choice\n").collect();
+                let choices = choices(body);
                 let i = self.random.choice_index(choices.len()).unwrap_or(0);
                 choices.get(i).copied().unwrap_or_default().to_owned()
             })

@@ -229,7 +229,7 @@ The game reads its rules, maps, words and sounds from text files and recordings.
 - `ui/style.txt` gives each type its name, its sounds, and its place in the menus. `ui/bindings.txt` holds the keys. `ui/game_help.txt` and `ui/menu_help.txt` hold the help.
 - `text/en.txt` holds the English words, and `text/fr.txt` the French ones, with one file for each language. A line is `name = words`. A line that starts with `#` is a comment.
 - `sounds/` holds the recordings, as `.ogg` files in folders. The name of a sound is its path without `.ogg`: `footstep/grass_1` is the file `sounds/footstep/grass_1.ogg`.
-- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, a help file, or recordings under `sounds/`.
+- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, or recordings under `sounds/`.
 
 A style, a map and a help file name a phrase by the name of its line, `cannot_build_there`, and a sound by its path, `footstep/grass_1`. A whole number in the same place is a count, which the game reads aloud. In a map, the names are the words of the `title`, `objective` and `intro` lines and of the `add_objective` and `cut_scene` actions.
 
@@ -270,7 +270,7 @@ orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
 orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
 ```
 
-The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built 20 times.
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built until each choice was used once, but not in each combination of choices. A line or a file that the game passes over without a word is told too, for example a `title` line with a comment, or a recording that is not an `.ogg` file.
 
 Three things need a second run after you correct what you heard:
 
@@ -278,7 +278,7 @@ Three things need a second run after you correct what you heard:
 - Maps are not built with rules that have a mistake. The last line then names them.
 - A map gives the first mistake that keeps it from loading.
 
-If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`.
+If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`. To check a mission, give its campaign: a mission alone does not have the campaign's words and mods.
 
 ### Import a mod or a map of the original
 

@@ -106,28 +106,40 @@ fn a_campaign_is_checked_with_its_missions() {
     write(
         &story,
         &[
-            ("campaign.txt", "title no_such_name\nmods missing\n"),
+            (
+                "campaign.txt",
+                "title no_such_name\nmods orc,missing\nmods missing\n",
+            ),
             (
                 "0.txt",
-                "cut_scene_chapter\ntitle Capital\nsequence prologue\n",
+                "cut_scene_chapter\ntitle Capital\nsequence prologue ; the start\nsequnce prologue\n",
             ),
             ("1.txt", &mission),
             ("2.txt", &format!("{MAP}player 10 10 z9 peasant\n")),
             ("4.txt", MAP),
+            ("02.txt", MAP),
+            ("3/map.txt", MAP),
             ("ai.txt", "def easy\nget 3 dancer\n"),
         ],
     );
     assert_eq!(
         check(story.to_str().unwrap()),
-        "the campaign story: 8 mistakes.\n\
+        "the campaign story: 13 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
          story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
-         story/0.txt, line 2: Capital is not a name or a count\n\
+         story/campaign.txt, line 2: the game passes over the whole line, because it holds a \
+         comma; mods.txt can name any mods\n\
+         story/0.txt, line 2: the game passes over the whole line, because it holds a capital \
+         letter\n\
+         story/0.txt, line 3: the game passes over the whole line, because it holds a comment\n\
+         story/0.txt, line 4: the game passes over it: it does not start with title or sequence\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
          map story/2: no square z9\n\
-         story: there is no chapter 3, so chapter 4 is not in the campaign\n"
+         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
+         story/02.txt is not in the campaign: 2.txt is chapter 2\n\
+         story/3 is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n"
     );
 }
 
@@ -143,30 +155,80 @@ fn a_map_whose_rules_have_a_mistake_is_said_not_to_be_built() {
             ("map.txt", &format!("{MAP}player 10 10 z9 peasant\n")),
             ("rules.txt", "def footman\nhp_max fourty\n"),
             ("sounds/beep.ogg", "not a recording"),
+            ("sounds/Horn.wav", ""),
+            ("lang/fr/sounds/beep.ogg", "not a recording"),
         ],
     );
     assert_eq!(
         check(island.to_str().unwrap()),
-        "the map island: 2 mistakes.\n\
+        "the map island: 4 mistakes.\n\
          island/rules.txt, line 2: error in footman.hp_max: fourty is not a number\n\
-         couldn't load sounds/beep.ogg from island: The format of the data has not been \
+         island/sounds/Horn.wav: the game never plays it: a recording ends with .ogg\n\
+         island/sounds/beep.ogg: it cannot be played: The format of the data has not been \
          recognized.\n\
-         Correct the rules, then check again: these maps were not built: island\n"
+         island/lang/fr/sounds/beep.ogg: it cannot be played: The format of the data has not \
+         been recognized.\n\
+         Correct the rules, then check again. Not built until then: island\n"
     );
 }
 
-/// One way in twenty is enough to refuse it in a game.
+/// A choice that a game rarely makes is enough to refuse the map in it.
 #[test]
 fn every_choice_of_a_random_map_is_built() {
     let dir = tempfile::tempdir().unwrap();
-    let map = format!(
-        "{MAP}#random_choice\nplayer 10 10 a1 typo\n#end_choice\nplayer 10 10 a1 peasant\n\
-         #end_random_choice\n"
-    );
+    let right = "player 10 10 a1 peasant\n#end_choice\n".repeat(40);
+    let map = format!("{MAP}#random_choice\n{right}player 10 10 a1 typo\n#end_random_choice\n");
     write(dir.path(), &[("lucky.txt", &map)]);
     assert_eq!(
         check(dir.path().join("lucky.txt").to_str().unwrap()),
         "the map lucky: 1 mistake.\nmap lucky: unknown: typo (in \"player 10 10 a1 typo\")\n"
+    );
+}
+
+/// The simulation reads the line, and the menu does not: it would offer no
+/// way to start the map.
+#[test]
+fn a_line_that_only_the_menu_passes_over_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = "player 10 10 a1 peasant\n".repeat(2);
+    let map = format!("{MAP}nb_players_min 2\nnb_players_max 2 ; a duel\n{start}");
+    write(dir.path(), &[("duel.txt", &map)]);
+    assert_eq!(
+        check(dir.path().join("duel.txt").to_str().unwrap()),
+        "the map duel: 1 mistake.\n\
+         map duel, line 5: the menu passes over the whole line, because it holds a comment\n"
+    );
+}
+
+/// The mods below are read once each, in the order of a game, so a mod that
+/// two of them need does not undo the first.
+#[test]
+fn the_mods_that_the_needed_mods_need_are_read_once() {
+    let user = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let rules = std::fs::read_to_string(game_root().join("res/rules.txt")).unwrap();
+    write(
+        &user.path().join("mods"),
+        &[
+            ("base/rules.txt", &format!("clear\n{rules}")),
+            ("addon/mod.txt", "mods base,gone\n"),
+            ("addon/rules.txt", "def wyvern\nis_a dragon\n"),
+            ("top/mod.txt", "mods addon,base\n"),
+            ("top/rules.txt", "def castle\ncan_train wyvern\n"),
+        ],
+    );
+    assert_eq!(
+        check_with(&paths, "", "", "top").unwrap().text,
+        "the mod top: 1 mistake.\n\
+         addon/mod.txt: it needs the mod gone, which is not installed\n"
+    );
+    assert_eq!(
+        check_with(&paths, "top", "", "top").unwrap_err(),
+        "the mods that it is read over include top itself: a mod that it needs, or --mods, names it"
     );
 }
 
