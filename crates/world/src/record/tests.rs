@@ -489,8 +489,20 @@ fn a_replay_stops_when_asked_and_a_failure_is_an_error() {
     );
 }
 
-/// Bytes changed anywhere in a record: it reads, or it is refused; what
-/// reads replays, or is refused. Nothing panics.
+#[test]
+fn a_replay_that_goes_back_to_the_start_keeps_the_rules_it_has() {
+    let (host, _) = play(10);
+    let mut replayer = Replayer::new(host.record()).unwrap();
+    let world = replayer.host().world().clone();
+    replayer.step_seats(&[]).unwrap();
+    replayer.seek(0).unwrap();
+    let again = replayer.host().world();
+    assert_eq!(again.time, 0);
+    assert!(std::sync::Arc::ptr_eq(&again.rules, &world.rules));
+    assert!(std::sync::Arc::ptr_eq(&again.ai_scripts, &world.ai_scripts));
+    assert!(std::sync::Arc::ptr_eq(&again.map, &world.map));
+}
+
 /// A stranger's record can be of no turns, on a map larger than all the
 /// copies may be: stepping it once hung.
 #[test]
@@ -502,6 +514,8 @@ fn a_hostile_record_of_no_turns_on_too_large_a_map_is_over_at_once() {
     assert!(replayer.is_over());
 }
 
+/// Bytes changed anywhere in a record: it reads, or it is refused; what
+/// reads replays, or is refused. Nothing panics.
 #[test]
 fn a_record_changed_anywhere_is_read_or_refused_without_a_panic() {
     let (host, _) = play(120);

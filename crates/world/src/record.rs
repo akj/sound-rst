@@ -345,7 +345,9 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
             }
             None if target < here => {
                 let setup = &self.record.borrow().setup;
-                self.host = guarded(|| Host::new(setup).map_err(ReplayError::Build))?;
+                let mut host = guarded(|| Host::new(setup).map_err(ReplayError::Build))?;
+                host.world.share_with(&self.host.world);
+                self.host = host;
             }
             _ => return Ok(()),
         }

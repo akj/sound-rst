@@ -305,6 +305,14 @@ impl Hash for World {
 }
 
 impl World {
+    /// Shares what no turn changes with `other`, a world built from the
+    /// same setup, as a clone of it would.
+    pub(crate) fn share_with(&mut self, other: &World) {
+        self.rules = Arc::clone(&other.rules);
+        self.ai_scripts = Arc::clone(&other.ai_scripts);
+        self.map = Arc::clone(&other.map);
+    }
+
     /// The bytes a clone of this world takes, at most or nearly: its
     /// longest lists as stored, and the bytes that the hash of everything
     /// a clone does not share takes in.
@@ -350,7 +358,9 @@ impl World {
         self.harm_target_types.hash(&mut count);
         self.graphs.hash(&mut count);
         self.path_cache.hash(&mut count);
-        count.finish()
+        // A hash set has room for more than twice the cells hashed above.
+        let cells = self.collision_ground.len() + self.collision_air.len();
+        count.0.saturating_add(24 * cells as u64)
     }
 }
 

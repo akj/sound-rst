@@ -13,10 +13,21 @@ const SHAPE: [(i64, i64); 5] = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)];
 /// cells are free.
 ///
 /// Only membership is ever asked, so the hash set's order never matters.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct CollisionMatrix {
     cells: HashSet<(i64, i64)>,
     res: i64,
+}
+
+/// A clone has room for the occupied cells only: a set keeps the room of
+/// the most it ever held, and so would its own clone.
+impl Clone for CollisionMatrix {
+    fn clone(&self) -> Self {
+        CollisionMatrix {
+            cells: self.cells.iter().copied().collect(),
+            res: self.res,
+        }
+    }
 }
 
 /// The occupied cells in ascending order, so that two matrices with the
@@ -150,5 +161,20 @@ mod tests {
         assert!(m.would_collide(201, 6), "its right arm");
         assert!(!m.would_collide(0, 10));
         assert!(!m.would_collide(0, 4));
+    }
+
+    #[test]
+    fn a_clone_has_no_room_for_what_is_gone() {
+        let mut m = CollisionMatrix::new(1);
+        for x in 0..10_000 {
+            m.add(x * 10, 0);
+        }
+        for x in 1..10_000 {
+            m.remove(x * 10, 0);
+        }
+        let clone = m.clone();
+        assert_eq!(clone.len(), 5);
+        assert!(clone.would_collide(0, 0));
+        assert!(clone.cells.capacity() < 100, "{}", clone.cells.capacity());
     }
 }
