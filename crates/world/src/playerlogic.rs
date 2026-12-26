@@ -609,22 +609,28 @@ impl World {
         let observed = self.pl(p).observed_squares.clone();
         self.plm(p).observed_before_squares.extend(observed);
         let duration = self.pl(p).memory_duration();
-        let memory: Vec<(EntityId, Remembrance)> = self
-            .pl(p)
-            .memory
-            .iter()
-            .map(|(k, v)| (*k, v.clone()))
-            .collect();
-        for (id, r) in memory {
-            let live = self.e(id);
-            let forget = self.pl(p).perception.contains(&id)
+        // Taken out while the world is asked about each: nothing asked reads
+        // the memory.
+        let mut memory = std::mem::take(&mut self.plm(p).memory);
+        let mut kept = Ok(());
+        memory.retain(|id, r| {
+            let live = self.e(*id);
+            if self.pl(p).perception.contains(id)
                 || live.place.is_none()
                 || (live.stats.speed != 0 && r.time_stamp + duration < self.time)
-                || self.is_seeing(p, Seen::of(&r.snapshot), true)?;
-            if forget {
-                self.plm(p).memory.remove(&id);
+            {
+                return false;
             }
-        }
+            match self.is_seeing(p, Seen::of(&r.snapshot), true) {
+                Ok(seen) => !seen,
+                Err(e) => {
+                    kept = Err(e);
+                    true
+                }
+            }
+        });
+        self.plm(p).memory = memory;
+        kept?;
         let gone: Vec<EntityId> = previous
             .difference(&self.pl(p).perception)
             .copied()
@@ -685,17 +691,9 @@ impl World {
         let mut cataclysmic = BTreeSet::new();
         let allied = self.pl(p).allied.clone();
         // Both in id order.
-        let perceived: Vec<EntityId> = self.pl(p).perception.iter().copied().collect();
-        let remembered: Vec<Arc<Entity>> = self
-            .pl(p)
-            .memory
-            .values()
-            .map(|r| r.snapshot.clone())
-            .collect();
-        let entities = perceived
-            .iter()
-            .map(|&o| self.e(o))
-            .chain(remembered.iter().map(|r| &**r));
+        let perceived = self.pl(p).perception.iter().map(|&o| self.e(o));
+        let remembered = self.pl(p).memory.values().map(|r| &*r.snapshot);
+        let entities = perceived.chain(remembered);
         for o in entities {
             let Some(Place::Square(place)) = o.place else {
                 continue;
@@ -709,7 +707,7 @@ impl World {
                     presence.push(place);
                 }
                 if !o.is_melee() {
-                    for n in self.square(place).neighbors.clone() {
+                    for &n in &self.square(place).neighbors {
                         *menace.entry(n).or_insert(0) += floordiv(m, 10);
                     }
                 }
