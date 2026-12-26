@@ -82,9 +82,8 @@ const MAX_OBJECTIVES_SEEN: usize = 4 * soundrts_world::MAX_OBJECTIVES;
 
 /// The most events waiting to be told, with their ends of turn and the
 /// units replaced that the interface keeps until those ends are handled.
-/// The interface tells one event at each pass of its loop, about a
-/// thousand a second, and a busy turn has a few dozen: a server that
-/// sends more is not playing a game.
+/// A busy turn has a few dozen, and a battle of hundreds a few hundred: a
+/// server that sends more is not playing a game.
 const MAX_WAITING_EVENTS: usize = 65_536;
 
 /// How a turn the server sent enters the interface
