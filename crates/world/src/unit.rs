@@ -1413,17 +1413,16 @@ impl World {
                 reachable.push(k);
             }
         }
-        if reachable.is_empty() {
-            return Ok(false);
-        }
-        let (x, y) = (self.e(id).x, self.e(id).y);
-        reachable.sort_by(|&a, &b| {
-            let (ea, eb) = (self.e(a), self.e(b));
-            (-ea.menace(), square_of_distance(x, y, ea.x, ea.y))
-                .cmp(&(-eb.menace(), square_of_distance(x, y, eb.x, eb.y)))
-                .then(a.cmp(&b))
+        let me = self.e(id);
+        let target = reachable.into_iter().min_by_key(|&k| {
+            let e = self.e(k);
+            let distance = square_of_distance(me.x, me.y, e.x, e.y);
+            (-e.menace(), distance, k)
         });
-        self.attack(id, Target::Entity(reachable[0]));
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        self.attack(id, Target::Entity(target));
         Ok(true)
     }
 

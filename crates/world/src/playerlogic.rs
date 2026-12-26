@@ -128,37 +128,41 @@ impl World {
     /// `known_enemies`: the perceived, vulnerable enemy units on a square,
     /// computed once per world time. In id order.
     pub fn known_enemies(&mut self, p: PlayerId, place: SquareId) -> Vec<EntityId> {
-        let cached = self.pl(p).known_enemies_cache.get(&place).cloned();
-        let list: Vec<EntityId> = match cached {
-            Some((t, list)) if t == self.time => list
-                .into_iter()
-                .filter(|&u| self.e(u).place.is_some())
-                .collect(),
-            _ => {
-                // The units of the players in the game who see this player as
-                // an enemy, that this player perceives on the square.
-                let mut list: Vec<EntityId> = self
-                    .square(place)
-                    .objects
-                    .iter()
-                    .copied()
-                    .filter(|u| {
-                        let e = self.e(*u);
-                        e.player().is_some_and(|owner| {
-                            self.players.contains(&owner)
-                                && self.player_is_an_enemy(owner, p)
-                                && self.pl(owner).units.contains(u)
-                        }) && self.pl(p).perception.contains(u)
-                            && e.stats.is_vulnerable
-                            && !e.is_inside()
-                    })
-                    .collect();
-                list.sort();
-                list.dedup();
-                list
-            }
-        };
         let time = self.time;
+        if let Some((t, list)) = self.pl(p).known_enemies_cache.get(&place)
+            && *t == time
+        {
+            // Most squares have none, and a unit asks of many.
+            if list.is_empty() {
+                return Vec::new();
+            }
+            let mut list = list.clone();
+            list.retain(|&u| self.e(u).place.is_some());
+            self.plm(p)
+                .known_enemies_cache
+                .insert(place, (time, list.clone()));
+            return list;
+        }
+        // The units of the players in the game who see this player as an
+        // enemy, that this player perceives on the square.
+        let mut list: Vec<EntityId> = self
+            .square(place)
+            .objects
+            .iter()
+            .copied()
+            .filter(|u| {
+                let e = self.e(*u);
+                e.player().is_some_and(|owner| {
+                    self.players.contains(&owner)
+                        && self.player_is_an_enemy(owner, p)
+                        && self.pl(owner).units.contains(u)
+                }) && self.pl(p).perception.contains(u)
+                    && e.stats.is_vulnerable
+                    && !e.is_inside()
+            })
+            .collect();
+        list.sort();
+        list.dedup();
         self.plm(p)
             .known_enemies_cache
             .insert(place, (time, list.clone()));
