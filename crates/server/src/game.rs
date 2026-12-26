@@ -22,9 +22,10 @@
 //!
 //! If the server's settings name a folder for records, the host records
 //! the commands it runs ([`Kept`]), and the server writes the record there
-//! when the game ends or is stopped ([`keep_record`]). A turn that panics is recorded too,
-//! so that the record replays to the panic; a turn that runs past its
-//! budget runs on with the host, and its game is not recorded.
+//! when the game ends or is stopped ([`keep_record`]). A turn that panics
+//! is recorded too, so that the record replays to the panic, unless the
+//! record is full; a turn that runs past its budget runs on with the host,
+//! and its game is not recorded.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -44,6 +45,7 @@ use soundrts_protocol::{
     RoomId, SeatChange, SeatToken, ServerMsg, Slot, SlotIndex, Speed, StartRefusal, Step,
     StopReason,
 };
+use soundrts_world::record::MAX_RECORD_TURNS;
 use soundrts_world::{
     Command, Event, GameSetup, Order, PlayerId, Record, RecordedTurn, Recorder, SeatTurn, SquareId,
     TurnMessage,
@@ -96,9 +98,9 @@ type Host = soundrts_world::Host<Option<Kept>>;
 const MAX_KEPT_BYTES: usize = 32 * 1024 * 1024;
 
 /// The record of a game, and the folder it will be written to. Once its
-/// commands would take more than [`MAX_KEPT_BYTES`], nothing more is
-/// recorded and the game goes on: the record is then the game up to there,
-/// as if it had been saved.
+/// commands would take more than [`MAX_KEPT_BYTES`], or it has the most
+/// turns a record can, nothing more is recorded and the game goes on: the
+/// record is then the game up to there, as if it had been saved.
 struct Kept {
     dir: Arc<Path>,
     record: Record,
@@ -128,6 +130,9 @@ impl Recorder for Kept {
     }
 
     fn step(&mut self) {
+        if self.record.turns_run() >= MAX_RECORD_TURNS {
+            self.left = None;
+        }
         if self.left.is_some() {
             self.record.step();
         }

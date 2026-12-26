@@ -2,8 +2,9 @@
 //! turn that had any, in the order the host ran them, each with its player.
 //! Nothing else: no state, no events, no digests. A [`Host`] built with
 //! [`Host::new`] keeps the record of its game as it runs
-//! ([`Host::record`]), and a host is built again from a record by replaying it ([`Host::replay`]). A saved game and
-//! a server's record of a game are both a record.
+//! ([`Host::record`]), and a host is built again from a record by
+//! replaying it ([`Host::replay`]). A saved game and a server's record of a
+//! game are both a record.
 //!
 //! A record replays only on the version of the simulation that made it
 //! ([`crate::SIM_VERSION`]): a record of another version is refused when
