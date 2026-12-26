@@ -77,6 +77,9 @@ pub(super) const PARAMETERS: [&str; 2] = ["nb_of_resource_types", "minimal_damag
 #[derive(Clone, Debug)]
 pub(super) struct Parameters {
     pub resource_types: usize,
+    /// How many resource types there are at the end of each file, by the
+    /// number of the file.
+    pub at_the_end_of: BTreeMap<usize, usize>,
     pub minimal_damage: i64,
 }
 
@@ -84,6 +87,7 @@ impl Default for Parameters {
     fn default() -> Parameters {
         Parameters {
             resource_types: 2,
+            at_the_end_of: BTreeMap::new(),
             minimal_damage: 17 * PRECISION / 100,
         }
     }
@@ -167,6 +171,17 @@ impl Definition {
         self.property(name).map_or(&[], |p| &p.words)
     }
 
+    /// The first line that gave the property called `name` the words it has: a
+    /// later one that only repeats them changes nothing. `None` if the class
+    /// does not have it, or inherits it.
+    pub fn since(&self, name: &str) -> Option<&Rc<Property>> {
+        let own = |p: &&Rc<Property>| p.name == name && p.class == self.name;
+        let now = self.properties.iter().find(own)?;
+        let before = self.replaced.iter().rev().filter(own);
+        let alike = before.take_while(|p| p.words == now.words);
+        Some(alike.last().unwrap_or(now))
+    }
+
     /// Sets a property. The error is that the class has too many.
     fn set(&mut self, new: Property, mistakes: &mut Mistakes) -> Result<(), String> {
         // Set since the line that opened the class: not by an earlier layer,
@@ -247,6 +262,8 @@ impl Definitions {
             };
             let here = source.file_of(line);
             if here != file {
+                let resource_types = d.parameters.resource_types;
+                d.parameters.at_the_end_of.insert(file, resource_types);
                 file = here;
                 open = Open::Nothing;
             }
@@ -315,6 +332,9 @@ impl Definitions {
                 }
             }
         }
+        d.parameters
+            .at_the_end_of
+            .insert(file, d.parameters.resource_types);
         for &line in source.unfinished.iter().filter(|&&l| l >= cleared_at) {
             mistakes.add_unread(line, || {
                 "a backslash ends the last line of the file".to_owned()
@@ -426,6 +446,8 @@ impl Definitions {
     /// Copies to each class the properties of its parents it does not have,
     /// and lists its ancestors, pass after pass until nothing changes.
     pub fn apply_inheritance(&mut self) {
+        let names = self.classes.iter().enumerate();
+        let index: BTreeMap<String, usize> = names.map(|(i, c)| (c.name.clone(), i)).collect();
         for _ in 0..1000 {
             let mut modified = false;
             for ci in 0..self.classes.len() {
@@ -440,7 +462,7 @@ impl Definitions {
                 let mut has: BTreeSet<String> =
                     child.properties.iter().map(|p| p.name.clone()).collect();
                 for parent in &is_a {
-                    let Some(pi) = self.index(parent) else {
+                    let Some(&pi) = index.get(parent) else {
                         continue;
                     };
                     // A class that is its own parent has nothing to copy.
