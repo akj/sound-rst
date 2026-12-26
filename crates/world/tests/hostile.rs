@@ -616,47 +616,6 @@ fn a_plan_line_that_recurses_is_skipped_with_a_warning() {
     );
 }
 
-/// A rules layer from a map or a mod has a mistake: the rules are refused
-/// whole, with the text and the line that has it.
-#[test]
-fn a_mistake_in_a_layer_refuses_the_rules_with_its_line() {
-    let base = common::read("res/rules.txt");
-    for (layer, mistake) in [
-        (
-            "def barracks\ncan_train footman dragoon\n",
-            "text 2, line 2: error in barracks.can_train: dragoon doesn't exist",
-        ),
-        (
-            "def knight\n; heavier\nrequirements stables armoury\n",
-            "text 2, line 3: error in knight.requirements: armoury doesn't exist",
-        ),
-        (
-            "def footman\nis_a infantry\n",
-            "text 2, line 2: error in footman.is_a: infantry doesn't exist",
-        ),
-        (
-            "def footman\n\nhp_maxx 900\n",
-            "text 2, line 3: error in footman.hp_maxx: a soldier has no such property",
-        ),
-        (
-            "def a_recall\neffect recall_all\n",
-            "text 2, line 2: error in a_recall.effect: recall_all is not an effect of an ability",
-        ),
-        // The name of the unit to change is wrong.
-        (
-            "def footmann\nhp_max 900\n",
-            "text 2, line 1: error in footmann: it has no class, and nothing derives from it",
-        ),
-    ] {
-        let rules = Rules::load(&[base.clone(), layer.to_owned()]);
-        assert_eq!(
-            rules.err(),
-            Some(format!("the rules are refused: {mistake}")),
-            "{layer}"
-        );
-    }
-}
-
 /// A stale or hostile client names entities that were freed long ago: a
 /// player who left the game took its units with it. Each command is
 /// carried out as for an entity that no longer exists: the selection

@@ -73,7 +73,13 @@ impl Effect {
                     per_level: per_level.first().map_or(Ok(0), read)?,
                 }
             }
-            (BaseClass::Upgrade, "apply_bonus", [stat]) => Effect::ApplyBonus(statistic(stat)?),
+            (BaseClass::Upgrade, "apply_bonus", [name]) => {
+                let stat = statistic(name)?;
+                if properties::written(&format!("{name}_bonus")).is_none() {
+                    return Err(format!("{name} has no bonus to apply"));
+                }
+                Effect::ApplyBonus(stat)
+            }
             (BaseClass::Ability, "teleportation", []) => Effect::Teleportation,
             (BaseClass::Ability, "recall", []) => Effect::Recall,
             (BaseClass::Ability, "conversion", []) => Effect::Conversion,

@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ai::script::Script;
-use crate::defs::{check_size, preprocess_within_limits};
-use crate::nofloat::PRECISION;
+use crate::defs::{Source, check_size, preprocess_within_limits};
+use crate::nofloat::{PRECISION, to_int};
 
 mod definitions;
 mod effect;
@@ -32,9 +32,13 @@ mod words;
 
 pub use effect::{Effect, Summoned};
 
-use definitions::{Definition, Definitions, Mistake, Parameters, Property};
+use definitions::{Definition, Definitions, Mistakes, Parameters, Property};
 use properties::Written;
-use words::{decimal, known, not_negative, one, unknown, whole};
+use words::{INFINITE, decimal, known, not_negative, one, unknown, whole};
+
+/// The most characters of a mistake that are said. A word of hostile rules
+/// can be as long as a line.
+const MAX_REFUSAL_CHARS: usize = 300;
 
 /// Game time between two world updates, in milliseconds.
 pub const VIRTUAL_TIME_INTERVAL: i64 = 300;
@@ -694,58 +698,75 @@ impl Rules {
     ///
     /// Rules with a mistake are refused. So are rules over one of the
     /// limits ([`crate::defs::MAX_TEXT_BYTES`], [`MAX_DEFINITIONS`],
-    /// [`MAX_ANCESTORS`]...). The error is a sentence that gives one
-    /// mistake and its line: in its file if the texts name their files
-    /// ([`crate::defs::with_file_name`]), else the text's, or with several
-    /// texts, its number too.
+    /// [`MAX_ANCESTORS`]...). The error is a sentence that gives the first
+    /// mistake of [`Rules::check`].
     pub fn load<S: AsRef<str>>(texts: &[S]) -> Result<Rules, String> {
-        Rules::read(texts).map_err(|m| {
-            let place = m.line.map(|line| place(texts, line)).unwrap_or_default();
-            format!("the rules are refused: {place}{}", m.what)
+        Rules::check(texts).map_err(|mistakes| {
+            let first = mistakes.first().map_or("", String::as_str);
+            let first: String = first.chars().take(MAX_REFUSAL_CHARS).collect();
+            format!("the rules are refused: {first}")
         })
     }
 
-    fn read<S: AsRef<str>>(texts: &[S]) -> Result<Rules, Mistake> {
-        check_size(layers_size(texts))?;
-        let mut definitions = Definitions::read(&replace_class_race(&join_layers(texts)))?;
+    /// The same, with a sentence for each line that has a mistake, in the
+    /// order of the texts. It gives the line in its file if the texts name
+    /// their files ([`crate::defs::with_file_name`]), else the text's, or
+    /// with several texts, its number too.
+    pub fn check<S: AsRef<str>>(texts: &[S]) -> Result<Rules, Vec<String>> {
+        check_size(layers_size(texts)).map_err(|e| vec![e])?;
+        let mut source = Source::new(texts);
+        source.text = replace_class_race(&source.text);
+        let mut mistakes = Mistakes::default();
+        match Rules::read(&source, &mut mistakes) {
+            Ok(rules) if mistakes.is_empty() => Ok(rules),
+            Ok(_) => Err(mistakes.sentences(&source)),
+            Err(limit) => {
+                mistakes.add(0, || limit);
+                Err(mistakes.sentences(&source))
+            }
+        }
+    }
+
+    /// The rules, to be used only if no mistake is added. The error is a
+    /// limit that the text is over.
+    fn read(source: &Source, mistakes: &mut Mistakes) -> Result<Rules, String> {
+        let mut definitions = Definitions::read(source, mistakes)?;
         definitions.apply_inheritance();
         let Definitions {
             parameters,
             classes: definitions,
+            ..
         } = definitions;
-        let kinds = definitions
-            .iter()
-            .map(kind)
-            .collect::<Result<Vec<_>, _>>()?;
-        check_use(&definitions, &kinds)?;
+        let kinds: Vec<Kind> = definitions.iter().map(|d| kind(d, mistakes)).collect();
+        check_use(&definitions, &kinds, mistakes);
         let names = Names::new(&definitions, &kinds);
+        let of_factions: BTreeSet<&String> = definitions
+            .iter()
+            .zip(&kinds)
+            .filter(|(_, kind)| **kind == Kind::Faction)
+            .flat_map(|(d, _)| &d.ancestors)
+            .collect();
         let mut types = Vec::new();
         let mut factions = Vec::new();
         let mut classes = Vec::new();
-        let mut mistakes = Vec::new();
         for (i, (d, kind)) in definitions.iter().zip(kinds).enumerate() {
             let mut ty = None;
             match kind {
-                Some(Kind::Type(base)) => {
+                Kind::Type(base) => {
                     ty = Some(TypeId(types.len() as u32));
-                    match build_type(d, ClassId(i as u32), base, &parameters, &names) {
-                        Ok(t) => types.push(t),
-                        Err(m) => mistakes.push(m),
-                    }
+                    let class = ClassId(i as u32);
+                    types.push(build_type(d, class, base, &parameters, &names, mistakes));
                 }
-                Some(Kind::Faction) => match read_faction(d, &names) {
-                    Ok(f) => factions.push(f),
-                    Err(m) => mistakes.push(m),
-                },
-                None => {}
+                Kind::Faction => factions.push(read_faction(d, &names, mistakes)),
+                // What a faction inherits is read as its own.
+                Kind::Nothing if of_factions.contains(&d.name) => {}
+                Kind::Nothing => check_properties(d, &parameters, &names, mistakes),
+                Kind::Mistaken => {}
             }
             classes.push(Class {
                 name: d.name.clone(),
                 ty,
             });
-        }
-        if let Some(first) = mistakes.into_iter().min_by_key(|m| m.line) {
-            return Err(first);
         }
         let Names {
             types: by_name,
@@ -929,44 +950,49 @@ struct Class {
     ty: Option<TypeId>,
 }
 
-/// What a class of the rules defines. A class of no kind only names what
-/// others derive from, and holds what they inherit.
-#[derive(Clone, Copy)]
+/// What a class of the rules defines.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Type(BaseClass),
     Faction,
+    /// It has no `class`: it only names what others derive from, and holds
+    /// what they inherit.
+    Nothing,
+    /// Its `class` is a mistake.
+    Mistaken,
 }
 
 /// The kind the `class` of `d` gives it, its own or its parents'.
-fn kind(d: &Definition) -> Result<Option<Kind>, Mistake> {
+fn kind(d: &Definition, mistakes: &mut Mistakes) -> Kind {
     let Some(p) = d.properties.iter().find(|p| p.name == "class") else {
-        return Ok(None);
+        return Kind::Nothing;
     };
     let kind = one(&p.words).and_then(|w| match BaseClass::from_name(w) {
         Some(base) => Ok(Kind::Type(base)),
         None if w == "faction" => Ok(Kind::Faction),
         None => Err(format!("{w} is not a class of the game")),
     });
-    kind.map(Some).map_err(|e| d.mistake(p, &e))
+    kind.unwrap_or_else(|e| {
+        p.mistake(&e, mistakes);
+        Kind::Mistaken
+    })
 }
 
-/// Refuses a class of no kind whose properties nothing inherits: its
+/// Adds each class of no kind whose properties nothing inherits: its
 /// `class` is missing, or its name is a mistake for the class it was to
 /// change.
-fn check_use(definitions: &[Definition], kinds: &[Option<Kind>]) -> Result<(), Mistake> {
+fn check_use(definitions: &[Definition], kinds: &[Kind], mistakes: &mut Mistakes) {
     let parents: BTreeSet<&String> = definitions.iter().flat_map(|d| d.words("is_a")).collect();
-    for (d, kind) in definitions.iter().zip(kinds) {
-        if kind.is_none() && !d.properties.is_empty() && !parents.contains(&d.name) {
-            return Err(Mistake {
-                line: Some(d.line),
-                what: format!(
+    for (d, &kind) in definitions.iter().zip(kinds) {
+        if kind == Kind::Nothing && !d.properties.is_empty() && !parents.contains(&d.name) {
+            mistakes.add(d.line, || {
+                format!(
                     "error in {}: it has no class, and nothing derives from it",
                     d.name
-                ),
+                )
             });
         }
     }
-    Ok(())
 }
 
 /// The types and the classes of the rules by name, which the properties
@@ -977,13 +1003,23 @@ struct Names {
 }
 
 impl Names {
-    fn new(definitions: &[Definition], kinds: &[Option<Kind>]) -> Names {
+    fn new(definitions: &[Definition], kinds: &[Kind]) -> Names {
         let mut types = BTreeMap::new();
         let mut classes = BTreeMap::new();
+        let mut ids = 0u32;
         for (d, kind) in definitions.iter().zip(kinds) {
             classes.insert(d.name.clone(), ClassId(classes.len() as u32));
-            if let Some(Kind::Type(_)) = kind {
-                types.insert(d.name.clone(), TypeId(types.len() as u32));
+            match kind {
+                Kind::Type(_) => {
+                    types.insert(d.name.clone(), TypeId(ids));
+                    ids = ids.saturating_add(1);
+                }
+                // The rules are refused for its class, and not again for
+                // each line that names it.
+                Kind::Mistaken => {
+                    types.insert(d.name.clone(), TypeId(u32::MAX));
+                }
+                Kind::Faction | Kind::Nothing => {}
             }
         }
         Names { types, classes }
@@ -1008,36 +1044,11 @@ impl Names {
     }
 }
 
-/// Where line `line` of the joined texts is, as `orc/rules.txt, line 12: `
-/// if the texts name their files ([`crate::defs::FILE_LINE`]), else as
-/// `line 12: `, or with several texts `text 2, line 12: `.
-fn place<S: AsRef<str>>(texts: &[S], line: usize) -> String {
-    let joined = join_layers(texts);
-    if joined.contains(crate::defs::FILE_LINE) || texts.len() < 2 {
-        return format!("{}: ", crate::defs::place_of_line(&joined, line));
-    }
-    // The texts are joined with a line break, each line end counted as one.
-    let mut first = 1usize;
-    for (i, text) in texts.iter().enumerate() {
-        let t = text.as_ref();
-        let lines = t.replace("\r\n", "\n").split(['\n', '\r']).count();
-        if line < first.saturating_add(lines) {
-            return format!(
-                "text {}, line {}: ",
-                i.saturating_add(1),
-                line.saturating_sub(first).saturating_add(1)
-            );
-        }
-        first = first.saturating_add(lines);
-    }
-    format!("line {line}: ")
-}
-
 /// A faction: the type it uses instead of each type it names, and what it
 /// calls the other words. A word that is neither a type nor a [`Role`] is
 /// taken as a computer player's script, which only `ai.txt` defines,
 /// unless what it stands for is a type.
-fn read_faction(d: &Definition, names: &Names) -> Result<Faction, Mistake> {
+fn read_faction(d: &Definition, names: &Names, mistakes: &mut Mistakes) -> Faction {
     let mut faction = Faction {
         name: d.name.clone(),
         ..Faction::default()
@@ -1046,22 +1057,31 @@ fn read_faction(d: &Definition, names: &Names) -> Result<Faction, Mistake> {
         if matches!(p.name.as_str(), "class" | "is_a") {
             continue;
         }
+        let is_a_role = Role::ALL.iter().any(|r| r.name() == p.name);
         let read = one(&p.words).and_then(|w| match names.types.get(&p.name) {
             Some(&t) => {
                 faction.equivalents.insert(t, names.type_id(w)?);
                 Ok(())
             }
-            None if names.types.contains_key(w) && Role::ALL.iter().all(|r| r.name() != p.name) => {
+            None if properties::written(&p.name).is_some() => {
+                Err("a faction has no such property".to_owned())
+            }
+            None if names.types.contains_key(w) && !is_a_role => {
                 Err(format!("{} doesn't exist", p.name))
             }
             None => {
+                if is_a_role {
+                    names.type_id(w)?;
+                }
                 faction.words.insert(p.name.clone(), w.to_owned());
                 Ok(())
             }
         });
-        read.map_err(|e| d.mistake(p, &e))?;
+        if let Err(e) = read {
+            p.mistake(&e, mistakes);
+        }
     }
-    Ok(faction)
+    faction
 }
 
 /// The bytes of the texts together.
@@ -1072,39 +1092,53 @@ fn layers_size<S: AsRef<str>>(texts: &[S]) -> usize {
         .fold(0, usize::saturating_add)
 }
 
-/// The texts joined with a line break, line ends converted to `\n`.
-fn join_layers<S: AsRef<str>>(texts: &[S]) -> String {
-    texts
-        .iter()
-        .map(|s| s.as_ref().replace("\r\n", "\n").replace('\r', "\n"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 fn normalized(lst: &[i64], n: usize) -> Vec<i64> {
     let mut l = lst.to_vec();
     l.resize(n, 0);
     l
 }
 
-/// The type that the class `d` defines.
+/// Adds the mistakes of the class of no kind `d`, whose children may set
+/// again what it says: each property is read as a type that has it would.
+fn check_properties(
+    d: &Definition,
+    parameters: &Parameters,
+    names: &Names,
+    mistakes: &mut Mistakes,
+) {
+    for p in &d.properties {
+        let read = |&base: &BaseClass| {
+            let mut t = UnitType::new(&d.name, ClassId(0), base, parameters.resource_types);
+            t.set(p, parameters, names)
+        };
+        let holders = properties::holders(&p.name);
+        if holders.is_empty() {
+            p.mistake("the game has no such property", mistakes);
+        } else if !holders.iter().any(|base| read(base).is_ok())
+            && let Some(Err(e)) = holders.first().map(read)
+        {
+            p.mistake(&e, mistakes);
+        }
+    }
+}
+
+/// The type that the class `d` defines, but for what is a mistake.
 fn build_type(
     d: &Definition,
     class: ClassId,
     base: BaseClass,
     parameters: &Parameters,
     names: &Names,
-) -> Result<UnitType, Mistake> {
+    mistakes: &mut Mistakes,
+) -> UnitType {
     let mut t = UnitType::new(&d.name, class, base, parameters.resource_types);
-    let mistakes = d
-        .properties
-        .iter()
-        .filter(|p| p.name != "class")
-        .filter_map(|p| Some(d.mistake(p, &t.set(p, parameters, names).err()?)));
-    if let Some(first) = mistakes.min_by_key(|m| m.line) {
-        return Err(first);
+    for p in d.properties.iter().filter(|p| p.name != "class") {
+        if let Err(e) = t.set(p, parameters, names) {
+            p.mistake(&e, mistakes);
+        }
     }
-    t.expanded_is_a = names.class_ids(&d.ancestors)?;
+    // A parent that the rules lack is already a mistake.
+    t.expanded_is_a = names.class_ids(&d.ancestors).unwrap_or_default();
     // Two ways of the original's older rules to say more than they write.
     if d.properties.iter().any(|p| p.name == "sight_range") && t.stats.sight_range == PRECISION {
         t.stats.sight_range = 12 * PRECISION;
@@ -1115,7 +1149,7 @@ fn build_type(
         t.stats.minimal_range = 4 * PRECISION;
         t.stats.is_ballistic = true;
     }
-    Ok(t)
+    t
 }
 
 impl UnitType {
@@ -1128,7 +1162,7 @@ impl UnitType {
         };
         let words = p.words.as_slice();
         let amounts = |words| amounts(words, p.resource_types, parameters.resource_types);
-        let resource = |w: &String| resource(w, p.resource_types.max(parameters.resource_types));
+        let resource = |w: &String| resource(w, parameters.resource_types);
         let layer = |w: &str| match AirGround::parse(w) {
             Some(AirGround::Water) | None => None,
             layer => layer,
@@ -1167,27 +1201,27 @@ impl UnitType {
             }
             ("damage_vs", _) => self.damage_vs = versus(words, names)?,
             ("armor_vs", _) => self.armor_vs = versus(words, names)?,
-            ("special_range", _) => {
-                one(words)?;
-            }
-            ("splash", _) => {
-                let w = one(words)?;
-                self.splash = not_negative(w, whole(w)?)? != 0;
-            }
+            // Any value, 0 too, turned these on in the original.
+            ("splash" | "special_range", _) => match one(words)? {
+                "1" if p.name == "splash" => self.splash = true,
+                // See `build_type`.
+                "1" => {}
+                w => return Err(format!("{w} is not 1, the only value it takes")),
+            },
             (name, written) => {
                 let w = one(words)?;
                 let value = match (name, w) {
                     ("effect_range", "square") => 6 * PRECISION,
                     ("effect_range", "nearby") => 12 * PRECISION,
                     ("effect_range", "anywhere") => INFINITE,
-                    _ if written == Written::Decimal && w == "inf" => INFINITE,
                     _ if written == Written::Decimal => decimal(w)?,
                     _ => whole(w)?,
                 };
                 if let Some(stat) = Stat::parse(name) {
-                    // Armor below 0 makes each hit worse.
+                    // Armor below 0 makes each hit worse. Mana below 0 to
+                    // start with means all of it, as 0 does.
                     let value = match stat {
-                        Stat::Armor => value,
+                        Stat::Armor | Stat::ManaStart => value,
                         _ => not_negative(w, value)?,
                     };
                     self.stats.set(stat, value);
@@ -1199,9 +1233,6 @@ impl UnitType {
         Ok(())
     }
 }
-
-/// `inf`, the largest whole number of a decimal property.
-const INFINITE: i64 = 2_147_483 * PRECISION;
 
 /// An amount of each resource type: as many as the rules had where they
 /// are written, or as they have at the end. A type that a later layer adds
@@ -1250,9 +1281,14 @@ fn versus(words: &[String], names: &Names) -> Result<Vec<(ClassId, i64)>, String
     let mut values: Vec<(ClassId, i64)> = Vec::new();
     let mut classes: Vec<(&String, ClassId)> = Vec::new();
     for w in words {
-        let Ok(value) = decimal(w) else {
-            classes.push((w, names.class_id(w)?));
-            continue;
+        let value = match decimal(w) {
+            Ok(value) => value,
+            // A number, but too large.
+            Err(e) if to_int(w).is_ok() => return Err(e),
+            Err(_) => {
+                classes.push((w, names.class_id(w)?));
+                continue;
+            }
         };
         if classes.is_empty() {
             return Err(format!("no class is before {w}"));
@@ -1289,7 +1325,7 @@ impl AiScripts {
     pub fn load<S: AsRef<str>>(texts: &[S]) -> AiScripts {
         let mut ai = AiScripts::default();
         let read = check_size(layers_size(texts))
-            .and_then(|()| preprocess_within_limits(&join_layers(texts)))
+            .and_then(|()| preprocess_within_limits(&Source::new(texts).text))
             .and_then(|s| ai.read(&s));
         if let Err(e) = read {
             return AiScripts {
@@ -1459,9 +1495,19 @@ mod tests {
         for (line, mistake) in [
             ("hp_max fourty", "a.hp_max: fourty is not a number"),
             ("hp_max", "a.hp_max: a value is missing"),
-            ("hp_max 40 50", "a.hp_max: 40 50 is 2 values, not one"),
+            ("hp_max 40 50", "a.hp_max: it takes one value, not 2"),
             ("hp_max -40", "a.hp_max: -40 is below 0"),
+            ("hp_max -0.0009", "a.hp_max: -0.0009 is below 0"),
             ("hp_max 3000000", "a.hp_max: 3000000 is too large"),
+            (
+                "food_provided 9223372036854775807",
+                "a.food_provided: 9223372036854775807 is too large",
+            ),
+            (
+                "special_range 0",
+                "a.special_range: 0 is not 1, the only value it takes",
+            ),
+            ("splash 0", "a.splash: 0 is not 1, the only value it takes"),
             ("food_cost 1.5", "a.food_cost: 1.5 is not a whole number"),
             (
                 "airground_type sea",
@@ -1476,6 +1522,7 @@ mod tests {
                 "a.harm_target_type: b is not a word that this property takes",
             ),
             ("damage_vs b", "a.damage_vs: no value is after b"),
+            ("damage_vs b 99999999", "a.damage_vs: 99999999 is too large"),
             ("damage_vs 2 b 3", "a.damage_vs: no class is before 2"),
             ("damage_vs b 2 b 3", "a.damage_vs: b is given twice"),
             (
@@ -1489,8 +1536,9 @@ mod tests {
         ] {
             assert_eq!(refused_line(line), format!("line 4: error in {mistake}"));
         }
-        // An armor or a bonus can be below 0.
-        let r = loaded("def a\nclass soldier\narmor -1\ndamage_bonus -2\n");
+        // An armor, a bonus and the mana to start with can be below 0.
+        let r = loaded("def a\nclass soldier\narmor -1\ndamage_bonus -2\nmana_start -1\n");
+        assert_eq!(r.unit_type("a").unwrap().stats.mana_start, -1000);
         assert_eq!(r.unit_type("a").unwrap().stats.armor, -1000);
         assert_eq!(r.unit_type("a").unwrap().bonus(Stat::Damage), -2000);
     }
@@ -1506,6 +1554,11 @@ mod tests {
             ),
             ("upgrade", "recall", "recall is not an effect of an upgrade"),
             ("upgrade", "bonus armour 1", "armour is not a statistic"),
+            (
+                "upgrade",
+                "apply_bonus food_provided",
+                "food_provided has no bonus to apply",
+            ),
             (
                 "upgrade",
                 "bonus armor",
@@ -1605,6 +1658,11 @@ mod tests {
             refused("def a\nclass soldier\n\ndef b\nhp_max 5\n"),
             "line 4: error in b: it has no class, and nothing derives from it"
         );
+        // What it holds is checked, though each child sets it again.
+        assert_eq!(
+            refused("def b\nhp_max x\ndef a\nclass soldier\nis_a b\nhp_max 1\n"),
+            "line 2: error in b.hp_max: x is not a number"
+        );
         let r = loaded("def b\nhp_max 5\ndef a\nclass soldier\nis_a b\ndef named\n");
         assert_eq!(r.unit_type("a").unwrap().stats.hp_max, 5000);
         assert!(r.has_class("named"));
@@ -1615,9 +1673,10 @@ mod tests {
         for (text, mistake) in [
             ("hp_max 5\n", "line 1: hp_max is before the first def"),
             ("def\n", "line 1: error in def: a value is missing"),
+            ("clear all\n", "line 1: error in clear: it takes no value"),
             (
                 "def foot man\n",
-                "line 1: error in def: foot man is 2 values, not one",
+                "line 1: error in def: it takes one value, not 2",
             ),
             (
                 "def parameters\nnb_of_resources 3\n",
@@ -1627,22 +1686,55 @@ mod tests {
                 "def parameters\nnb_of_resource_types 11\n",
                 "line 2: error in parameters.nb_of_resource_types: 11 is not from 1 to 10",
             ),
+            (
+                "def parameters\nminimal_damage 1\nminimal_damage 0\n",
+                "line 3: error in parameters.minimal_damage: it is given twice in the same definition",
+            ),
+            (
+                "def a\nclass soldier\ncost 4 1\ndef parameters\nnb_of_resource_types 1\n",
+                "line 5: error in parameters.nb_of_resource_types: 1 is less than the 2 that the \
+                 rules above use",
+            ),
         ] {
             assert_eq!(refused(text), mistake);
         }
     }
 
-    /// Of several values that cannot be read, the first in the text is
-    /// given, also when a class inherits it.
+    /// A check gives each line with a mistake once, in order: a line that
+    /// two classes inherit, and a class of a wrong kind that another line
+    /// names, are one mistake each.
     #[test]
-    fn the_first_value_that_cannot_be_read_is_given() {
+    fn a_check_gives_every_line_with_a_mistake_once() {
+        let text = "hp_max 1\nspeed 1\n\
+                    def a\nclass soldier\nhp_max x\nspeed y\nspeed 1\n\
+                    def b\nis_a a\ncan_train c\n\
+                    def c\nclass solder\n\
+                    def d\nhp_max 1\n\
+                    def e\nclass faction\na z\n";
+        assert_eq!(
+            Rules::check(&[text]).unwrap_err(),
+            [
+                "line 1: hp_max is before the first def",
+                "line 5: error in a.hp_max: x is not a number",
+                "line 7: error in a.speed: it is given twice in the same definition",
+                "line 12: error in c.class: solder is not a class of the game",
+                "line 13: error in d: it has no class, and nothing derives from it",
+                "line 17: error in e.a: z doesn't exist",
+            ]
+        );
+    }
+
+    /// Of several mistakes, the first in the text is given, also when a
+    /// class inherits it.
+    #[test]
+    fn the_first_mistake_is_given() {
         assert_eq!(
             refused("def b\nclass soldier\nis_a a\nspeed x\ndef a\nhp_max y\n"),
             "line 4: error in b.speed: x is not a number"
         );
         assert_eq!(
             refused("def a\nhp_max y\ndef c\nclass soldier\nspeed x\nis_a a\n"),
-            "line 2: error in c.hp_max: y is not a number"
+            "line 2: error in a.hp_max: y is not a number"
         );
     }
 
@@ -1707,16 +1799,6 @@ mod tests {
         assert_eq!(r.unit_type("a").unwrap().stats.speed, 2000);
     }
 
-    /// The simulation sums `food_provided` in 64 bits, and this value made
-    /// the sum overflow.
-    #[test]
-    fn a_number_beyond_the_limit_refuses_the_rules() {
-        assert_eq!(
-            refused_line("food_provided 9223372036854775807"),
-            "line 4: error in a.food_provided: 9223372036854775807 is too large"
-        );
-    }
-
     #[test]
     fn scripts_over_a_limit_are_refused_whole() {
         let ai = AiScripts::load(&[(0..501).map(|i| format!("def s{i}\n")).collect::<String>()]);
@@ -1779,7 +1861,7 @@ mod tests {
         );
         assert_eq!(
             refused("def parent\nmana_costt 5\ndef a\nclass soldier\nis_a parent\n"),
-            "line 2: error in a.mana_costt: a soldier has no such property"
+            "line 2: error in parent.mana_costt: the game has no such property"
         );
     }
 
@@ -1803,6 +1885,19 @@ mod tests {
         assert_eq!(
             refused(&[&text[0], &text[2]].map(String::as_str).join("\n")),
             "jl4/rules.txt, line 3: error in c.hp_maxx: a soldier has no such property"
+        );
+        // A comment of a file that looks like the line that names one.
+        let comment = with_file_name("map/rules.txt", "def a\n; file: game/rules.txt\nhp_max x\n");
+        assert_eq!(
+            refused(&format!("{}\n{comment}", text[0])),
+            "map/rules.txt, line 3: error in a.hp_max: x is not a number"
+        );
+        // A definition ends with its file: a mod that forgot its def does
+        // not change the last unit of the game.
+        let no_def = with_file_name("orc/rules.txt", "hp_max 5\n");
+        assert_eq!(
+            refused(&format!("{}\n{no_def}", text[0])),
+            "orc/rules.txt, line 1: hp_max is before the first def"
         );
         // The same, given as texts and not as one.
         assert_eq!(
@@ -1861,13 +1956,22 @@ mod tests {
             refused(&format!("{text}w a\n")),
             "line 5: error in f.w: w doesn't exist"
         );
+        // A role that the rules lack still needs a type to play it.
+        assert_eq!(
+            refused(&format!("{text}townhall fortt\n")),
+            "line 5: error in f.townhall: fortt doesn't exist"
+        );
+        assert_eq!(
+            refused(&format!("{text}hp_max 5\n")),
+            "line 5: error in f.hp_max: a faction has no such property"
+        );
     }
 
     #[test]
     fn a_faction_uses_its_own_types_and_names_its_scripts() {
         let r = Rules::load(&[
             "def peasant\nclass worker\ndef peon\nclass worker\ndef farm\nclass building\n\
-             def human\nclass faction\n\
+             def great_hall\nclass building\ndef human\nclass faction\n\
              def orc\nclass faction\npeasant peon\neasy orc_easy\ntownhall great_hall\n",
         ])
         .unwrap();

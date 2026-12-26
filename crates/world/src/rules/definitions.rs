@@ -2,31 +2,47 @@
 //! words of a property mean anything.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::words::{decimal, not_negative, one, whole};
 use super::{
     MAX_ANCESTORS, MAX_DEFINITIONS, MAX_INHERITED_PROPERTIES, MAX_NB_OF_RESOURCE_TYPES,
     MAX_PARENTS, MAX_PROPERTIES,
 };
-use crate::defs::{preprocess_within_limits, source_lines};
+use crate::defs::{Source, preprocess_within_limits, source_lines};
 use crate::nofloat::PRECISION;
 
-/// Why the rules are refused.
-#[derive(Debug)]
-pub(super) struct Mistake {
-    /// The line of the text, counted from 1. `None` if the mistake is of
-    /// the text as a whole, as when it is over a limit.
-    pub line: Option<usize>,
-    pub what: String,
+/// Why the rules are refused: what is wrong with each line that has a
+/// mistake, the first one found of each. A property that many classes
+/// inherit is one mistake.
+#[derive(Debug, Default)]
+pub(super) struct Mistakes {
+    /// Under 0, a mistake of the text as a whole: it is over a limit.
+    by_line: BTreeMap<usize, String>,
 }
 
-impl From<String> for Mistake {
-    fn from(what: String) -> Mistake {
-        Mistake { line: None, what }
+impl Mistakes {
+    pub fn add(&mut self, line: usize, what: impl FnOnce() -> String) {
+        self.by_line.entry(line).or_insert_with(what);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_line.is_empty()
+    }
+
+    /// Each mistake after its place in `source`, in the order of the text.
+    pub fn sentences(&self, source: &Source) -> Vec<String> {
+        self.by_line
+            .iter()
+            .map(|(&line, what)| match line {
+                0 => what.clone(),
+                _ => format!("{}: {what}", source.place(line)),
+            })
+            .collect()
     }
 }
 
-/// `parameters`, which is not a class.
+/// What `parameters`, which is not a class, says.
 #[derive(Clone, Debug)]
 pub(super) struct Parameters {
     pub resource_types: usize,
@@ -43,14 +59,23 @@ impl Default for Parameters {
 }
 
 impl Parameters {
-    fn set(&mut self, property: &str, words: &[String]) -> Result<(), String> {
+    /// Sets what a line says. `used` is whether a class above it already
+    /// counts on the number of resource types.
+    fn set(&mut self, property: &str, words: &[String], used: bool) -> Result<(), String> {
         match property {
             "nb_of_resource_types" => {
                 let w = one(words)?;
-                self.resource_types = usize::try_from(whole(w)?)
+                let n = usize::try_from(whole(w)?)
                     .ok()
                     .filter(|n| (1..=MAX_NB_OF_RESOURCE_TYPES).contains(n))
                     .ok_or_else(|| format!("{w} is not from 1 to {MAX_NB_OF_RESOURCE_TYPES}"))?;
+                if used && n < self.resource_types {
+                    let before = self.resource_types;
+                    return Err(format!(
+                        "{w} is less than the {before} that the rules above use"
+                    ));
+                }
+                self.resource_types = n;
             }
             "minimal_damage" => {
                 let w = one(words)?;
@@ -65,23 +90,27 @@ impl Parameters {
 /// A property of a class: its name and the words after it.
 #[derive(Clone, Debug)]
 pub(super) struct Property {
+    /// The class it is written in, which others can inherit it from.
+    pub class: String,
     pub name: String,
     pub words: Vec<String>,
     /// The line it was last set on.
     pub line: usize,
     /// How many resource types the rules had on that line. A later layer
     /// can add one, as the original's map `jl4` adds stone: a cost written
-    /// before that is still complete.
+    /// before that is still complete. None can take one away.
     pub resource_types: usize,
 }
 
 /// A class of the rules.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Definition {
     pub name: String,
     /// The line that last opened it.
     pub line: usize,
-    pub properties: Vec<Property>,
+    /// Its own, then those it inherits, shared with the parent: hostile
+    /// rules can give long ones to many children.
+    pub properties: Vec<Rc<Property>>,
     /// The parents, grandparents and so on, nearest first, once the class
     /// inherits.
     pub ancestors: Vec<String>,
@@ -89,36 +118,43 @@ pub(super) struct Definition {
 
 impl Definition {
     fn property(&self, name: &str) -> Option<&Property> {
-        self.properties.iter().find(|p| p.name == name)
+        self.properties
+            .iter()
+            .map(Rc::as_ref)
+            .find(|p| p.name == name)
     }
 
     pub fn words(&self, name: &str) -> &[String] {
         self.property(name).map_or(&[], |p| &p.words)
     }
 
-    fn set(&mut self, new: Property) -> Result<(), Mistake> {
+    /// Sets a property. The error is that the class has too many.
+    fn set(&mut self, new: Property, mistakes: &mut Mistakes) -> Result<(), String> {
         // Set since the line that opened the class: not by an earlier layer,
         // which a later one may change.
         if self.property(&new.name).is_some_and(|p| p.line > self.line) {
-            return Err(self.mistake(&new, "it is given twice in the same definition"));
+            new.mistake("it is given twice in the same definition", mistakes);
         }
         if let Some(old) = self.properties.iter_mut().find(|p| p.name == new.name) {
-            *old = new;
+            *old = Rc::new(new);
         } else if self.properties.len() < MAX_PROPERTIES {
-            self.properties.push(new);
+            self.properties.push(Rc::new(new));
         } else {
-            let what = format!("{} has more than {MAX_PROPERTIES} properties", self.name);
-            return Err(what.into());
+            return Err(format!(
+                "{} has more than {MAX_PROPERTIES} properties",
+                self.name
+            ));
         }
         Ok(())
     }
+}
 
-    /// `what` is wrong with `property`, its own or one it inherits.
-    pub fn mistake(&self, property: &Property, what: &str) -> Mistake {
-        Mistake {
-            line: Some(property.line),
-            what: format!("error in {}.{}: {what}", self.name, property.name),
-        }
+impl Property {
+    /// Adds that `what` is wrong with it.
+    pub fn mistake(&self, what: &str, mistakes: &mut Mistakes) {
+        mistakes.add(self.line, || {
+            format!("error in {}.{}: {what}", self.class, self.name)
+        });
     }
 }
 
@@ -126,72 +162,102 @@ impl Definition {
 #[derive(Debug, Default)]
 pub(super) struct Definitions {
     pub parameters: Parameters,
+    /// The lines of `parameters`.
+    given: Definition,
     pub classes: Vec<Definition>,
 }
 
 /// What the lines of a text now define.
 enum Open {
     Nothing,
+    /// What follows a line with a mistake: one mistake, not one a line.
+    Mistaken,
     Parameters,
     /// The class at this index.
     Class(usize),
 }
 
 impl Definitions {
-    /// Reads the text of every layer, joined. A class defined again keeps
-    /// its properties, and each one given again replaces the old one, as a
-    /// mod changes a class of the game.
-    pub fn read(text: &str) -> Result<Definitions, Mistake> {
-        let s = preprocess_within_limits(text)?;
+    /// Reads the files of every layer. A class defined again keeps its
+    /// properties, and each one given again replaces the old one, as a mod
+    /// changes a class of the game. No definition goes on in the next file.
+    /// The error is a limit that the text is over: nothing more is read.
+    pub fn read(source: &Source, mistakes: &mut Mistakes) -> Result<Definitions, String> {
+        let s = preprocess_within_limits(&source.text)?;
         let mut d = Definitions::default();
         let mut open = Open::Nothing;
-        for (text_line, line) in s.split('\n').zip(source_lines(text)) {
-            let mistake = |what: String| Mistake {
-                line: Some(line),
-                what,
-            };
+        let mut file = 0;
+        for (text_line, line) in s.split('\n').zip(source_lines(&source.text)) {
             let words: Vec<String> = text_line.split_whitespace().map(str::to_owned).collect();
             let Some((first, rest)) = words.split_first() else {
                 continue;
             };
+            let here = source.file_of(line);
+            if here != file {
+                file = here;
+                open = Open::Nothing;
+            }
             match first.as_str() {
                 "clear" => {
+                    if !rest.is_empty() {
+                        mistakes.add(line, || "error in clear: it takes no value".to_owned());
+                    }
                     d = Definitions::default();
                     open = Open::Nothing;
                 }
                 "def" => {
-                    let name = one(rest).map_err(|e| mistake(format!("error in def: {e}")))?;
-                    open = d.open(name, line)?;
+                    open = match one(rest) {
+                        Ok(name) => d.open(name, line)?,
+                        Err(e) => {
+                            mistakes.add(line, || format!("error in def: {e}"));
+                            Open::Mistaken
+                        }
+                    };
                 }
-                property => match open {
-                    Open::Nothing => {
-                        return Err(mistake(format!("{property} is before the first def")));
-                    }
-                    Open::Parameters => d
-                        .parameters
-                        .set(property, rest)
-                        .map_err(|e| mistake(format!("error in parameters.{property}: {e}")))?,
-                    Open::Class(i) => {
-                        let resource_types = d.parameters.resource_types;
-                        if let Some(class) = d.classes.get_mut(i) {
-                            class.set(Property {
-                                name: property.to_owned(),
-                                words: rest.to_vec(),
-                                line,
-                                resource_types,
-                            })?;
+                property => {
+                    let class = match open {
+                        Open::Class(i) => d.classes.get(i),
+                        Open::Parameters => Some(&d.given),
+                        Open::Nothing | Open::Mistaken => None,
+                    };
+                    let new = Property {
+                        class: class.map(|c| c.name.clone()).unwrap_or_default(),
+                        name: property.to_owned(),
+                        words: rest.to_vec(),
+                        line,
+                        resource_types: d.parameters.resource_types,
+                    };
+                    match open {
+                        Open::Mistaken => {}
+                        Open::Nothing => {
+                            mistakes.add(line, || format!("{property} is before the first def"));
+                            open = Open::Mistaken;
+                        }
+                        Open::Parameters => {
+                            let used = !d.classes.is_empty();
+                            if let Err(e) = d.parameters.set(property, rest, used) {
+                                new.mistake(&e, mistakes);
+                            }
+                            d.given.set(new, mistakes)?;
+                        }
+                        Open::Class(i) => {
+                            if let Some(class) = d.classes.get_mut(i) {
+                                class.set(new, mistakes)?;
+                            }
                         }
                     }
-                },
+                }
             }
         }
         d.check_inheritance()?;
-        d.check_parents()?;
+        d.check_parents(mistakes);
         Ok(d)
     }
 
-    fn open(&mut self, name: &str, line: usize) -> Result<Open, Mistake> {
+    fn open(&mut self, name: &str, line: usize) -> Result<Open, String> {
         if name == "parameters" {
+            self.given.name = name.to_owned();
+            self.given.line = line;
             return Ok(Open::Parameters);
         }
         if let Some(i) = self.index(name) {
@@ -201,7 +267,7 @@ impl Definitions {
             return Ok(Open::Class(i));
         }
         if self.classes.len() >= MAX_DEFINITIONS {
-            return Err(format!("more than {MAX_DEFINITIONS} classes").into());
+            return Err(format!("more than {MAX_DEFINITIONS} classes"));
         }
         self.classes.push(Definition {
             name: name.to_owned(),
@@ -224,15 +290,19 @@ impl Definitions {
         let mut total: usize = 0;
         let by_name: BTreeMap<&str, &Definition> =
             self.classes.iter().map(|c| (c.name.as_str(), c)).collect();
+        // Of every class first: the search below follows them all.
+        for class in &self.classes {
+            let parents = class.words("is_a").len();
+            if parents > MAX_PARENTS {
+                let name = &class.name;
+                return Err(format!(
+                    "{name} has {parents} parents, more than {MAX_PARENTS}"
+                ));
+            }
+        }
         for class in &self.classes {
             let name = &class.name;
             let mut queue: Vec<&String> = class.words("is_a").iter().collect();
-            if queue.len() > MAX_PARENTS {
-                return Err(format!(
-                    "{name} has {} parents, more than {MAX_PARENTS}",
-                    queue.len()
-                ));
-            }
             let mut ancestors = BTreeSet::new();
             let mut properties = class.properties.len();
             let mut next = 0;
@@ -265,18 +335,17 @@ impl Definitions {
         Ok(())
     }
 
-    /// Refuses a parent that the rules lack.
-    fn check_parents(&self) -> Result<(), Mistake> {
+    /// Adds each parent that the rules lack.
+    fn check_parents(&self, mistakes: &mut Mistakes) {
         let names: BTreeSet<&str> = self.classes.iter().map(|c| c.name.as_str()).collect();
         for class in &self.classes {
             let Some(is_a) = class.property("is_a") else {
                 continue;
             };
             if let Some(p) = is_a.words.iter().find(|p| !names.contains(p.as_str())) {
-                return Err(class.mistake(is_a, &format!("{p} doesn't exist")));
+                is_a.mistake(&format!("{p} doesn't exist"), mistakes);
             }
         }
-        Ok(())
     }
 
     /// Copies to each class the properties of its parents it does not have,
@@ -311,7 +380,7 @@ impl Definitions {
                     }
                     for p in &parent.properties {
                         if has.insert(p.name.clone()) {
-                            child.properties.push(p.clone());
+                            child.properties.push(Rc::clone(p));
                             modified = true;
                         }
                     }

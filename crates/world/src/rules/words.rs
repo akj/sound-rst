@@ -2,18 +2,17 @@
 //! with them, to be put after the place and the name of the property.
 
 use crate::defs::bounded;
-use crate::nofloat::{py_int, to_int};
+use crate::nofloat::{PRECISION, py_int, to_int};
+
+/// `inf`, or `anywhere` for a range.
+pub(super) const INFINITE: i64 = 2_147_483 * PRECISION;
 
 /// The only word of a property that takes one.
 pub(super) fn one(words: &[String]) -> Result<&str, String> {
     match words {
         [w] => Ok(w),
         [] => Err("a value is missing".to_owned()),
-        _ => Err(format!(
-            "{} is {} values, not one",
-            words.join(" "),
-            words.len()
-        )),
+        _ => Err(format!("it takes one value, not {}", words.len())),
     }
 }
 
@@ -23,16 +22,20 @@ pub(super) fn whole(w: &str) -> Result<i64, String> {
     bounded(n).ok_or_else(|| format!("{w} is too large"))
 }
 
-/// A decimal, multiplied by [`crate::nofloat::PRECISION`], within
-/// [`crate::defs::MAX_NUMBER`].
+/// A decimal, multiplied by [`PRECISION`], within
+/// [`crate::defs::MAX_NUMBER`]. `inf` is the largest whole number of one.
 pub(super) fn decimal(w: &str) -> Result<i64, String> {
+    if w == "inf" {
+        return Ok(INFINITE);
+    }
     let n = to_int(w).map_err(|_| format!("{w} is not a number"))?;
     bounded(n).ok_or_else(|| format!("{w} is too large"))
 }
 
-/// `n`, read from `w`, if it is not negative.
+/// `n`, read from `w`, if `w` is not below 0. A decimal just below 0 is
+/// read as 0, so the sign counts too.
 pub(super) fn not_negative(w: &str, n: i64) -> Result<i64, String> {
-    if n < 0 {
+    if n < 0 || w.starts_with('-') {
         return Err(format!("{w} is below 0"));
     }
     Ok(n)

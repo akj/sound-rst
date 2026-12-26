@@ -54,11 +54,10 @@ const PROPERTIES: &[Property] = properties![
         "corpse": Whole, "damage": Decimal, "damage_radius": Decimal, "damage_vs": Words,
         "decay": Decimal, "food_provided": Whole, "harm_target_type": Words,
         "heal_level": Whole, "hp_max": Decimal, "hp_regen": Decimal, "is_a": Words,
-        "is_a_building": Whole, "is_a_gate": Whole, "is_a_unit": Whole,
-        "is_ballistic": Whole, "is_buildable_anywhere": Whole, "mana_max": Decimal,
+        "is_a_gate": Whole, "is_ballistic": Whole, "is_buildable_anywhere": Whole, "mana_max": Decimal,
         "mana_regen": Decimal, "mana_start": Decimal, "minimal_range": Decimal,
         "presence": Whole, "provides_survival": Whole, "range": Decimal,
-        "special_range": Words, "splash": Whole, "storable_resource_types": Words,
+        "special_range": Words, "splash": Words, "storable_resource_types": Words,
         "storage_bonus": Words, "target_types": Words,
     ],
     &[Building] => ["is_buildable_near_water_only": Whole, "is_buildable_on_exits_only": Whole],
@@ -88,9 +87,14 @@ pub(super) fn written(name: &str) -> Option<Written> {
     property(name).map(|p| p.written)
 }
 
+/// The base classes that have the property called `name`.
+pub(super) fn holders(name: &str) -> &'static [BaseClass] {
+    property(name).map_or(&[], |p| p.held_by)
+}
+
 /// Whether types of `base` have the property called `name`.
 pub(super) fn is_held_by(name: &str, base: BaseClass) -> bool {
-    property(name).is_some_and(|p| p.held_by.contains(&base))
+    holders(name).contains(&base)
 }
 
 #[cfg(test)]
