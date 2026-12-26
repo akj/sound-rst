@@ -372,8 +372,7 @@ pub fn keep(parts: &Msg, sounds: &Sounds) -> Vec<Kept> {
 }
 
 /// A message as texts and sounds, with neighbouring texts joined by a
-/// space. Texts that a sound separated stay separate even without the
-/// sounds.
+/// space. Texts that a sound separates stay separate.
 pub fn translate_and_collapse(parts: &[Kept], sounds: &Sounds, which: Parts) -> Vec<Spoken> {
     let mut result: Vec<Spoken> = Vec::new();
     let mut after_text = false;

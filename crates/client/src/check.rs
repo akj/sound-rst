@@ -407,8 +407,8 @@ fn recordings_in_the_title(res: &Resources, file: &str, words: &TitleWords) -> V
     of_the_package
         .map(|(line, word, _)| {
             format!(
-                "{file}, line {line}: the menu cannot play {word}: a recording of the package \
-                 is not loaded there, so write the title in words"
+                "{file}, line {line}: the menu cannot play {word}: a recording of the package, or \
+                 of a mod that it needs, is not loaded there, so write the title in words"
             )
         })
         .collect()

@@ -273,8 +273,8 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     assert_eq!(
         check(saga.to_str().unwrap()),
         "the campaign saga: 1 mistake.\n\
-         saga/campaign.txt, line 1: the menu cannot play song/saga: a recording of the package \
-         is not loaded there, so write the title in words\n"
+         saga/campaign.txt, line 1: the menu cannot play song/saga: a recording of the package, \
+         or of a mod that it needs, is not loaded there, so write the title in words\n"
     );
     let isle = dir.path().join("isle");
     write(
@@ -291,7 +291,7 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     assert_eq!(
         check(isle.to_str().unwrap()),
         "the map isle: 1 mistake.\n\
-         map isle, line 5: the menu cannot play song/saga: a recording of the package is not \
-         loaded there, so write the title in words\n"
+         map isle, line 5: the menu cannot play song/saga: a recording of the package, or of a \
+         mod that it needs, is not loaded there, so write the title in words\n"
     );
 }

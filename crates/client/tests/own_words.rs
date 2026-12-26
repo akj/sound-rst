@@ -17,7 +17,8 @@ use soundrts::session::Session;
 use soundrts::sound_cache::Spoken;
 use soundrts::testkit::{AudioEvent, FakeServer, Harness, Script, game_root, snapshot};
 use soundrts_protocol::{
-    ContentHash, LobbyChange, Login, RoomChange, RoomId, RoomState, RoomSummary, ServerMsg, Speed,
+    ContentHash, LobbyChange, Login, MapInfo, RoomChange, RoomId, RoomState, RoomSummary,
+    ServerMsg, Speed,
 };
 use soundrts_world::Skill;
 use soundrts_world::msg::{Msg, MsgPart};
@@ -53,6 +54,21 @@ fn zipped(files: &[(&str, &str)]) -> Vec<u8> {
         w.write_all(text.as_bytes()).unwrap();
     }
     w.finish().unwrap().into_inner()
+}
+
+/// Room 1 of Bob, on this map.
+fn room_on(map: MapInfo, content: &ContentHash) -> RoomState {
+    RoomState {
+        id: RoomId(1),
+        host: Login::new("bob").unwrap(),
+        map,
+        speed: Speed::Normal,
+        open: true,
+        content: content.clone(),
+        takes_watchers: true,
+        watchers: Vec::new(),
+        slots: Vec::new(),
+    }
 }
 
 fn named(words: &str) -> Msg {
@@ -217,17 +233,7 @@ fn a_room_says_the_title_of_a_map_from_a_server_which_replaces_no_word_of_the_ga
     let (server, conn) = FakeServer::new(h.clock.clone());
     let content = h.client.res.content_hash();
     let bob = Login::new("bob").unwrap();
-    let room = RoomState {
-        id: RoomId(1),
-        host: bob.clone(),
-        map: info,
-        speed: Speed::Normal,
-        open: true,
-        content: ContentHash::new(content.as_str()).unwrap(),
-        takes_watchers: true,
-        watchers: Vec::new(),
-        slots: Vec::new(),
-    };
+    let room = room_on(info, &content);
     let summary = RoomSummary {
         id: room.id,
         host: bob.clone(),
@@ -386,17 +392,7 @@ fn a_map_that_arrives_brings_the_words_of_its_title() {
     let mut h = Harness::new("en", Script::new().at(60.0).tap(Key::LShift));
     let (server, conn) = FakeServer::new(h.clock.clone());
     let content = h.client.res.content_hash();
-    let room = RoomState {
-        id: RoomId(1),
-        host: Login::new("bob").unwrap(),
-        map: map.info().unwrap(),
-        speed: Speed::Normal,
-        open: true,
-        content: ContentHash::new(content.as_str()).unwrap(),
-        takes_watchers: true,
-        watchers: Vec::new(),
-        slots: Vec::new(),
-    };
+    let room = room_on(map.info().unwrap(), &content);
     let change = RoomChange::Entered;
     server.at(10.0, ServerMsg::Room { change, room });
     let map = map.data().unwrap();
