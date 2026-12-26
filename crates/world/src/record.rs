@@ -358,8 +358,11 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// it, and gives each of `seats` what it was told, as
     /// [`Host::step_seats`] does. Once the record is over, nothing is run.
     pub fn step_seats(&mut self, seats: &[PlayerId]) -> Result<Vec<SeatTurn>, ReplayError> {
+        let before = self.turns_run();
         let turns = self.run_turn(seats)?;
-        self.copies.passed(self.turns_run(), &self.host.world);
+        if self.turns_run() > before {
+            self.copies.passed(self.turns_run(), &self.host.world);
+        }
         Ok(turns)
     }
 

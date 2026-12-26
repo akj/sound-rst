@@ -306,23 +306,46 @@ impl Hash for World {
 
 impl World {
     /// The bytes a clone of this world takes, at most or nearly: its
-    /// entities as stored, and the bytes that the hash of everything a
-    /// clone does not share takes in.
+    /// longest lists as stored, and the bytes that the hash of everything
+    /// a clone does not share takes in.
     pub(crate) fn copy_size(&self) -> u64 {
+        /// A list's pointer, length and capacity, and the least that is
+        /// allocated for what it holds.
+        const LIST: u64 = 24 + 32;
         #[derive(Default)]
         struct Count(u64);
         impl Hasher for Count {
             fn write(&mut self, bytes: &[u8]) {
                 self.0 = self.0.saturating_add(bytes.len() as u64);
             }
+            // A list or a map gives its length, and a string ends with this
+            // byte. Each has an allocation of its own.
+            fn write_usize(&mut self, _: usize) {
+                self.0 = self.0.saturating_add(LIST);
+            }
+            fn write_u8(&mut self, byte: u8) {
+                self.0 = self.0.saturating_add(if byte == 0xff { LIST } else { 1 });
+            }
+            // What kind an enum is, which is no length.
+            fn write_isize(&mut self, _: isize) {
+                self.0 = self.0.saturating_add(8);
+            }
             fn finish(&self) -> u64 {
                 self.0
             }
         }
-        let mut count = Count(size_of_val(self.entities.slots.as_slice()) as u64);
+        let lists = [
+            size_of_val(self.entities.slots.as_slice()),
+            size_of_val(self.squares.as_slice()),
+            size_of_val(self.players_arena.as_slice()),
+        ];
+        let mut count = Count(lists.iter().fold(0, |sum, &n| sum.saturating_add(n as u64)));
         self.hash(&mut count);
-        // What the hash of a world leaves out, and a long or hostile game
-        // can make large.
+        // What the hash of a world leaves out, and a large map, or a long
+        // or hostile game, can make large.
+        self.grid_names.hash(&mut count);
+        self.grid_xy.hash(&mut count);
+        self.square_by_obj.hash(&mut count);
         self.entities.index.hash(&mut count);
         self.harm_target_types.hash(&mut count);
         self.graphs.hash(&mut count);

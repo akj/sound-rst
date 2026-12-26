@@ -19,8 +19,8 @@ use crate::world::World;
 const FIRST_EVERY: u64 = 200;
 
 /// The most the copies of a game hold, in bytes as [`World::copy_size`]
-/// counts them, about twice what they do.
-const MAX_SIZE: u64 = 128 * 1024 * 1024;
+/// counts them: more than they really do, but for some very small worlds.
+const MAX_SIZE: u64 = 160 * 1024 * 1024;
 
 /// The game as it was after `turn` turns.
 struct Kept {
@@ -57,6 +57,9 @@ impl Copies {
             return;
         }
         let size = world.copy_size();
+        if size > self.max_size {
+            return;
+        }
         while self.size().saturating_add(size) > self.max_size {
             self.every = self.every.saturating_mul(2);
             let every = self.every;

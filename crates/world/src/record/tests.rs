@@ -491,6 +491,17 @@ fn a_replay_stops_when_asked_and_a_failure_is_an_error() {
 
 /// Bytes changed anywhere in a record: it reads, or it is refused; what
 /// reads replays, or is refused. Nothing panics.
+/// A stranger's record can be of no turns, on a map larger than all the
+/// copies may be: stepping it once hung.
+#[test]
+fn a_hostile_record_of_no_turns_on_too_large_a_map_is_over_at_once() {
+    let record = Host::new(&setup()).unwrap().record().clone();
+    let mut replayer = Replayer::new(&record).unwrap();
+    replayer.copies = Copies::holding(0);
+    assert!(replayer.step_seats(&[]).unwrap().is_empty());
+    assert!(replayer.is_over());
+}
+
 #[test]
 fn a_record_changed_anywhere_is_read_or_refused_without_a_panic() {
     let (host, _) = play(120);
