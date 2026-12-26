@@ -9,7 +9,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::abort::{Abort, Invariant, Res};
-use crate::entity::{EntityId, Names, Place, PlayerId, SquareId};
+use crate::entity::{EntityId, Names, PlayerId, SquareId};
 use crate::nofloat::int_distance;
 use crate::rules::AirGround;
 use crate::world::{INF, World};
@@ -21,7 +21,47 @@ pub enum Node {
     Exit(EntityId),
 }
 
-type Graph = BTreeMap<Node, Vec<(Node, i64)>>;
+/// A path graph. Its vertices are numbered from 0, so that a search keeps
+/// what it finds in flat lists: first every square of the map, in order,
+/// then the exits.
+#[derive(Clone, Debug, Default)]
+struct Graph {
+    nodes: Vec<Node>,
+    /// The number of each exit.
+    exits: BTreeMap<EntityId, usize>,
+    /// By number: the vertices a vertex leads to, and how far each is.
+    edges: Vec<Vec<(usize, i64)>>,
+}
+
+impl Graph {
+    /// A graph of squares, not linked yet.
+    fn of_squares(n: usize) -> Graph {
+        Graph {
+            nodes: (0..n as u32).map(|i| Node::Square(SquareId(i))).collect(),
+            exits: BTreeMap::new(),
+            edges: vec![Vec::new(); n],
+        }
+    }
+
+    /// The number of an exit, new or not.
+    fn add_exit(&mut self, e: EntityId) -> usize {
+        *self.exits.entry(e).or_insert_with(|| {
+            self.nodes.push(Node::Exit(e));
+            self.edges.push(Vec::new());
+            self.nodes.len() - 1
+        })
+    }
+
+    fn link(&mut self, from: usize, to: usize, len: i64) {
+        if let Some(edges) = self.edges.get_mut(from) {
+            edges.push((to, len));
+        }
+    }
+
+    fn edges_from(&self, n: usize) -> &[(usize, i64)] {
+        self.edges.get(n).map_or(&[], Vec::as_slice)
+    }
+}
 
 /// The path graphs of the three layers.
 #[derive(Clone, Debug, Default)]
@@ -83,12 +123,7 @@ impl Names for Graphs {
     fn names(&self, f: &mut impl FnMut(EntityId)) {
         let Graphs { ground, air, water } = self;
         for g in [ground, air, water] {
-            for (node, edges) in g {
-                node.names(f);
-                for (n, _) in edges {
-                    n.names(f);
-                }
-            }
+            g.nodes.iter().for_each(|n| n.names(f));
         }
     }
 }
@@ -116,24 +151,19 @@ pub(crate) enum Viewer {
 
 impl World {
     pub(crate) fn create_graphs(&mut self) {
-        let mut ground = Graph::new();
-        for s in 0..self.squares.len() {
-            let exits = self.squares[s].exits.clone();
-            for &e in &exits {
-                let (ex, ey) = (self.e(e).x, self.e(e).y);
-                let mut edges = Vec::new();
-                for &f in &exits {
-                    if f != e {
-                        edges.push((
-                            Node::Exit(f),
-                            int_distance(ex, ey, self.e(f).x, self.e(f).y),
-                        ));
-                    }
+        let mut ground = Graph::of_squares(self.squares.len());
+        for sq in &self.squares {
+            for &e in &sq.exits {
+                let from = ground.add_exit(e);
+                for &f in sq.exits.iter().filter(|&&f| f != e) {
+                    let (a, b) = (self.e(e), self.e(f));
+                    let to = ground.add_exit(f);
+                    ground.link(from, to, int_distance(a.x, a.y, b.x, b.y));
                 }
                 if let Some(os) = self.exit_other_side(e) {
-                    edges.push((Node::Exit(os), 0));
+                    let to = ground.add_exit(os);
+                    ground.link(from, to, 0);
                 }
-                ground.insert(Node::Exit(e), edges);
             }
         }
         let air = self.layer_graph(|sq| sq.is_air);
@@ -142,24 +172,20 @@ impl World {
     }
 
     fn layer_graph(&self, open: impl Fn(&crate::square::Square) -> bool) -> Graph {
-        let mut g = Graph::new();
-        for (i, z) in self.squares.iter().enumerate() {
-            let mut edges = Vec::new();
-            if open(z) {
-                // Some diagonals are missing next to a closed square.
-                let n = if z.strict_neighbors.iter().any(|&s| !open(self.square(s))) {
-                    &z.strict_neighbors
-                } else {
-                    &z.neighbors
-                };
-                for &z2 in n {
-                    let s2 = self.square(z2);
-                    if open(s2) {
-                        edges.push((Node::Square(z2), int_distance(z.x, z.y, s2.x, s2.y)));
-                    }
+        let mut g = Graph::of_squares(self.squares.len());
+        for (i, z) in self.squares.iter().enumerate().filter(|(_, z)| open(z)) {
+            // Some diagonals are missing next to a closed square.
+            let n = if z.strict_neighbors.iter().any(|&s| !open(self.square(s))) {
+                &z.strict_neighbors
+            } else {
+                &z.neighbors
+            };
+            for &z2 in n {
+                let s2 = self.square(z2);
+                if open(s2) {
+                    g.link(i, z2.0 as usize, int_distance(z.x, z.y, s2.x, s2.y));
                 }
             }
-            g.insert(Node::Square(SquareId(i as u32)), edges);
         }
         g
     }
@@ -170,21 +196,10 @@ impl World {
     }
 
     /// The blockers of both sides of an exit.
-    pub(crate) fn exit_blockers(&self, e: EntityId) -> Vec<EntityId> {
-        let mut b = self
-            .e(e)
-            .exit()
-            .map(|x| x.blockers.clone())
-            .unwrap_or_default();
-        if let Some(os) = self.exit_other_side(e) {
-            b.extend(
-                self.e(os)
-                    .exit()
-                    .map(|x| x.blockers.clone())
-                    .unwrap_or_default(),
-            );
-        }
-        b
+    pub(crate) fn exit_blockers(&self, e: EntityId) -> impl Iterator<Item = EntityId> {
+        let side = |e: EntityId| self.e(e).exit().map_or(&[][..], |x| &x.blockers);
+        let other = self.exit_other_side(e).map_or(&[][..], side);
+        side(e).iter().chain(other).copied()
     }
 
     /// `Exit.is_blocked`: a dense forest, or a blocker that is not a gate or
@@ -225,13 +240,11 @@ impl World {
         }
     }
 
-    fn node_xy_id(&self, n: Node) -> (i64, i64, i64) {
+    /// The id that orders two vertices at the same distance.
+    fn node_id(&self, n: Node) -> u32 {
         match n {
-            Node::Square(s) => {
-                let sq = self.square(s);
-                (sq.x, sq.y, i64::from(sq.id))
-            }
-            Node::Exit(e) => (self.e(e).x, self.e(e).y, i64::from(e.0)),
+            Node::Square(s) => self.square(s).id,
+            Node::Exit(e) => e.0,
         }
     }
 
@@ -351,45 +364,15 @@ impl World {
             .is_some_and(|x| x.is_blocked_by_forests)
     }
 
-    /// The neighbors of a vertex, with the start and the destination
-    /// squares linked to their exits on the ground layer.
-    fn neighbors_of(&self, n: Node, plane: AirGround, ends: [SquareId; 2]) -> Vec<(Node, i64)> {
-        let mut out = Vec::new();
-        if plane == AirGround::Ground {
-            if let Node::Square(s) = n {
-                if ends.contains(&s) {
-                    let sq = self.square(s);
-                    for &e in &sq.exits {
-                        out.push((
-                            Node::Exit(e),
-                            int_distance(sq.x, sq.y, self.e(e).x, self.e(e).y),
-                        ));
-                    }
-                }
-                return out;
-            }
-            if let Some(edges) = self.graph(plane).get(&n) {
-                out.extend_from_slice(edges);
-            }
-            if let Node::Exit(e) = n
-                && let Some(Place::Square(s)) = self.e(e).place
-            {
-                for end in ends {
-                    if end == s && self.square(end).exits.contains(&e) {
-                        let sq = self.square(end);
-                        out.push((
-                            Node::Square(end),
-                            int_distance(sq.x, sq.y, self.e(e).x, self.e(e).y),
-                        ));
-                    }
-                }
-            }
-            return out;
-        }
-        if let Some(edges) = self.graph(plane).get(&n) {
-            out.extend_from_slice(edges);
-        }
-        out
+    /// The exits of a square, by number, and how far each is from its
+    /// center: on the ground, the graph links no square.
+    fn ways_out(&self, s: SquareId, graph: &Graph) -> Vec<(usize, i64)> {
+        let sq = self.square(s);
+        let exits = sq.exits.iter().filter_map(|e| {
+            let x = self.e(*e);
+            Some((*graph.exits.get(e)?, int_distance(sq.x, sq.y, x.x, x.y)))
+        });
+        exits.collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -410,79 +393,99 @@ impl World {
                 PathResult::Next(None, 0)
             });
         }
-        let ends = [start, dest];
-        let start_n = Node::Square(start);
-        let end_n = Node::Square(dest);
-        // Priorities are (distance, id); the start has (0,), smaller than
-        // any (0, id). The id makes the result the same on any machine.
-        type Prio = (i64, Option<i64>);
-        let mut final_d: BTreeMap<Node, i64> = BTreeMap::new();
-        let mut pred: BTreeMap<Node, Node> = BTreeMap::new();
-        let mut queue: BTreeMap<Node, Prio> = BTreeMap::new();
-        let mut heap: BinaryHeap<Reverse<(Prio, Node)>> = BinaryHeap::new();
-        queue.insert(start_n, (0, None));
-        heap.push(Reverse(((0, None), start_n)));
-        while let Some(Reverse((prio, v))) = heap.pop() {
-            if queue.get(&v) != Some(&prio) {
+        let nowhere = if places {
+            PathResult::Places(Vec::new())
+        } else {
+            PathResult::Next(None, INF)
+        };
+        let is_closed = |n: Node| -> Res<bool> {
+            Ok(self.is_blocked_node(player, forests, n) || self.is_avoided(player, avoid, n)?)
+        };
+        if is_closed(Node::Square(start))? {
+            return Ok(nowhere);
+        }
+
+        /// What the search knows of a vertex.
+        #[derive(Clone)]
+        struct Reached {
+            /// The shortest distance yet.
+            distance: i64,
+            /// The vertex before it on the way of that distance.
+            from: usize,
+            /// No way is shorter.
+            is_final: bool,
+            /// Whether it is blocked or to avoid, once asked.
+            is_closed: Option<bool>,
+        }
+        let graph = self.graph(plane);
+        let mut reached = vec![
+            Reached {
+                distance: i64::MAX,
+                from: 0,
+                is_final: false,
+                is_closed: None,
+            };
+            graph.nodes.len()
+        ];
+        let (start_n, end_n) = (start.0 as usize, dest.0 as usize);
+        let (ways_out, ways_in) = if plane == AirGround::Ground {
+            (self.ways_out(start, graph), self.ways_out(dest, graph))
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        // By distance, then by id, which makes the result the same on any
+        // machine.
+        let mut heap = BinaryHeap::from([Reverse((0, 0, start_n))]);
+        while let Some(Reverse((d, _, v))) = heap.pop() {
+            let was_final = reached
+                .get_mut(v)
+                .map(|r| std::mem::replace(&mut r.is_final, true));
+            if was_final != Some(false) {
                 continue;
             }
-            let skip =
-                self.is_blocked_node(player, forests, v) || self.is_avoided(player, avoid, v)?;
-            if !skip {
-                final_d.insert(v, prio.0);
-                if v == end_n {
-                    break;
+            if v == end_n {
+                break;
+            }
+            let from_start = ways_out.iter().filter(|_| v == start_n).copied();
+            let to_end = ways_in.iter().filter(|w| w.0 == v).map(|w| (end_n, w.1));
+            let edges = graph.edges_from(v).iter().copied();
+            for (w, len) in edges.chain(from_start).chain(to_end) {
+                let (Some(r), Some(&node)) = (reached.get_mut(w), graph.nodes.get(w)) else {
+                    continue;
+                };
+                if r.is_final || d + len >= r.distance {
+                    continue;
                 }
-                for (w, len) in self.neighbors_of(v, plane, ends) {
-                    if self.is_blocked_node(player, forests, w)
-                        || self.is_avoided(player, avoid, w)?
-                    {
-                        continue;
-                    }
-                    let vw = prio.0 + len;
-                    if final_d.contains_key(&w) {
-                        continue;
-                    }
-                    let better = match queue.get(&w) {
-                        None => true,
-                        Some(q) => vw < q.0,
-                    };
-                    if better {
-                        let p = (vw, Some(self.node_xy_id(w).2));
-                        queue.insert(w, p);
-                        heap.push(Reverse((p, w)));
-                        pred.insert(w, v);
-                    }
+                let is_closed = match r.is_closed {
+                    Some(c) => c,
+                    None => *r.is_closed.insert(is_closed(node)?),
+                };
+                if !is_closed {
+                    r.distance = d + len;
+                    r.from = v;
+                    heap.push(Reverse((d + len, self.node_id(node), w)));
                 }
             }
-            queue.remove(&v);
         }
-        // The destination is reached when it has a distance. A node to avoid
-        // or blocked is never given one, nor a predecessor.
-        let Some(&d) = final_d.get(&end_n) else {
-            return Ok(if places {
-                PathResult::Places(Vec::new())
-            } else {
-                PathResult::Next(None, INF)
-            });
+        // A vertex blocked or to avoid is never reached.
+        let Some(end) = reached.get(end_n).filter(|r| r.is_final) else {
+            return Ok(nowhere);
         };
         let mut path = vec![end_n];
-        let mut cur = end_n;
-        while cur != start_n {
-            cur = pred[&cur];
-            path.push(cur);
+        let mut from = end.from;
+        while let Some(r) = reached.get(from).filter(|_| from != start_n) {
+            path.push(from);
+            from = r.from;
         }
-        path.reverse();
+        // After the start, from the first step to the destination.
+        let mut path = path.iter().rev().filter_map(|&n| graph.nodes.get(n));
         if places {
-            let squares = path
-                .iter()
-                .filter_map(|n| match n {
-                    Node::Exit(e) => self.e(*e).square(),
-                    Node::Square(_) => None,
-                })
-                .collect();
-            return Ok(PathResult::Places(squares));
+            let squares = path.filter_map(|n| match n {
+                Node::Exit(e) => self.e(*e).square(),
+                Node::Square(_) => None,
+            });
+            return Ok(PathResult::Places(squares.collect()));
         }
-        Ok(PathResult::Next(Some(path[1]), d))
+        Ok(PathResult::Next(path.next().copied(), end.distance))
     }
 }

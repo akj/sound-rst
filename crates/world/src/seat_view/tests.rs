@@ -60,10 +60,7 @@ fn square_of(w: &World, id: EntityId) -> SquareId {
 
 /// Makes `p` remember an entity as it is now.
 pub(crate) fn remember(w: &mut World, p: PlayerId, id: EntityId) {
-    let r = Remembrance {
-        time_stamp: w.time,
-        snapshot: Arc::new(w.entity(id).unwrap().clone()),
-    };
+    let r = Remembrance::new(w.time, Arc::new(w.entity(id).unwrap().clone()));
     w.player_mut(p).memory.insert(id, r);
 }
 

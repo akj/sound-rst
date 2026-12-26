@@ -742,7 +742,7 @@ impl OrderKind {
         }
     }
 
-    fn aim_mut(&mut self) -> Option<&mut Aim> {
+    pub(crate) fn aim_mut(&mut self) -> Option<&mut Aim> {
         match self {
             OrderKind::Go { aim, .. }
             | OrderKind::Attack { aim }
