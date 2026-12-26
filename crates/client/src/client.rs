@@ -146,16 +146,15 @@ pub fn open_resources(
 ) -> Resources {
     let packages = &params.packages;
     let package_paths = paths.package_paths(&packages.base, &packages.additional);
-    let mut res = Resources::new(
+    Resources::new(
         package_paths,
         paths.user.clone(),
+        mods,
+        soundpacks,
         preferred_language,
         params,
         log.clone(),
-    );
-    res.set_mods(mods);
-    res.set_soundpacks(soundpacks);
-    res
+    )
 }
 
 impl Client {
