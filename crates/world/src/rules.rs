@@ -590,6 +590,8 @@ pub struct Faction {
     /// What it calls a word that names no type: a computer player's
     /// script, or a [`Role`] the rules lack.
     words: BTreeMap<String, String>,
+    /// Where each of them is.
+    places: BTreeMap<String, String>,
 }
 
 /// A type the simulation itself names. A computer player trains the
@@ -747,6 +749,7 @@ impl Rules {
             .cloned()
             .collect();
         let read = Reading {
+            source,
             parameters: &parameters,
             names: &names,
             by_name: &by_name,
@@ -1225,6 +1228,7 @@ enum Word<'a> {
 
 /// What the properties of a class are read with.
 struct Reading<'a> {
+    source: &'a Source,
     parameters: &'a Parameters,
     names: &'a Names,
     by_name: &'a BTreeMap<&'a String, (&'a Definition, Kind)>,
@@ -1262,6 +1266,8 @@ impl Reading<'_> {
                 }
                 Word::Other(own) => {
                     faction.words.insert(p.name.clone(), own.to_owned());
+                    let place = self.source.place(p.line);
+                    faction.places.insert(p.name.clone(), place);
                 }
             });
             if let Err(e) = read {
@@ -1718,9 +1724,10 @@ impl AiScripts {
             });
             for (word, own) in scripts {
                 if let Some(missing) = [word, own].into_iter().find(|n| self.get(n).is_none()) {
+                    let place = faction.places.get(word).map_or("", String::as_str);
                     let faction = &faction.name;
                     mistakes.push(format!(
-                        "in the faction {faction}, \"{word} {own}\": ai.txt has no script {missing}"
+                        "{place}: error in {faction}.{word}: ai.txt has no script {missing}"
                     ));
                 }
             }
@@ -1730,6 +1737,12 @@ impl AiScripts {
 
     fn read(&mut self, source: &Source) -> Result<(), String> {
         let s = preprocess_within_limits(&source.text)?;
+        for &line in &source.unfinished {
+            let place = source.place(line);
+            self.warnings.push(format!(
+                "{place}: a backslash ends the last line of the file"
+            ));
+        }
         let mut scripts: Vec<(String, Vec<Line>)> = Vec::new();
         let mut name: Option<String> = None;
         for (line, number) in s.split('\n').zip(source_lines(&source.text)) {

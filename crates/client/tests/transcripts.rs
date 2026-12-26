@@ -342,7 +342,7 @@ impl Replay {
             self.step_sounds.push(line);
         }
         // Synced before every sleep, so an error is logged at this time.
-        for e in self.log.take_errors() {
+        for e in self.log.take_kept() {
             self.emit(format!("exception {}", e.replace('\n', " ")));
         }
     }

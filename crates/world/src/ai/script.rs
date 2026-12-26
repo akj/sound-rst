@@ -313,8 +313,7 @@ mod tests {
         assert_eq!(
             with_layer("single/orc"),
             [
-                "in the faction orc_faction, \"aggressive orc_aggressive\": ai.txt has no script \
-                 orc_aggressive"
+                "text 2, line 13: error in orc_faction.aggressive: ai.txt has no script orc_aggressive"
             ]
         );
         let jl4 = "original/soundrts/tests/res/multi/jl4";

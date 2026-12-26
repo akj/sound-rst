@@ -458,11 +458,12 @@ impl Package {
     /// requires.
     pub fn into_mod(self, name: &str) -> Package {
         let mut package = self.with_name(name);
-        if let Some(s) = package.read_text("mod.txt")
-            && let Some(rest) = s.strip_prefix("mods ")
+        if package.isfile("mod.txt")
+            && let Some(text) = package.read_text("mod.txt")
+            && let Some(mods) = text.lines().next().and_then(|l| l.strip_prefix("mods "))
         {
-            // The line end stays on the last name, as it did upstream.
-            package.required_mods = rest.split(',').map(str::to_owned).collect();
+            let mods = mods.split(',').map(str::trim).filter(|m| !m.is_empty());
+            package.required_mods = mods.map(str::to_owned).collect();
         }
         package
     }

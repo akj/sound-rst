@@ -167,7 +167,7 @@ impl Map {
     fn from_package(package: Package, name: String) -> std::io::Result<Map> {
         let resources = package.with_name(&name);
         let definition = resources.read_text("map.txt").ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, format!("{name}: map.txt"))
+            std::io::Error::new(std::io::ErrorKind::NotFound, "it holds no map.txt")
         })?;
         Ok(Self::from_definition(definition, name, Some(resources)))
     }

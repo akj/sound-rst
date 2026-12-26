@@ -262,7 +262,7 @@ To hear every mistake in your files at once, without starting a game, run this c
 soundrts --check <package>
 ```
 
-`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line:
+`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a soundpack, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line:
 
 ```
 the mod orc: 2 mistakes.
@@ -270,7 +270,15 @@ orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
 orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
 ```
 
-The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words in every language. For a map, and for each mission of a campaign, it also builds the map, and gives the first mistake that keeps the map from loading. If your package needs a mod that it does not name in its `mod.txt`, add the mod: `soundrts --mods crazymod --check mymap.txt`. The units and the scripts that the computer players and the factions name are checked only once the rules have no mistake, so run the command again after you correct them.
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built 20 times.
+
+Three things need a second run after you correct what you heard:
+
+- The names that the computer players and the factions use are checked only once the rules have no mistake.
+- Maps are not built with rules that have a mistake. The last line then names them.
+- A map gives the first mistake that keeps it from loading.
+
+If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`.
 
 ### Import a mod or a map of the original
 

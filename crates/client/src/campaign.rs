@@ -54,6 +54,8 @@ pub struct Campaign {
     /// The mods the campaign switches to; `None` keeps the player's mods.
     pub mods: Option<String>,
     pub chapters: Vec<Chapter>,
+    /// Why the chapters end before the files do, if they do.
+    pub lost: Option<String>,
 }
 
 /// The words after `keyword` on a line made only of `allowed` characters.
@@ -108,18 +110,31 @@ impl Campaign {
             title,
             mods,
             chapters: Vec::new(),
+            lost: None,
         };
-        campaign.chapters = campaign.read_chapters();
+        (campaign.chapters, campaign.lost) = campaign.read_chapters();
         campaign
     }
 
-    fn read_chapters(&self) -> Vec<Chapter> {
+    /// The chapters from 0 to the last before a number without a file, or a
+    /// file that is no map, and then why it is the last.
+    fn read_chapters(&self) -> (Vec<Chapter>, Option<String>) {
         let mut chapters = Vec::new();
-        for number in 0.. {
+        let mut lost = None;
+        let name = &self.name;
+        for number in 0_i64.. {
             let mut filename = format!("{number}.txt");
             if !self.resources.isfile(&filename) {
                 filename = format!("{number}.zip");
                 if !self.resources.isfile(&filename) {
+                    let later = |f: &String| {
+                        let stem = f.strip_suffix(".txt").or_else(|| f.strip_suffix(".zip"))?;
+                        stem.parse::<i64>().ok().filter(|n| *n > number)
+                    };
+                    let later = self.resources.filenames().iter().filter_map(later).min();
+                    lost = later.map(|later| {
+                        format!("{name}: there is no chapter {number}, so chapter {later} is not in the campaign")
+                    });
                     break;
                 }
             }
@@ -142,11 +157,15 @@ impl Campaign {
                     });
                 }
                 _ => {
-                    let Ok(bytes) = self.resources.open_binary(&filename) else {
-                        break;
-                    };
-                    let Ok(mut map) = Map::from_bytes(bytes, &filename) else {
-                        break;
+                    let read = self.resources.open_binary(&filename);
+                    let mut map = match read.and_then(|bytes| Map::from_bytes(bytes, &filename)) {
+                        Ok(map) => map,
+                        Err(e) => {
+                            lost = Some(format!(
+                                "{name}/{filename}: {e}; it is not in the campaign, nor what comes after it"
+                            ));
+                            break;
+                        }
                     };
                     map.name = format!("{}/{number}", self.name);
                     chapters.push(Chapter::Mission {
@@ -156,7 +175,7 @@ impl Campaign {
                 }
             }
         }
-        chapters
+        (chapters, lost)
     }
 
     /// The name in `campaigns.ini`: the campaign's name with only letters,

@@ -86,25 +86,20 @@ impl Log {
         self.record("ERROR", &message);
     }
 
-    /// From now on, also keeps the error messages for [`Log::take_errors`].
+    /// From now on, also keeps the error messages for [`Log::take_kept`].
     pub fn keep_errors(&self) {
         self.lock().kept.get_or_insert_with(Vec::new);
     }
 
     /// From now on, also keeps the errors and the warnings for
-    /// [`Log::take_mistakes`].
+    /// [`Log::take_kept`].
     pub fn keep_mistakes(&self) {
         self.keep_errors();
         self.lock().warnings_too = true;
     }
 
-    /// The errors and the warnings kept since the last call, oldest first.
-    pub fn take_mistakes(&self) -> Vec<String> {
-        self.take_errors()
-    }
-
-    /// The error messages kept since the last call, oldest first.
-    pub fn take_errors(&self) -> Vec<String> {
+    /// The messages kept since the last call, oldest first.
+    pub fn take_kept(&self) -> Vec<String> {
         self.lock()
             .kept
             .as_mut()

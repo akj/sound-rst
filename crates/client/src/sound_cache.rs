@@ -81,13 +81,16 @@ pub fn read_language_file(text: &str) -> Result<Vec<(&str, &str)>, String> {
             text.len()
         ));
     }
-    let mut phrases = Vec::new();
-    for (i, line) in text.split('\n').enumerate() {
-        let at = |what: &str| format!("line {}: {what}", i.saturating_add(1));
-        let line = line.trim_end_matches('\r');
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
+    language_lines(text).collect()
+}
+
+/// Each phrase of a language file, or what is wrong with its line.
+pub fn language_lines(text: &str) -> impl Iterator<Item = Result<(&str, &str), String>> {
+    let lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
+    let lines = (1_usize..).zip(lines);
+    let lines = lines.filter(|(_, line)| !line.trim().is_empty() && !line.starts_with('#'));
+    lines.map(|(number, line)| {
+        let at = |what: &str| format!("line {number}: {what}");
         let (name, words) = line
             .split_once('=')
             .ok_or_else(|| at("not 'name = words'"))?;
@@ -98,13 +101,12 @@ pub fn read_language_file(text: &str) -> Result<Vec<(&str, &str)>, String> {
         if words.is_empty() {
             return Err(at("no words after '='"));
         }
-        phrases.push((name, words));
-    }
-    Ok(phrases)
+        Ok((name, words))
+    })
 }
 
 /// The recordings under `sounds/` of a layer, by name.
-fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
+pub(crate) fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for path in package.relative_paths_of_files_in_subtree(dir) {
         let name = path
@@ -168,7 +170,7 @@ impl SoundCache {
             for (name, path) in recordings(package, dir) {
                 if cache.txt.contains_key(&name) {
                     cache.log.warning(format!(
-                        "{}/{path} is never played: {name} is also a phrase, and its words are said",
+                        "{}/{path} is not played in a language that has words for {name}: they are said",
                         package.name
                     ));
                 } else {
@@ -459,7 +461,7 @@ mod tests {
         );
         assert_eq!(said(&mut cache, name("knight")), None);
         assert_eq!(
-            log.take_errors(),
+            log.take_kept(),
             ["a map/text/en.txt is refused: line 2: not 'name = words'"]
         );
     }
