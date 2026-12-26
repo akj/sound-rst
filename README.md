@@ -248,6 +248,8 @@ The game checks the names when it loads the files:
   - A faction's unit or building that does not exist.
   - A definition with properties but no `class`, unless another one names it in `is_a`. This is usually a typing mistake in the name of the unit to change.
 
+  The name of a terrain in `speed_on_terrain` is not checked, because the maps name the terrains.
+
 Each package's names are its own. A mod that you install can give other words, or another recording, for a name of the game. A map that came from a server can only add names: see [Play with others](#play-with-others).
 
 The mods that come with the game are in the folder `data\mods` next to the program, which is not the data folder. A mod of the same name in the `mods` folder of your settings folder takes the place of the one that comes with the game.

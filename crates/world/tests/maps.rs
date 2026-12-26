@@ -55,6 +55,33 @@ fn the_rules_of_the_original_and_its_mods_load() {
     }
 }
 
+/// A mod gives a class of the game another kind, or derives a class of its
+/// own from one: when that is a mistake, it is told in the mod's file, not
+/// in the game's, which is right.
+#[test]
+fn a_mistake_of_a_mod_is_never_told_in_a_file_of_the_game() {
+    let base = common::read("res/rules.txt");
+    let game = Rules::load(&[&base]).unwrap();
+    let kinds = [
+        "worker", "soldier", "building", "effect", "deposit", "upgrade", "ability", "faction",
+    ];
+    let mut refused = 0;
+    for name in game.classnames() {
+        for kind in kinds {
+            for layer in [
+                format!("def {name}\nclass {kind}\n"),
+                format!("def new\nclass {kind}\nis_a {name}\n"),
+            ] {
+                if let Err(e) = Rules::load(&[&base, &layer]) {
+                    refused += 1;
+                    assert!(e.contains("text 2, line "), "{layer}{e}");
+                }
+            }
+        }
+    }
+    assert!(refused > 500, "{refused}");
+}
+
 fn multiplayer_maps() -> Vec<String> {
     maps_in("res/multi")
         .into_iter()

@@ -68,21 +68,29 @@ pub(crate) struct Source {
     pub unfinished: Vec<usize>,
 }
 
-/// Takes off the backslash that ends the last of `lines`, comments and blank
-/// lines aside, and adds the line's number to `unfinished`.
-fn finish(lines: &mut [String], unfinished: &mut Vec<usize>) {
+/// Takes off the backslash that ends the last line of the last of `files`,
+/// comments and blank lines aside, and adds the line to `unfinished`.
+fn finish(lines: &mut [String], files: &[File], unfinished: &mut Vec<usize>) {
+    let above = files.last().map_or(0, |f| f.above);
     let code = |line: &str| {
         line.split_once(';')
             .map_or(line.len(), |(code, _)| code.len())
     };
-    let last = lines.iter_mut().enumerate().rev();
-    let mut last = last.map(|(i, line)| (i, code(line), line));
-    let last = last.find(|(_, end, line)| line.get(..*end).is_some_and(|c| !c.trim().is_empty()));
-    if let Some((i, end, line)) = last
-        && let Some(whole) = line.get(..end).and_then(joined)
-    {
-        *line = whole.to_owned();
-        unfinished.push(i.saturating_add(1));
+    let of_the_file = lines.iter_mut().enumerate().skip(above).rev();
+    let mut of_the_file = of_the_file.map(|(i, line)| (i, code(line), line));
+    let last = of_the_file.find(|(_, end, line)| {
+        let code = line.get(..*end).unwrap_or_default();
+        !code.trim().is_empty()
+    });
+    if let Some((i, end, line)) = last {
+        let mut whole = line.get(..end).unwrap_or_default();
+        while let Some(shorter) = joined(whole) {
+            whole = shorter;
+        }
+        if joined(line.get(..end).unwrap_or_default()).is_some() {
+            *line = whole.to_owned();
+            unfinished.push(i.saturating_add(1));
+        }
     }
 }
 
@@ -105,7 +113,7 @@ impl Source {
                 1 => String::new(),
                 _ => format!("text {}", i.saturating_add(1)),
             };
-            finish(&mut joined, &mut unfinished);
+            finish(&mut joined, &files, &mut unfinished);
             files.push(File {
                 name,
                 above: joined.len(),
@@ -113,7 +121,7 @@ impl Source {
             for line in text.as_ref().replace("\r\n", "\n").split(['\n', '\r']) {
                 let name = line.strip_prefix(FILE_LINE);
                 if name.is_some() {
-                    finish(&mut joined, &mut unfinished);
+                    finish(&mut joined, &files, &mut unfinished);
                 }
                 joined.push(line.to_owned());
                 if let Some(name) = name {
@@ -124,7 +132,7 @@ impl Source {
                 }
             }
         }
-        finish(&mut joined, &mut unfinished);
+        finish(&mut joined, &files, &mut unfinished);
         Source {
             text: joined.join("\n"),
             files,

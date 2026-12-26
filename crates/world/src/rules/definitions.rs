@@ -19,6 +19,9 @@ use crate::nofloat::PRECISION;
 pub(super) struct Mistakes {
     /// Under 0, a mistake of the text as a whole: it is over a limit.
     by_line: BTreeMap<usize, String>,
+    /// The first line that could not be read. It can make a line above it
+    /// name what now does not exist.
+    unread: Option<usize>,
 }
 
 impl Mistakes {
@@ -26,18 +29,43 @@ impl Mistakes {
         self.by_line.entry(line).or_insert_with(what);
     }
 
+    /// Adds a line that cannot be read: what it was to define is not known.
+    fn add_unread(&mut self, line: usize, what: impl FnOnce() -> String) {
+        self.unread = Some(self.unread.map_or(line, |first| first.min(line)));
+        self.add(line, what);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.by_line.is_empty()
     }
 
     /// Each mistake after its place in `source`, in the order of the text.
-    pub fn sentences(&self, source: &Source) -> impl Iterator<Item = String> {
-        self.by_line.iter().map(|(&line, what)| match line {
-            0 => what.clone(),
-            _ => format!("{}: {what}", source.place(line)),
-        })
+    pub fn sentences(&self, source: &Source) -> Vec<String> {
+        let all = self.by_line.iter();
+        all.map(|(&line, what)| sentence(source, line, what))
+            .collect()
+    }
+
+    /// The mistake to say when only one is: the first line that could not
+    /// be read, else the first of all.
+    pub fn first(&self, source: &Source) -> String {
+        let unread = self
+            .unread
+            .and_then(|line| self.by_line.get_key_value(&line));
+        let first = unread.or_else(|| self.by_line.first_key_value());
+        first.map_or_else(String::new, |(&line, what)| sentence(source, line, what))
     }
 }
+
+fn sentence(source: &Source, line: usize, what: &str) -> String {
+    match line {
+        0 => what.to_owned(),
+        _ => format!("{}: {what}", source.place(line)),
+    }
+}
+
+/// The properties of `parameters`.
+pub(super) const PARAMETERS: [&str; 2] = ["nb_of_resource_types", "minimal_damage"];
 
 /// What `parameters`, which is not a class, says.
 #[derive(Clone, Debug)]
@@ -56,9 +84,9 @@ impl Default for Parameters {
 }
 
 impl Parameters {
-    /// Sets what a line says. `used` is whether a class above it already
-    /// counts on the number of resource types.
-    fn set(&mut self, property: &str, words: &[String], used: bool) -> Result<(), String> {
+    /// Sets what a line says. `used` is how many resource types the classes
+    /// above it use.
+    fn set(&mut self, property: &str, words: &[String], used: usize) -> Result<(), String> {
         match property {
             "nb_of_resource_types" => {
                 let w = one(words)?;
@@ -66,10 +94,9 @@ impl Parameters {
                     .ok()
                     .filter(|n| (1..=MAX_NB_OF_RESOURCE_TYPES).contains(n))
                     .ok_or_else(|| format!("{w} is not from 1 to {MAX_NB_OF_RESOURCE_TYPES}"))?;
-                if used && n < self.resource_types {
-                    let before = self.resource_types;
+                if n < used {
                     return Err(format!(
-                        "{w} is less than the {before} that the rules above use"
+                        "{w} is less than the {used} that the rules above use"
                     ));
                 }
                 self.resource_types = n;
@@ -150,6 +177,17 @@ impl Definition {
 }
 
 impl Property {
+    /// Adds that the game has no property of its name. Perhaps it is a `def`
+    /// misspelt.
+    pub fn unknown(&self, mistakes: &mut Mistakes) {
+        mistakes.add_unread(self.line, || {
+            format!(
+                "error in {}.{}: the game has no such property",
+                self.class, self.name
+            )
+        });
+    }
+
     /// Adds that `what` is wrong with it.
     pub fn mistake(&self, what: &str, mistakes: &mut Mistakes) {
         mistakes.add(self.line, || {
@@ -187,13 +225,9 @@ impl Definitions {
         let mut d = Definitions::default();
         let mut open = Open::Nothing;
         let mut file = 0;
-        // Whether a class above counts on the number of resource types.
-        let mut used = false;
-        for &line in &source.unfinished {
-            mistakes.add(line, || {
-                "a backslash ends the last line of the file".to_owned()
-            });
-        }
+        // How many resource types the classes above use.
+        let mut used = 0;
+        let mut cleared_at = 0;
         for (text_line, line) in s.split('\n').zip(source_lines(&source.text)) {
             let words: Vec<String> = text_line.split_whitespace().map(str::to_owned).collect();
             let Some((first, rest)) = words.split_first() else {
@@ -205,25 +239,28 @@ impl Definitions {
                 open = Open::Nothing;
             }
             match first.as_str() {
+                // What is above it counts for nothing, and its mistakes too.
                 "clear" => {
+                    *mistakes = Mistakes::default();
+                    cleared_at = line;
                     if !rest.is_empty() {
                         mistakes.add(line, || "error in clear: it takes no value".to_owned());
                     }
                     d = Definitions::default();
-                    used = false;
+                    used = 0;
                     open = Open::Nothing;
                 }
                 "def" => {
                     open = match one(rest) {
                         Ok(name) if name.chars().count() > MAX_NAME_CHARS => {
-                            mistakes.add(line, || {
+                            mistakes.add_unread(line, || {
                                 format!("a name of more than {MAX_NAME_CHARS} characters")
                             });
                             Open::Mistaken
                         }
                         Ok(name) => d.open(name, line)?,
                         Err(e) => {
-                            mistakes.add(line, || format!("error in def: {e}"));
+                            mistakes.add_unread(line, || format!("error in def: {e}"));
                             Open::Mistaken
                         }
                     };
@@ -244,7 +281,8 @@ impl Definitions {
                     match open {
                         Open::Mistaken => {}
                         Open::Nothing => {
-                            mistakes.add(line, || format!("{property} is before the first def"));
+                            mistakes
+                                .add_unread(line, || format!("{property} is before the first def"));
                             open = Open::Mistaken;
                         }
                         Open::Parameters => {
@@ -254,13 +292,7 @@ impl Definitions {
                             d.given.set(new, mistakes)?;
                         }
                         Open::Class(i) => {
-                            used |= matches!(
-                                property,
-                                "cost"
-                                    | "storage_bonus"
-                                    | "storable_resource_types"
-                                    | "resource_type"
-                            );
+                            used = used.max(resource_types_used(property, rest));
                             if let Some(class) = d.classes.get_mut(i) {
                                 class.set(new, mistakes)?;
                             }
@@ -268,6 +300,11 @@ impl Definitions {
                     }
                 }
             }
+        }
+        for &line in source.unfinished.iter().filter(|&&l| l > cleared_at) {
+            mistakes.add_unread(line, || {
+                "a backslash ends the last line of the file".to_owned()
+            });
         }
         d.check_inheritance()?;
         d.check_parents(mistakes);
@@ -409,5 +446,19 @@ impl Definitions {
                 break;
             }
         }
+    }
+}
+
+/// How many resource types a property takes for granted: one for each
+/// amount, or all up to the one it names.
+fn resource_types_used(property: &str, words: &[String]) -> usize {
+    let numbers = words.iter().filter_map(|w| w.parse::<usize>().ok());
+    match property {
+        "cost" | "storage_bonus" => words.len().min(MAX_NB_OF_RESOURCE_TYPES),
+        "storable_resource_types" | "resource_type" => numbers
+            .max()
+            .map_or(0, |n| n.saturating_add(1))
+            .min(MAX_NB_OF_RESOURCE_TYPES),
+        _ => 0,
     }
 }

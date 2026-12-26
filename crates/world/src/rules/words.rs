@@ -18,7 +18,12 @@ pub(super) fn one(words: &[String]) -> Result<&str, String> {
 
 /// A whole number, within [`crate::defs::MAX_NUMBER`].
 pub(super) fn whole(w: &str) -> Result<i64, String> {
-    let n = py_int(w).map_err(|_| format!("{w} is not a whole number"))?;
+    let digits = w.strip_prefix(['-', '+']).unwrap_or(w);
+    let whole = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let n = py_int(w).map_err(|_| match whole {
+        true => format!("{w} is too large"),
+        false => format!("{w} is not a whole number"),
+    })?;
     bounded(n).ok_or_else(|| format!("{w} is too large"))
 }
 
@@ -37,13 +42,14 @@ pub(super) fn decimal(w: &str) -> Result<i64, String> {
 
 /// Whether `w` is a number, of any size.
 pub(super) fn is_number(w: &str) -> bool {
-    py_float(w).is_ok_and(f64::is_finite)
+    w.contains(|c: char| c.is_ascii_digit()) && py_float(w).is_ok()
 }
 
 /// `n`, read from `w`, if `w` is not below 0. A decimal just below 0 is
 /// read as 0, so its digits count too.
 pub(super) fn not_negative(w: &str, n: i64) -> Result<i64, String> {
-    if n < 0 || (w.starts_with('-') && w.contains(|c: char| matches!(c, '1'..='9'))) {
+    let digits = w.split(['e', 'E']).next().unwrap_or_default();
+    if n < 0 || (w.starts_with('-') && digits.contains(|c: char| matches!(c, '1'..='9'))) {
         return Err(format!("{w} is below 0"));
     }
     Ok(n)

@@ -32,7 +32,7 @@ mod words;
 
 pub use effect::{Effect, Summoned};
 
-use definitions::{Definition, Definitions, Mistakes, Parameters, Property};
+use definitions::{Definition, Definitions, Mistakes, PARAMETERS, Parameters, Property};
 use properties::Written;
 use words::{INFINITE, decimal, is_number, known, not_negative, one, unknown, whole};
 
@@ -82,7 +82,7 @@ fn replace_class_race(s: &str) -> String {
         }
         let trimmed = line.trim_start_matches([' ', '\t']);
         let replaced = trimmed.strip_prefix("class").and_then(|rest| {
-            let after_spaces = rest.trim_start_matches(' ');
+            let after_spaces = rest.trim_start_matches([' ', '\t']);
             if after_spaces.len() == rest.len() {
                 return None;
             }
@@ -703,11 +703,12 @@ impl Rules {
     ///
     /// Rules with a mistake are refused. So are rules over one of the
     /// limits ([`crate::defs::MAX_TEXT_BYTES`], [`MAX_DEFINITIONS`],
-    /// [`MAX_ANCESTORS`]...). The error is a sentence that gives the first
-    /// mistake of [`Rules::check`].
+    /// [`MAX_ANCESTORS`]...). The error is a sentence that gives one mistake
+    /// of [`Rules::check`]: the first line that cannot be read, else the
+    /// first of all.
     pub fn load<S: AsRef<str>>(texts: &[S]) -> Result<Rules, String> {
         Rules::read_all(texts).map_err(|(source, mistakes)| {
-            let first = mistakes.sentences(&source).next().unwrap_or_default();
+            let first = mistakes.first(&source);
             let first: String = first.chars().take(MAX_REFUSAL_CHARS).collect();
             format!("the rules are refused: {first}")
         })
@@ -718,7 +719,7 @@ impl Rules {
     /// their files ([`crate::defs::with_file_name`]), else the text's, or
     /// with several texts, its number too.
     pub fn check<S: AsRef<str>>(texts: &[S]) -> Result<Rules, Vec<String>> {
-        Rules::read_all(texts).map_err(|(source, mistakes)| mistakes.sentences(&source).collect())
+        Rules::read_all(texts).map_err(|(source, mistakes)| mistakes.sentences(&source))
     }
 
     fn read_all<S: AsRef<str>>(texts: &[S]) -> Result<Rules, (Source, Mistakes)> {
@@ -750,15 +751,19 @@ impl Rules {
             classes: definitions,
             ..
         } = definitions;
-        let kinds: Vec<Kind> = definitions.iter().map(|d| kind(d, mistakes)).collect();
-        check_use(&definitions, &kinds, mistakes);
+        let mut kinds: Vec<Kind> = definitions.iter().map(|d| kind(d, mistakes)).collect();
+        check_kinds(&definitions, &mut kinds, mistakes);
         let names = Names::new(&definitions, &kinds);
-        let of_factions: BTreeSet<&String> = definitions
-            .iter()
-            .zip(&kinds)
-            .filter(|(_, kind)| **kind == Kind::Faction)
-            .flat_map(|(d, _)| &d.ancestors)
-            .collect();
+        // What only factions derive from is read as one.
+        let ancestors_of = |of: fn(Kind) -> bool| -> BTreeSet<&String> {
+            let with_kind = definitions.iter().zip(&kinds);
+            with_kind
+                .filter(|(_, kind)| of(**kind))
+                .flat_map(|(d, _)| &d.ancestors)
+                .collect()
+        };
+        let of_types = ancestors_of(|kind| matches!(kind, Kind::Type(_)));
+        let of_factions = ancestors_of(|kind| kind == Kind::Faction);
         let mut types = Vec::new();
         let mut factions = Vec::new();
         let mut classes = Vec::new();
@@ -772,10 +777,22 @@ impl Rules {
                 }
                 Kind::Faction => factions.push(read_faction(d, &names, mistakes)),
                 // Read as what inherits it, for its mistakes alone.
-                Kind::Nothing if of_factions.contains(&d.name) => {
+                Kind::Nothing if of_factions.contains(&d.name) && !of_types.contains(&d.name) => {
                     read_faction(d, &names, mistakes);
                 }
-                Kind::Nothing => check_properties(d, &parameters, &names, mistakes),
+                // Its children may set again what it says.
+                Kind::Nothing => {
+                    for p in d.properties.iter().chain(&d.replaced) {
+                        if p.name == "class" {
+                            continue;
+                        }
+                        if properties::written(&p.name).is_none() {
+                            p.unknown(mistakes);
+                        } else if let Err(e) = check_property(p, &parameters, &names) {
+                            p.mistake(&e, mistakes);
+                        }
+                    }
+                }
                 Kind::Mistaken => {}
             }
             classes.push(Class {
@@ -786,6 +803,7 @@ impl Rules {
         let Names {
             types: by_name,
             classes: class_ids,
+            ..
         } = names;
         Ok(Rules {
             parameters,
@@ -973,21 +991,30 @@ enum Kind {
     /// It has no `class`: it only names what others derive from, and holds
     /// what they inherit.
     Nothing,
-    /// Its `class` is a mistake.
+    /// It would have one but for a mistake.
     Mistaken,
 }
 
 /// The kind the `class` of `d` gives it, its own or its parents'.
 fn kind(d: &Definition, mistakes: &mut Mistakes) -> Kind {
+    let mut was = None;
     for p in d.replaced.iter().filter(|p| p.name == "class") {
-        if let Err(e) = kind_of(&p.words) {
-            p.mistake(&e, mistakes);
+        match kind_of(&p.words) {
+            Ok(kind) => was = Some(kind),
+            Err(e) => p.mistake(&e, mistakes),
         }
     }
     let Some(p) = d.properties.iter().find(|p| p.name == "class") else {
         return Kind::Nothing;
     };
-    kind_of(&p.words).unwrap_or_else(|e| {
+    let kind = match (was, kind_of(&p.words)) {
+        // What names the unit would name a unit that does not exist.
+        (Some(Kind::Type(base)), Ok(Kind::Faction)) => {
+            Err(format!("{} cannot become a faction", base.with_article()))
+        }
+        (_, kind) => kind,
+    };
+    kind.unwrap_or_else(|e| {
         p.mistake(&e, mistakes);
         Kind::Mistaken
     })
@@ -1003,17 +1030,68 @@ fn kind_of(words: &[String]) -> Result<Kind, String> {
     }
 }
 
-/// Adds each class of no kind whose properties nothing inherits: its
-/// `class` is missing, or its name is a mistake for the class it was to
-/// change.
-fn check_use(definitions: &[Definition], kinds: &[Kind], mistakes: &mut Mistakes) {
-    let with_kind = definitions.iter().zip(kinds);
-    let used: BTreeSet<&String> = with_kind
+/// Finds the kinds that are a mistake: a faction that derives from a type,
+/// what takes its `class` from a mistaken one, and a class without a kind.
+/// Of those, a parent that the rules lack is already a mistake. Else, if
+/// nothing inherits its properties, its `class` is missing, or its name is a
+/// mistake for the class it was to change.
+fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mistakes) {
+    let by_name: BTreeMap<&String, &Definition> =
+        definitions.iter().map(|d| (&d.name, d)).collect();
+    let mut used: BTreeSet<&String> = BTreeSet::new();
+    for (d, _) in definitions
+        .iter()
+        .zip(&*kinds)
         .filter(|(_, kind)| **kind != Kind::Nothing)
-        .flat_map(|(d, _)| &d.ancestors)
+    {
+        used.extend(&d.ancestors);
+        // A mod can give a child another parent: the old one was used.
+        let replaced = d.replaced.iter().filter(|p| p.name == "is_a");
+        for parent in replaced.flat_map(|p| &p.words) {
+            used.insert(parent);
+            used.extend(by_name.get(parent).into_iter().flat_map(|d| &d.ancestors));
+        }
+    }
+    let kind_of: BTreeMap<&String, Kind> = definitions
+        .iter()
+        .map(|d| &d.name)
+        .zip(kinds.iter().copied())
         .collect();
-    for (d, &kind) in definitions.iter().zip(kinds) {
-        if kind == Kind::Nothing && !d.properties.is_empty() && !used.contains(&d.name) {
+    let has_kind = |name: &String, of: fn(Kind) -> bool| kind_of.get(name).is_some_and(|k| of(*k));
+    let is_type = |kind| matches!(kind, Kind::Type(_));
+    for (d, kind) in definitions.iter().zip(kinds) {
+        let class = d.properties.iter().find(|p| p.name == "class");
+        if class.is_some_and(|p| p.class != d.name && has_kind(&p.class, |k| k == Kind::Mistaken)) {
+            *kind = Kind::Mistaken;
+        }
+        // Else what names the faction would name a unit that does not exist.
+        if *kind == Kind::Faction
+            && let Some(parent) = d.ancestors.iter().find(|a| has_kind(a, is_type))
+            && let Some(p) = class
+        {
+            *kind = Kind::Mistaken;
+            let e = format!("a faction cannot derive from {parent}, which is none");
+            let is_a = d.properties.iter().find(|p| p.name == "is_a");
+            let later = is_a.filter(|is_a| is_a.line > p.line).unwrap_or(p);
+            later.mistake(&e, mistakes);
+        }
+        if *kind != Kind::Nothing {
+            continue;
+        }
+        if d.ancestors.iter().any(|a| !by_name.contains_key(a)) {
+            *kind = Kind::Mistaken;
+        } else if !d.properties.is_empty() && !used.contains(&d.name) {
+            *kind = Kind::Mistaken;
+            // Perhaps it is `class` that is misspelt.
+            let names_a_type = |name: &String| by_name.contains_key(name);
+            let unknown = d
+                .properties
+                .iter()
+                .find(|p| properties::written(&p.name).is_none() && !names_a_type(&p.name));
+            if let Some(p) = unknown {
+                p.unknown(mistakes);
+                continue;
+            }
             mistakes.add(d.line, || {
                 format!(
                     "error in {}: it has no class, and nothing derives from it",
@@ -1029,12 +1107,14 @@ fn check_use(definitions: &[Definition], kinds: &[Kind], mistakes: &mut Mistakes
 struct Names {
     types: BTreeMap<String, TypeId>,
     classes: BTreeMap<String, ClassId>,
+    factions: BTreeSet<String>,
 }
 
 impl Names {
     fn new(definitions: &[Definition], kinds: &[Kind]) -> Names {
         let mut types = BTreeMap::new();
         let mut classes = BTreeMap::new();
+        let mut factions = BTreeSet::new();
         let mut ids = 0u32;
         for (d, kind) in definitions.iter().zip(kinds) {
             classes.insert(d.name.clone(), ClassId(classes.len() as u32));
@@ -1043,15 +1123,22 @@ impl Names {
                     types.insert(d.name.clone(), TypeId(ids));
                     ids = ids.saturating_add(1);
                 }
-                // The rules are refused for its class, and not again for
-                // each line that names it.
+                // The rules are refused for it once, and not again for each
+                // line that names it.
                 Kind::Mistaken => {
                     types.insert(d.name.clone(), TypeId(u32::MAX));
                 }
-                Kind::Faction | Kind::Nothing => {}
+                Kind::Faction => {
+                    factions.insert(d.name.clone());
+                }
+                Kind::Nothing => {}
             }
         }
-        Names { types, classes }
+        Names {
+            types,
+            classes,
+            factions,
+        }
     }
 
     fn type_id(&self, w: &str) -> Result<TypeId, String> {
@@ -1087,8 +1174,12 @@ fn read_faction(d: &Definition, names: &Names, mistakes: &mut Mistakes) -> Facti
         if matches!(p.name.as_str(), "class" | "is_a") {
             continue;
         }
+        if PARAMETERS.contains(&p.name.as_str()) {
+            p.mistake("only parameters have this property", mistakes);
+            continue;
+        }
         if !names.types.contains_key(&p.name) && properties::written(&p.name).is_some() {
-            misplaced(d, p, "a faction", mistakes);
+            misplaced(d, p, "a faction", names, mistakes);
             continue;
         }
         let is_a_role = Role::ALL.iter().any(|r| r.name() == p.name);
@@ -1129,56 +1220,64 @@ fn normalized(lst: &[i64], n: usize) -> Vec<i64> {
     l
 }
 
-/// Adds that `d`, which is `a_kind`, has the property `p` that its kind
-/// lacks. The mistake is where `d` came to have it: the line of `p`, or its
-/// `is_a` if it inherits `p` from a class that can have it, or a later
-/// `class` that changed its kind.
-fn misplaced(d: &Definition, p: &Property, a_kind: &str, mistakes: &mut Mistakes) {
-    let line_of = |name: &str| d.properties.iter().find(|p| p.name == name);
-    let exists = properties::written(&p.name).is_some();
-    if exists
-        && p.class != d.name
-        && let Some(is_a) = line_of("is_a")
-    {
-        let e = format!("{a_kind} has no {}, which {} has", p.name, p.class);
-        is_a.mistake(&e, mistakes);
-    } else if exists
-        && let Some(class) = line_of("class")
-        && class.line > p.line
-        && class.class == d.name
-    {
-        class.mistake(&format!("{a_kind} has no {}", p.name), mistakes);
-    } else {
-        let what = if exists { a_kind } else { "the game" };
-        p.mistake(&format!("{what} has no such property"), mistakes);
-    }
+/// The line by which `d` came to have the property `p`, right for some kind
+/// but not for its own: `p` itself, or the `is_a` that inherits it, or a
+/// `class` of a later definition that changed the kind of `d`, its own or
+/// that of a parent.
+fn culprit<'a>(d: &'a Definition, p: &'a Property) -> &'a Property {
+    let own = |name: &str| {
+        let own = d.properties.iter().map(|p| &**p);
+        own.filter(|p| p.class == d.name).find(|p| p.name == name)
+    };
+    let written = match own("is_a") {
+        Some(is_a) if p.class != d.name => is_a,
+        _ => p,
+    };
+    let class = d.properties.iter().find(|p| p.name == "class");
+    // A class written further down in the same definition changed nothing.
+    let changed = |c: &Property| c.class != d.name || written.line < d.line;
+    class
+        .map(|c| &**c)
+        .filter(|c| written.line < c.line && changed(c))
+        .unwrap_or(written)
 }
 
-/// Adds the mistakes of the class of no kind `d`, whose children may set
-/// again what it says: each property is read as a type that has it would.
-fn check_properties(
-    d: &Definition,
-    parameters: &Parameters,
-    names: &Names,
-    mistakes: &mut Mistakes,
-) {
-    for p in d.properties.iter().chain(&d.replaced) {
-        if p.name == "class" {
-            continue;
-        }
-        let read = |&base: &BaseClass| {
-            let mut t = UnitType::new(&d.name, ClassId(0), base, parameters.resource_types);
-            t.set(p, parameters, names)
-        };
-        let holders = properties::holders(&p.name);
-        if holders.is_empty() {
-            p.mistake("the game has no such property", mistakes);
-        } else if !holders.iter().any(|base| read(base).is_ok())
-            && let Some(Err(e)) = holders.first().map(read)
-        {
-            p.mistake(&e, mistakes);
+/// Adds that `d`, which is `a_kind`, has the property `p` that its kind
+/// lacks.
+fn misplaced(d: &Definition, p: &Property, a_kind: &str, names: &Names, mistakes: &mut Mistakes) {
+    let (name, class) = (&p.name, &p.class);
+    // A faction has a word for each unit and each script it names.
+    let of_a_faction = if *class == d.name {
+        let was = d.replaced.iter().filter(|p| p.name == "class");
+        was.flat_map(|p| &p.words).any(|w| w == "faction")
+    } else {
+        names.factions.contains(class)
+    };
+    if properties::written(name).is_none() && !of_a_faction {
+        p.unknown(mistakes);
+        return;
+    }
+    let at = culprit(d, p);
+    let what = match at.name.as_str() {
+        "is_a" if name != "is_a" => format!("{a_kind} has no {name}, which {class} has"),
+        "class" => format!("{a_kind} has no {name}"),
+        _ => format!("{a_kind} has no such property"),
+    };
+    at.mistake(&what, mistakes);
+}
+
+/// Reads a property that the game has on its own, as a type would. The error is
+/// what is wrong with it for every kind.
+fn check_property(p: &Property, parameters: &Parameters, names: &Names) -> Result<(), String> {
+    let mut read = Err(String::new());
+    for &base in properties::holders(&p.name) {
+        let mut t = UnitType::new("", ClassId(0), base, parameters.resource_types);
+        match t.set(p, parameters, names) {
+            Ok(()) => return Ok(()),
+            Err(e) => read = Err(e),
         }
     }
+    read
 }
 
 /// The type that the class `d` defines, but for what is a mistake.
@@ -1191,18 +1290,22 @@ fn build_type(
     mistakes: &mut Mistakes,
 ) -> UnitType {
     let mut t = UnitType::new(&d.name, class, base, parameters.resource_types);
-    let mut unused = t.clone();
-    let given = d.properties.iter().map(|p| (p, true));
-    for (p, counts) in given.chain(d.replaced.iter().map(|p| (p, false))) {
-        if p.name == "class" {
-            continue;
-        }
+    for p in d.properties.iter().filter(|p| p.name != "class") {
         if !properties::is_held_by(&p.name, base) {
-            misplaced(d, p, base.with_article(), mistakes);
-            continue;
+            misplaced(d, p, base.with_article(), names, mistakes);
+        } else if let Err(e) = t.set(p, parameters, names) {
+            // Right for another kind: the mistake is where `d` came to
+            // have it.
+            let elsewhere = check_property(p, parameters, names).is_ok();
+            let at = if elsewhere { culprit(d, p) } else { p };
+            at.mistake(&e, mistakes);
         }
-        let t = if counts { &mut t } else { &mut unused };
-        if let Err(e) = t.set(p, parameters, names) {
+    }
+    // What a later line replaces was perhaps written for another kind.
+    for p in d.replaced.iter().filter(|p| p.name != "class") {
+        if properties::written(&p.name).is_none() {
+            p.unknown(mistakes);
+        } else if let Err(e) = check_property(p, parameters, names) {
             p.mistake(&e, mistakes);
         }
     }
@@ -1331,12 +1434,17 @@ fn resource(w: &str, types: usize) -> Result<i64, String> {
 /// A speed on each terrain: `marsh 1 ford 1`.
 fn speeds(words: &[String]) -> Result<Vec<(String, i64)>, String> {
     let mut speeds: Vec<(String, i64)> = Vec::new();
+    let mut named = BTreeSet::new();
     for pair in words.chunks(2) {
         let [terrain, speed] = pair else {
             return Err(format!("no speed is after {}", pair.concat()));
         };
-        if speeds.iter().any(|(t, _)| t == terrain) {
+        if !named.insert(terrain) {
             return Err(format!("{terrain} is given twice"));
+        }
+        // The original could not read it either, and took the ordinary speed.
+        if speed == "inf" {
+            return Err("inf is not a speed on a terrain".to_owned());
         }
         speeds.push((terrain.clone(), not_negative(speed, decimal(speed)?)?));
     }
@@ -1575,6 +1683,10 @@ mod tests {
                 "special_range 0",
                 "a.special_range: 0 is not 1, the only value it takes",
             ),
+            (
+                "food_cost 99999999999999999999",
+                "a.food_cost: 99999999999999999999 is too large",
+            ),
             ("splash 0", "a.splash: 0 is not 1, the only value it takes"),
             ("food_cost 1.5", "a.food_cost: 1.5 is not a whole number"),
             (
@@ -1592,6 +1704,10 @@ mod tests {
             ("damage_vs b", "a.damage_vs: no value is after b"),
             ("damage_vs b 99999999", "a.damage_vs: 99999999 is too large"),
             ("damage_vs b 1e20", "a.damage_vs: 1e20 is too large"),
+            (
+                "speed_on_terrain marsh inf",
+                "a.speed_on_terrain: inf is not a speed on a terrain",
+            ),
             (
                 "speed_on_terrain marsh 1 marsh 2",
                 "a.speed_on_terrain: marsh is given twice",
@@ -1717,13 +1833,14 @@ mod tests {
         );
         // A class that counts on no resource can be above the number of them.
         let r = loaded(
-            "def f\nclass faction\ndef parameters\nnb_of_resource_types 1\n\
-             def a\nclass soldier\ncost 3\nspeed_on_terrain marsh inf\nhp_regen -0\n",
+            "def f\nclass faction\ndef gold\nclass deposit\nresource_type 0\n\
+             def parameters\nnb_of_resource_types 1\n\
+             def a\nclass soldier\ncost 3\nspeed_on_terrain marsh 1.5\nhp_regen -0\n",
         );
         assert_eq!(r.unit_type("a").unwrap().cost, [3000]);
         assert_eq!(
             r.unit_type("a").unwrap().speed_on_terrain,
-            [("marsh".to_owned(), 2_147_483_000)]
+            [("marsh".to_owned(), 1500)]
         );
         let game = "def a\nclass soldier\ncost 4 1\n";
         let map = "def parameters\nnb_of_resource_types 3\ndef b\nclass soldier\n";
@@ -1744,6 +1861,14 @@ mod tests {
             "line 2: error in a.class: solder is not a class of the game"
         );
         assert_eq!(
+            refused("def a\nclas soldier\nhp_max 5\n"),
+            "line 2: error in a.clas: the game has no such property"
+        );
+        assert_eq!(
+            refused("def f\nclass faction\ndeff parameters\nminimal_damage 1\n"),
+            "line 4: error in f.minimal_damage: only parameters have this property"
+        );
+        assert_eq!(
             refused("def a\nclass soldier\n\ndef b\nhp_max 5\n"),
             "line 4: error in b: it has no class, and nothing derives from it"
         );
@@ -1752,6 +1877,18 @@ mod tests {
             refused("def b\nhp_max x\ndef a\nclass soldier\nis_a b\nhp_max 1\n"),
             "line 2: error in b.hp_max: x is not a number"
         );
+        // A parent misspelt is the mistake, not the class it leaves out.
+        assert_eq!(
+            Rules::check(&["def a\nclass building\ncan_train c\ndef c\nis_a aa\nhp_max 5\n"])
+                .unwrap_err(),
+            ["line 5: error in c.is_a: aa doesn't exist"]
+        );
+        // A mod gives the only child another parent.
+        let r = loaded(
+            "def b\nhp_max 5\ndef a\nclass soldier\nis_a b\n\
+             def o\nhp_max 7\ndef a\nis_a o\n",
+        );
+        assert_eq!(r.unit_type("a").unwrap().stats.hp_max, 7000);
         // Nor does it count that it derives from itself.
         assert_eq!(
             refused("def b\nis_a b\nhp_max 5\n"),
@@ -1767,7 +1904,10 @@ mod tests {
         for (text, mistake) in [
             ("hp_max 5\n", "line 1: hp_max is before the first def"),
             ("def\n", "line 1: error in def: a value is missing"),
-            ("clear all\n", "line 1: error in clear: it takes no value"),
+            (
+                "hp_max 5\nclear all\n",
+                "line 2: error in clear: it takes no value",
+            ),
             (
                 "def foot man\n",
                 "line 1: error in def: it takes one value, not 2",
@@ -1823,6 +1963,16 @@ mod tests {
     /// class inherits it.
     #[test]
     fn the_first_mistake_is_given() {
+        // Not the line above that names what the unread one was to define.
+        assert_eq!(
+            refused("def a\nclass building\ncan_train b\ndef def b\nclass soldier\n"),
+            "line 4: error in def: it takes one value, not 2"
+        );
+        // Nor the line below that follows from it.
+        assert_eq!(
+            refused("def a\nclass soldier\ndeff b\nclass soldier\n"),
+            "line 3: error in a.deff: the game has no such property"
+        );
         assert_eq!(
             refused("def b\nclass soldier\nis_a a\nspeed x\ndef a\nhp_max y\n"),
             "line 4: error in b.speed: x is not a number"
@@ -1965,12 +2115,54 @@ mod tests {
                 "def b\nclass building\ncorpse 1\n",
                 "def u\nclass faction\nis_a a\n"
             ]),
-            "text 3, line 3: error in u.is_a: a faction has no hp_max, which a has"
+            "text 3, line 3: error in u.is_a: a faction cannot derive from a, which is none"
         );
         assert_eq!(
             refused_layers(&[game, "def a\nclass ability\n"]),
             "text 2, line 2: error in a.class: an ability has no hp_max"
         );
+        // The words of a faction, and a class that both kinds derive from.
+        let game = "def a\nclass soldier\nis_a p\ndef p\nhp_max 4\n\
+                    def f\nclass faction\na a\neasy e\n";
+        for (layer, mistake) in [
+            (
+                "def b\nclass soldier\nis_a f\n",
+                "3: error in b.is_a: a soldier has no a, which f has",
+            ),
+            (
+                "def f\nclass soldier\n",
+                "2: error in f.class: a soldier has no a",
+            ),
+            (
+                "def a\nclass faction\n",
+                "2: error in a.class: a soldier cannot become a faction",
+            ),
+            (
+                "def g\nclass\trace\nis_a p\n",
+                "3: error in g.is_a: a faction has no hp_max, which p has",
+            ),
+        ] {
+            assert_eq!(
+                refused_layers(&[game, layer]),
+                format!("text 2, line {mistake}")
+            );
+        }
+        let game = "def u\nclass upgrade\neffect bonus armor 1\ndef v\nis_a u\n";
+        assert_eq!(
+            refused_layers(&[game, "def v\nclass ability\n"]),
+            "text 2, line 2: error in v.class: bonus is not an effect of an ability"
+        );
+        assert_eq!(
+            refused_layers(&[game, "def s\nclass ability\nis_a u\n"]),
+            "text 2, line 3: error in s.is_a: bonus is not an effect of an ability"
+        );
+        // An effect replaced with one of the new kind.
+        let r = Rules::load(&[
+            game,
+            "def u\nclass ability\neffect recall\ndef v\neffect recall\n",
+        ]);
+        let r = r.unwrap();
+        assert_eq!(r.unit_type("u").unwrap().effect, Some(Effect::Recall));
         assert_eq!(
             refused("def parent\nmana_costt 5\ndef a\nclass soldier\nis_a parent\n"),
             "line 2: error in parent.mana_costt: the game has no such property"
@@ -1991,7 +2183,7 @@ mod tests {
             with_file_name("jl4/rules.txt", "def c\nclass soldier\nhp_maxx 4\n"),
         ];
         assert_eq!(
-            refused(&text.join("\n")),
+            refused(&text[..2].join("\n")),
             "orc/rules.txt, line 4: error in b.can_train: dragoon doesn't exist"
         );
         assert_eq!(
@@ -2019,7 +2211,7 @@ mod tests {
         );
         // The same, given as texts and not as one.
         assert_eq!(
-            refused_layers(&text),
+            refused_layers(&text[..2]),
             "orc/rules.txt, line 4: error in b.can_train: dragoon doesn't exist"
         );
     }
