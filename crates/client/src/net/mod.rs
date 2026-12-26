@@ -287,8 +287,7 @@ impl Net {
                         .warning(format!("invited to an unknown room: {}", room.0));
                     return;
                 };
-                let map = cx.res.map_with_words_for(info);
-                let title = cx.res.room_title(info, map.as_deref());
+                let title = cx.res.listed_title(info);
                 let m = [
                     vec![MsgPart::literal(by.as_str())],
                     msg(Phrase::InvitesYou),

@@ -39,8 +39,8 @@ use soundrts::testkit::{
 };
 use soundrts_protocol::game::{RulesHash, SeatFrame, encode_frame};
 use soundrts_protocol::{
-    ClockChange, Computer, Login, MapFileName, MapInfo, RoomId, RoomSummary, SeatChange, Skill,
-    SlotPlayer, Speed,
+    ClockChange, Computer, Login, MapFileName, MapInfo, RoomId, RoomSummary, SeatChange, ServerMsg,
+    Skill, SlotPlayer, Speed,
 };
 use soundrts_world::msg::MsgPart;
 use soundrts_world::player::{Objective, StatEvent, StatTarget};
@@ -1428,8 +1428,9 @@ fn a_change_that_ends_no_turn_may_bring_as_many_events_as_may_wait() {
 }
 
 /// A server lists as many rooms as a client keeps on one map that the player
-/// has, each with other counts of players and another name. The words of the
-/// map, 30,000 phrases, are read once and not for each room.
+/// has, each with other counts of players and another name, and invites the
+/// player to them. The words of the map, 30,000 phrases, are read once and
+/// not for each room or each invitation.
 #[test]
 fn a_lobby_full_of_rooms_on_one_map_opens_at_once() {
     use std::io::Write;
@@ -1472,6 +1473,10 @@ fn a_lobby_full_of_rooms_on_one_map_opens_at_once() {
             takes_watchers: true,
         })
         .collect();
+    for n in 0..200 {
+        let (room, by) = (RoomId(n + 1), Login::new("bob").unwrap());
+        server.at(30.0, ServerMsg::Invited { room, by });
+    }
     let start = Instant::now();
     let redial = server.redial();
     let _ = play_on(&mut h.client, conn, lobby, content, None, redial);

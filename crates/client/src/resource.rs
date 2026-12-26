@@ -9,18 +9,21 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use soundrts_protocol::MapInfo;
+use soundrts_protocol::{MapHash, MapInfo};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
 use crate::layers::{GameFile, InterfaceFile, Layer, Layers};
 use crate::log::Log;
-use crate::mapfile::{Map, title_of};
+use crate::mapfile::{Map, name_of, title_of};
+use crate::net::lobby::MAX_LOBBY_ROOMS;
 use crate::package::{Package, PackageStack, TextFile};
 use crate::parameters::Parameters;
+use crate::saves::MAX_TITLE_WORD_CHARS;
 use crate::sound_cache::{SoundCache, Sounds, TEXT_FOLDER};
 use crate::style::Style;
 
@@ -107,6 +110,10 @@ pub struct Resources {
     log: Log,
     on_change: Option<ChangeListener>,
     multi_maps: Option<(String, Vec<Arc<Map>>)>,
+    /// What the titles of the rooms of a server became, by the hash of the
+    /// map and the title. A server can name one map many times, and to read
+    /// the words of a map takes time.
+    room_titles: HashMap<(MapHash, Msg), Msg>,
 }
 
 impl Resources {
@@ -145,6 +152,7 @@ impl Resources {
             log,
             on_change: None,
             multi_maps: None,
+            room_titles: HashMap::new(),
         };
         r.reload();
         r
@@ -269,8 +277,12 @@ impl Resources {
     }
 
     fn reload(&mut self) {
-        (self.layers, self.mods, self.soundpacks) =
+        let (layers, mods, soundpacks) =
             self.layers_with(&self.mods, self.campaign.clone(), self.map.clone());
+        if (&mods, &soundpacks) != (&self.mods, &self.soundpacks) {
+            self.room_titles.clear();
+        }
+        (self.layers, self.mods, self.soundpacks) = (layers, mods, soundpacks);
         if self.previous_layers.as_ref() != Some(&self.layers) {
             self.language = self.best_language(&self.layers);
             self.load_style_and_sounds();
@@ -401,9 +413,10 @@ impl Resources {
     }
 
     /// `title` with its names turned into the words of these mods, this
-    /// campaign and this map. The name of a recording stays a name. A name
-    /// that they do not have goes: another map, loaded when the title is
-    /// said, could have words for it.
+    /// campaign and this map, up to [`MAX_TITLE_WORD_CHARS`] of each: a menu
+    /// can hold the title of one map many times. The name of a recording
+    /// that is loaded stays a name. Any other name goes: another map, loaded
+    /// when the title is said, could have words for it.
     fn title_over(
         &self,
         title: &Msg,
@@ -423,8 +436,15 @@ impl Resources {
         };
         let words = |part: &MsgPart| match part {
             MsgPart::Name(name) => match sounds.text(name) {
-                Some(words) => Some(MsgPart::Literal(words)),
-                None => sounds.has(name).then(|| part.clone()),
+                Some(words) => {
+                    let start = words.chars().take(MAX_TITLE_WORD_CHARS);
+                    Some(MsgPart::Literal(start.collect()))
+                }
+                None => {
+                    let recording = sounds.recording(name);
+                    let is_loaded = recording == self.sounds.recording(name);
+                    (recording.is_some() && is_loaded).then(|| part.clone())
+                }
             },
             _ => Some(part.clone()),
         };
@@ -608,6 +628,7 @@ impl Resources {
     /// [`Resources::multiplayer_maps`] sees a map just saved.
     pub fn forget_multiplayer_maps(&mut self) {
         self.multi_maps = None;
+        self.room_titles.clear();
     }
 
     /// The multiplayer map whose file has this hash.
@@ -617,9 +638,28 @@ impl Resources {
             .find(|m| m.hash().as_ref() == Some(hash))
     }
 
+    /// The title of the map of a room that a server lists, in the map's own
+    /// words if the player has it.
+    pub fn listed_title(&mut self, info: &MapInfo) -> Msg {
+        let key = (info.hash.clone(), info.title.clone());
+        let words = match self.room_titles.get(&key) {
+            Some(words) => words.clone(),
+            None => {
+                let map = self.map_with_words_for(info);
+                let words = self.room_title(info, map.as_deref()).split_off(1);
+                if self.room_titles.len() >= MAX_LOBBY_ROOMS {
+                    self.room_titles.clear();
+                }
+                self.room_titles.insert(key, words.clone());
+                words
+            }
+        };
+        [vec![name_of(info)], words].concat()
+    }
+
     /// The map of a room, if the player has it and it can have words of its
     /// own for its title.
-    pub fn map_with_words_for(&mut self, info: &MapInfo) -> Option<Arc<Map>> {
+    fn map_with_words_for(&mut self, info: &MapInfo) -> Option<Arc<Map>> {
         if !info.title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
             return None;
         }

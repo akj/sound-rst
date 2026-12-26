@@ -192,7 +192,7 @@ impl VoiceChannel {
     /// recorded sounds, instead of what was being said.
     fn play(&mut self, parts: &[Kept], (lv, rv): (f64, f64), kind: VoiceKind, which: Parts) {
         if self.debug_mode && which != Parts::Sounds {
-            self.log.said(&words(parts));
+            self.log.said(&self.words(parts));
         }
         let spoken = translate_and_collapse(parts, &self.sounds, which);
         if let Some(record) = &self.record {
@@ -216,6 +216,19 @@ impl VoiceChannel {
             self.queue.push_back((part, lv, rv));
         }
         self.update();
+    }
+
+    /// The words of a message as the speech device gets them, without its
+    /// recorded sounds.
+    fn words(&self, parts: &[Kept]) -> String {
+        let texts: Vec<String> = translate_and_collapse(parts, &self.sounds, Parts::Texts)
+            .into_iter()
+            .filter_map(|s| match s {
+                Spoken::Text(t) => Some(t),
+                Spoken::Sound(_) => None,
+            })
+            .collect();
+        texts.join(" ")
     }
 
     /// Whether a message has recorded sounds that can be played.
@@ -277,19 +290,6 @@ impl VoiceChannel {
     pub fn get_busy(&self) -> bool {
         self.audio.voice_busy() || !self.queue.is_empty() || self.tts.is_speaking()
     }
-}
-
-/// The words of a message as the speech device gets them, without its
-/// recorded sounds.
-fn words(parts: &[Kept]) -> String {
-    let texts: Vec<&str> = parts
-        .iter()
-        .filter_map(|s| match s {
-            Kept::Text(t) => Some(t.as_str()),
-            Kept::Sound { .. } => None,
-        })
-        .collect();
-    texts.join(" ")
 }
 
 /// Whether the player has heard a message of the log.
@@ -1051,7 +1051,7 @@ impl Voice {
             .reviewed
             .as_ref()
             .or(self.said_last.as_ref())
-            .map(|m| words(m))
+            .map(|m| self.channel.words(m))
             .filter(|w| !w.is_empty());
         let answer = match copied {
             Some(_) => msg(Phrase::Copied),

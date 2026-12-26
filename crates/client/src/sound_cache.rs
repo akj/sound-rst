@@ -323,7 +323,10 @@ impl SoundCache {
 
     /// The recording that a name plays: none if it has words.
     pub fn recording(&self, name: &str) -> Option<Kept> {
-        let recording = self.sounds.get(name)?;
+        let recording = self
+            .sounds
+            .get(name)
+            .filter(|_| self.text(name).is_none())?;
         Some(Kept::Sound {
             name: name.to_owned(),
             package: recording.package.clone(),

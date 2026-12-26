@@ -43,7 +43,7 @@ pub const MAX_SAVES_LISTED: usize = 500;
 /// The most parts of a save's title read.
 pub const MAX_TITLE_PARTS: usize = 16;
 
-/// The most characters of a word of a save's title read.
+/// The most characters of one phrase of a title.
 pub const MAX_TITLE_WORD_CHARS: usize = 200;
 
 /// The most units selected a save may restore.

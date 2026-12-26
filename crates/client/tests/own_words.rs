@@ -267,6 +267,15 @@ fn a_room_says_the_title_of_a_map_from_a_server_which_replaces_no_word_of_the_ga
         [MsgPart::literal("1")],
         "the game has numeral_1, and only the map my_isle"
     );
+    // Nor in place of a recording that only the map of the title has.
+    let zip = zipped(&[
+        ("map.txt", "title my_isle\n"),
+        ("text/en.txt", ""),
+        ("sounds/my_isle.ogg", ""),
+    ]);
+    let other = Map::from_server(zip, "other.zip").unwrap();
+    let title = h.client.res.map_title(&other);
+    assert_eq!(title, [MsgPart::literal("other")]);
 }
 
 /// The log keeps the recording of a map to be played again, and plays it at
