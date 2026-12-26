@@ -66,7 +66,7 @@ pub fn training_menu(cx: &mut Client) -> Result<(), Exit> {
     for m in cx.res.multiplayer_maps() {
         let title = cx.res.map_title(&m);
         menu.append_map(
-            &m.title.clone(),
+            m.title.clone(),
             title,
             Action::run(move |cx| players_menu(cx, m.clone()).map(|()| Flow::Stay)),
         );

@@ -215,9 +215,9 @@ impl Menu {
 
     /// Adds a map, said as `label` and remembered by the names of its
     /// `title`, which are the same in every language.
-    pub fn append_map(&mut self, title: &Msg, label: Msg, action: Action) {
+    pub fn append_map(&mut self, title: Msg, label: Msg, action: Action) {
         self.push(Choice {
-            id: Some(title.clone()),
+            id: Some(title),
             ..Choice::explained(label, action, Vec::new())
         });
     }

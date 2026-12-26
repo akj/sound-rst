@@ -372,10 +372,14 @@ fn mistakes_of_layers(res: &mut Resources, log: &Log) -> Vec<String> {
 }
 
 /// Each word of the `title` lines of a map or of a `campaign.txt`, with its
-/// line and the recording that it plays with what is loaded.
+/// line and the recording that it plays with what is loaded. None for a text
+/// over the limit, which is not checked.
 type TitleWords = Vec<(usize, String, Option<Kept>)>;
 
 fn title_words(res: &Resources, text: &str) -> TitleWords {
+    if text.len() > MAX_TEXT_BYTES {
+        return Vec::new();
+    }
     let lines: Vec<&str> = text.split('\n').collect();
     let is_title = |line: usize| {
         let line = lines.get(line.saturating_sub(1));
@@ -527,10 +531,7 @@ fn mistakes_of_map(
     let mut map = map.clone();
     map.resources = map.resources.map(|r| r.with_name(name));
     let is_read = map.definition.len() <= MAX_TEXT_BYTES;
-    let in_the_menus = match is_read {
-        true => title_words(res, &map.definition),
-        false => Vec::new(),
-    };
+    let in_the_menus = title_words(res, &map.definition);
     res.set_map(Some(&map));
     log.take_kept();
     let file = format!("map {name}");

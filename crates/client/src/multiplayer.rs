@@ -642,7 +642,7 @@ fn create_menu(cx: &mut Client, open: bool) -> Result<(), Exit> {
         let map_title = cx.res.map_title(&m);
         let speed_title = [title.clone(), map_title.clone()].concat();
         menu.append_map(
-            &m.title.clone(),
+            m.title.clone(),
             map_title,
             Action::run(move |cx| speed_menu(cx, m.clone(), open, &speed_title)),
         );
