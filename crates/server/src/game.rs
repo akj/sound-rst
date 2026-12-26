@@ -1349,6 +1349,9 @@ impl Game {
     /// refuses. The token is the proof, so the seat need not be dropped:
     /// the player often knows of the loss long before the server does.
     /// Then nobody was told of a loss, and nobody is told of the return.
+    /// A seat in use goes only to a newer connection than its own: a token
+    /// that was held up on an attempt the player has since given up does
+    /// not take the seat from the attempt that followed it.
     /// The lobby hears of it before the seat is sent anything, so that
     /// whatever is sent after it finds it in the game; it ends the
     /// connection that had the seat ([`LobbyInput::Returned`]).
@@ -1356,7 +1359,7 @@ impl Game {
         let found = self.seats.iter().find_map(|(&id, s)| {
             let (held, told) = match s.link {
                 Link::Dropped { deadline } => (deadline > Instant::now(), true),
-                Link::Connected { .. } => (true, false),
+                Link::Connected { conn: on, .. } => (conn > on, false),
             };
             (held && s.token.matches(token)).then_some((id, told))
         });
