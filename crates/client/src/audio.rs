@@ -25,23 +25,15 @@ pub const MAX_SOUND_FRAMES: usize = 5 * 60 * 48_000;
 /// plays for days. The original's sounds are at 11025 to 48000 Hz.
 const SAMPLE_RATES: RangeInclusive<u32> = 8_000..=192_000;
 
-/// A sound plays at a multiple of this rate, as the usual rates and those
-/// of sound cards are; another rate is lowered to one, by 0.3% at most.
-/// rodio multiplies the two rates, without their common divisor, in 32
-/// bits. For a rate such as 96001 Hz that overflows, and the sound card's
-/// thread then hangs for many seconds.
-const RATE_STEP: u32 = 25;
-
 /// The volume of each speaker for a sound "in front of you" (about 0.7).
 pub const DEFAULT_VOLUME: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
 /// The frames in a piece of a sound: about 0.7 seconds at 44100 Hz.
 const PIECE_FRAMES: usize = 1 << 15;
 
-/// A sound, as stereo frames at the file's sample rate (see
-/// [`RATE_STEP`]). Its first piece is there as soon as the sound is. The
-/// rest of a longer one arrives piece by piece, from its [`Decoding`],
-/// while it plays.
+/// A sound, as stereo frames at the file's sample rate. Its first piece is
+/// there as soon as the sound is. The rest of a longer one arrives piece by
+/// piece, from its [`Decoding`], while it plays.
 pub struct SoundBuffer {
     /// The sound's name: the file name without `.ogg`.
     pub key: String,
@@ -155,7 +147,6 @@ impl SoundBuffer {
                 SAMPLE_RATES.end()
             ));
         }
-        let rate = rate.saturating_sub(rate % RATE_STEP);
         let frames = end.unwrap_or(max_frames);
         let sound = Arc::new(Self::empty(key, mod_name, frames, rate, volume));
         let mut rest = Decoding {

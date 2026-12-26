@@ -113,6 +113,29 @@ impl Ramp {
 /// device plays what it has buffered a little after the last sample is taken.
 const LATE: Duration = Duration::from_millis(500);
 
+/// The rate at which a device at `device` Hz plays a sound of `rate` Hz:
+/// the sound's own, or the nearest below it that rodio can convert. rodio
+/// multiplies the two rates, without their common divisor, in 32 bits. For
+/// 96001 Hz on a device at 48000 Hz that overflows, and the sound card's
+/// thread then hangs for many seconds. Usual rates are never lowered, and
+/// on a device at a usual rate another is lowered by 24 Hz at most.
+fn playable_rate(rate: u32, device: NonZero<u32>) -> NonZero<u32> {
+    let converts = |rate: &NonZero<u32>| {
+        let (mut common, mut rest) = (rate.get(), device.get());
+        while rest != 0 {
+            (common, rest) = (rest, common % rest);
+        }
+        (rate.get() / common)
+            .checked_mul(device.get() / common)
+            .is_some()
+    };
+    (1..=rate)
+        .rev()
+        .filter_map(NonZero::new)
+        .find(converts)
+        .unwrap_or(NonZero::<u32>::MIN)
+}
+
 struct Playback {
     stop: AtomicBool,
     done: AtomicBool,
@@ -123,23 +146,24 @@ struct Playback {
     /// The frames of silence played where the sound was not decoded yet:
     /// it ends that much later.
     waited: AtomicU32,
-    sample_rate: u32,
+    rate: NonZero<u32>,
 }
 
 impl Playback {
-    fn starting(sound: &Sound, looping: bool, now: Instant) -> Playback {
-        let length = Duration::try_from_secs_f64(sound.duration()).unwrap_or_default();
+    /// `sound` starts to play now, at `rate` Hz.
+    fn starting(sound: &Sound, rate: NonZero<u32>, looping: bool, now: Instant) -> Playback {
+        let length = Duration::from_secs_f64(sound.frames() as f64 / f64::from(rate.get()));
         Playback {
             stop: AtomicBool::new(false),
             done: AtomicBool::new(false),
             deadline: (!looping).then(|| now + length + LATE),
             waited: AtomicU32::new(0),
-            sample_rate: sound.sample_rate,
+            rate,
         }
     }
 
     fn is_busy(&self, now: Instant) -> bool {
-        let waited = f64::from(self.waited.load(Ordering::Relaxed)) / f64::from(self.sample_rate);
+        let waited = f64::from(self.waited.load(Ordering::Relaxed)) / f64::from(self.rate.get());
         let waited = Duration::from_secs_f64(waited);
         !self.done.load(Ordering::Relaxed) && self.deadline.is_none_or(|end| now < end + waited)
     }
@@ -166,7 +190,7 @@ struct ChannelSource {
 
 impl ChannelSource {
     fn new(sound: &Sound, looping: bool, gains: Arc<Gains>, playback: Arc<Playback>) -> Self {
-        let rate = sound.sample_rate;
+        let rate = playback.rate.get();
         ChannelSource {
             sound: sound.clone(),
             pos: 0,
@@ -252,7 +276,7 @@ impl Source for ChannelSource {
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
-        NonZero::new(self.sound.sample_rate).unwrap_or(NonZero::new(44_100).expect("rate"))
+        self.playback.rate
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -270,6 +294,7 @@ pub struct RodioOutput {
     /// Keeps the device open. `None` when no device pulls from the mixer.
     _sink: Option<rodio::MixerDeviceSink>,
     mixer: rodio::mixer::Mixer,
+    device_rate: NonZero<u32>,
     channels: Vec<ChannelState>,
 }
 
@@ -287,12 +312,14 @@ impl RodioOutput {
             .map_err(|e| e.to_string())?;
         sink.log_on_drop(false);
         let mixer = sink.mixer().clone();
-        Ok(RodioOutput::on(mixer, Some(sink), num_channels))
+        let rate = sink.config().sample_rate();
+        Ok(RodioOutput::on(mixer, rate, Some(sink), num_channels))
     }
 
-    /// Plays into `mixer`, which `sink`, if any, plays.
+    /// Plays into `mixer`, at `device_rate` Hz, which `sink`, if any, plays.
     fn on(
         mixer: rodio::mixer::Mixer,
+        device_rate: NonZero<u32>,
         sink: Option<rodio::MixerDeviceSink>,
         num_channels: usize,
     ) -> RodioOutput {
@@ -309,6 +336,7 @@ impl RodioOutput {
         RodioOutput {
             _sink: sink,
             mixer,
+            device_rate,
             channels,
         }
     }
@@ -324,7 +352,8 @@ impl AudioOutput for RodioOutput {
         let Some(state) = self.channels.get_mut(channel.index()) else {
             return;
         };
-        let playback = Arc::new(Playback::starting(sound, looping, Instant::now()));
+        let rate = playable_rate(sound.sample_rate, self.device_rate);
+        let playback = Arc::new(Playback::starting(sound, rate, looping, Instant::now()));
         state.playback = Some(playback.clone());
         let source = ChannelSource::new(sound, looping, state.gains.clone(), playback);
         self.mixer.add(source);
@@ -392,7 +421,8 @@ mod tests {
             1.0,
         ));
         let start = Instant::now();
-        let once = Playback::starting(&sound, false, start);
+        let rate = NonZero::new(sound.sample_rate).unwrap();
+        let once = Playback::starting(&sound, rate, false, start);
         assert!(once.is_busy(start + Duration::from_millis(1_400)));
         assert!(!once.is_busy(start + Duration::from_millis(1_600)));
         // Unless it waited a second for its pieces on the way.
@@ -400,7 +430,7 @@ mod tests {
         assert!(once.is_busy(start + Duration::from_millis(2_400)));
         assert!(!once.is_busy(start + Duration::from_millis(2_600)));
         // A loop plays until it is stopped.
-        let looped = Playback::starting(&sound, true, start);
+        let looped = Playback::starting(&sound, rate, true, start);
         assert!(looped.is_busy(start + Duration::from_secs(3_600)));
         looped.done.store(true, Ordering::Relaxed);
         assert!(!looped.is_busy(start));
@@ -416,9 +446,14 @@ mod tests {
 
     /// An output on a mixer no device plays, and that mixer's output.
     fn output() -> (RodioOutput, rodio::mixer::MixerSource) {
-        let (mixer, out) =
-            rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(RATE).unwrap());
-        (RodioOutput::on(mixer, None, 2), out)
+        output_at(RATE)
+    }
+
+    /// As [`output`], as if on a device at `rate` Hz.
+    fn output_at(rate: u32) -> (RodioOutput, rodio::mixer::MixerSource) {
+        let rate = NonZero::new(rate).unwrap();
+        let (mixer, out) = rodio::mixer::mixer(NonZero::new(2).unwrap(), rate);
+        (RodioOutput::on(mixer, rate, None, 2), out)
     }
 
     fn ramp_frames() -> usize {
@@ -514,12 +549,25 @@ mod tests {
         // In the first second, the product of the two rates overflows in
         // rodio's converter: a debug build panics, a release build hangs.
         let beep = crate::audio::tests::beep_at(96_001).unwrap();
-        let (mixer, mut out) =
-            rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
-        RodioOutput::on(mixer, None, 1).play(CH, &beep, true);
+        let (mut o, mut out) = output_at(48_000);
+        o.play(CH, &beep, true);
         let (left, _) = pull(&mut out, 120 * 402);
         assert!(left[..402].iter().any(|&s| s != 0.0));
         assert_eq!(left[..402], left[119 * 402..]);
+    }
+
+    #[test]
+    fn only_a_rate_the_device_cannot_take_is_lowered() {
+        let playable = |rate, device| playable_rate(rate, NonZero::new(device).unwrap()).get();
+        for device in [44_100, 48_000, 96_000, 192_000, 384_000, 768_000] {
+            for rate in [8_000, 11_025, 22_050, 32_000, 44_100, 48_000, 192_000] {
+                assert_eq!(playable(rate, device), rate, "on {device}");
+            }
+        }
+        assert_eq!(playable(96_001, 48_000), 96_000);
+        assert_eq!(playable(191_999, 768_000), 191_994);
+        // A device at no usual rate, and a sound it takes as it is.
+        assert_eq!(playable(48_048, 96_096), 48_048);
     }
 
     #[test]
@@ -641,9 +689,7 @@ mod tests {
     fn a_sound_starts_at_its_gains_on_a_device_at_another_rate() {
         // A 48 kHz device takes a 44.1 kHz sound's first frames as it is
         // added, before anything else happens.
-        let (mixer, mut out) =
-            rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
-        let mut o = RodioOutput::on(mixer, None, 2);
+        let (mut o, mut out) = output_at(48_000);
         o.set_gains(CH, 1.0, 1.0, 0.0);
         o.play(CH, &sound(vec![0.5; 2 * RATE as usize], 1.0), false);
         o.stop(CH);
