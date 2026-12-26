@@ -68,8 +68,16 @@ pub(crate) struct Lookout {
     bucket: (i64, i64),
 }
 
-/// The units that have each square in view, by the square's index.
-pub(crate) type Lookouts = Vec<Vec<Lookout>>;
+/// The allied units that have each square in view, during one player's
+/// perception update.
+#[derive(Default)]
+pub(crate) struct Lookouts {
+    /// Whether they were found: if not, the units themselves are asked.
+    found: bool,
+    /// By the square's index. The lists are kept from one player to the
+    /// next, so that a turn need not make them again.
+    by_square: Vec<Vec<Lookout>>,
+}
 
 impl Lookout {
     fn sees(&self, u: &Seen) -> bool {
@@ -405,8 +413,11 @@ impl World {
         }
         // An interior is never among the observed squares.
         let square = u.place.and_then(Place::square);
-        if let Some(lookouts) = &self.lookouts {
-            return Ok(square.is_some_and(|s| lookouts[s.0 as usize].iter().any(|l| l.sees(&u))));
+        if self.lookouts.found {
+            return Ok(square.is_some_and(|s| {
+                let lookouts = &self.lookouts.by_square[s.0 as usize];
+                lookouts.iter().any(|l| l.sees(&u))
+            }));
         }
         for avp in self.pl(p).allied.clone() {
             for avu in self.potential_neighbors(avp, u.x, u.y) {
@@ -423,18 +434,28 @@ impl World {
         Ok(false)
     }
 
-    /// The allied units that have each square in view, for
+    /// Whether it is known already that no allied unit sees anything on the
+    /// square, or in no square.
+    fn nobody_sees(&self, square: Option<SquareId>) -> bool {
+        self.lookouts.found
+            && square.is_none_or(|s| self.lookouts.by_square[s.0 as usize].is_empty())
+    }
+
+    /// Finds the allied units that have each square in view, for
     /// [`World::is_seeing`] to ask of one square instead of every allied
     /// unit around. `in_view` holds what the units already asked have in
     /// view.
     ///
     /// Asking a unit what it has in view reveals the walls beside it. What
     /// a unit in `in_view` revealed stands for every unit with the same
-    /// [`Outlook`]. `None` if a wall is beside a unit that nothing there
-    /// stands for: then each question must ask the units themselves, since
-    /// only the units asked reveal it.
-    fn find_lookouts(&mut self, p: PlayerId, mut in_view: InView) -> Res<Option<Lookouts>> {
-        let mut lookouts: Lookouts = vec![Vec::new(); self.squares.len()];
+    /// [`Outlook`]. If a wall is beside a unit that nothing there stands
+    /// for, the lookouts are not found: each question must ask the units
+    /// themselves, since only the units asked reveal it.
+    fn find_lookouts(&mut self, p: PlayerId, mut in_view: InView) -> Res {
+        let n = self.squares.len();
+        let by_square = &mut self.lookouts.by_square;
+        by_square.iter_mut().for_each(Vec::clear);
+        by_square.resize_with(n, Vec::new);
         for a in self.pl(p).allied.clone() {
             for (bucket, units) in self.pl(a).buckets.clone() {
                 for u in units {
@@ -454,7 +475,7 @@ impl World {
                         squares.clone()
                     } else {
                         if e.airground_type == AirGround::Ground && self.is_beside_a_wall(s) {
-                            return Ok(None);
+                            return Ok(());
                         }
                         let squares = self.get_observed_squares(u, false)?;
                         if let Some(o) = outlook {
@@ -463,12 +484,13 @@ impl World {
                         squares
                     };
                     for s in squares {
-                        lookouts[s.0 as usize].push(lookout);
+                        self.lookouts.by_square[s.0 as usize].push(lookout);
                     }
                 }
             }
         }
-        Ok(Some(lookouts))
+        self.lookouts.found = true;
+        Ok(())
     }
 
     /// `None` for a unit whose imperative `go` aims at something that
@@ -506,7 +528,7 @@ impl World {
             .update_perception(p)
             .and_then(|()| self.update_memory(p, &previous));
         self.observed_cache = None;
-        self.lookouts = None;
+        self.lookouts.found = false;
         result
     }
 
@@ -550,7 +572,7 @@ impl World {
                 done.push(k);
             }
         }
-        self.lookouts = self.find_lookouts(p, in_view)?;
+        self.find_lookouts(p, in_view)?;
         let partially: BTreeSet<SquareId> = partially.difference(&observed).copied().collect();
         {
             let pl = self.plm(p);
@@ -612,28 +634,33 @@ impl World {
         let observed = self.pl(p).observed_squares.clone();
         self.plm(p).observed_before_squares.extend(observed);
         let duration = self.pl(p).memory_duration();
-        // Taken out while the world is asked about each: nothing asked reads
-        // the memory.
-        let mut memory = std::mem::take(&mut self.plm(p).memory);
-        let mut kept = Ok(());
-        memory.retain(|id, r| {
-            let live = self.e(*id);
-            if self.pl(p).perception.contains(id)
-                || live.place.is_none()
-                || (live.stats.speed != 0 && r.time_stamp + duration < self.time)
+        let mut forgotten = Vec::new();
+        let mut in_doubt = Vec::new();
+        // All three are in id order.
+        let mut perceived = self.pl(p).perception.iter().peekable();
+        let mut left = self.left_the_map.iter().peekable();
+        for (id, r) in &self.pl(p).memory {
+            while perceived.next_if(|&o| o < id).is_some() {}
+            while left.next_if(|&o| o < id).is_some() {}
+            if perceived.peek() == Some(&id)
+                || (left.peek() == Some(&id) && self.e(*id).place.is_none())
+                || (!r.is_scenery
+                    && r.time_stamp + duration < self.time
+                    && self.e(*id).stats.speed != 0)
             {
-                return false;
+                forgotten.push(*id);
+            } else if !self.nobody_sees(r.square) {
+                in_doubt.push(Seen::of(&r.snapshot));
             }
-            match self.is_seeing(p, Seen::of(&r.snapshot), true) {
-                Ok(seen) => !seen,
-                Err(e) => {
-                    kept = Err(e);
-                    true
-                }
+        }
+        for u in in_doubt {
+            if self.is_seeing(p, u, true)? {
+                forgotten.push(u.id);
             }
-        });
-        self.plm(p).memory = memory;
-        kept?;
+        }
+        for id in forgotten {
+            self.plm(p).memory.remove(&id);
+        }
         let gone: Vec<EntityId> = previous
             .difference(&self.pl(p).perception)
             .copied()
@@ -657,13 +684,7 @@ impl World {
             return;
         }
         let snapshot = Arc::new(self.e(o).clone());
-        self.plm(p).memory.insert(
-            o,
-            Remembrance {
-                time_stamp: time,
-                snapshot,
-            },
-        );
+        self.plm(p).memory.insert(o, Remembrance::new(time, snapshot));
     }
 
     /// Whether the player remembers the entity.
@@ -695,7 +716,9 @@ impl World {
         let allied = self.pl(p).allied.clone();
         // Both in id order.
         let perceived = self.pl(p).perception.iter().map(|&o| self.e(o));
-        let remembered = self.pl(p).memory.values().map(|r| &*r.snapshot);
+        let remembered = self.pl(p).memory.values();
+        // Scenery changes nothing here.
+        let remembered = remembered.filter(|r| !r.is_scenery).map(|r| &*r.snapshot);
         let entities = perceived.chain(remembered);
         for o in entities {
             let Some(Place::Square(place)) = o.place else {

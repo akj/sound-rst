@@ -1158,10 +1158,7 @@ fn a_build_on_remembered_land_taken_this_turn_is_impossible_and_refunded() {
     // The player remembers the meadow; another building takes it earlier
     // in this turn, after the player's memory was brought up to date.
     let snapshot = std::sync::Arc::new(w.e(meadow).clone());
-    let remembered = crate::player::Remembrance {
-        time_stamp: w.time,
-        snapshot: snapshot.clone(),
-    };
+    let remembered = crate::player::Remembrance::new(w.time, snapshot.clone());
     w.plm(me).memory.insert(meadow, remembered);
     let memory = crate::entity::MemoryRef {
         owner: me,

@@ -207,7 +207,8 @@ pub struct World {
     entities: Entities,
     /// Entities that left the map since the last turn began, or were kept
     /// then because something named them: what the next turn may free.
-    left_the_map: BTreeSet<EntityId>,
+    /// Every entity that is nowhere is here, and some that came back.
+    pub(crate) left_the_map: BTreeSet<EntityId>,
     pub(crate) active_objects: Vec<EntityId>,
     players_arena: Vec<Player>,
     /// The players still in the game, in creation order.
@@ -223,8 +224,7 @@ pub struct World {
     pub(crate) path_cache: PathCache,
     /// The squares each unit observes, during one player's perception update.
     pub(crate) observed_cache: Option<BTreeMap<(EntityId, bool), Vec<SquareId>>>,
-    /// Who has each square in view, during one player's perception update.
-    pub(crate) lookouts: Option<Lookouts>,
+    pub(crate) lookouts: Lookouts,
     previous_slow_update: i64,
     /// Groups joined with `join_group`, shared by all players as in the
     /// original (where the dict is a class attribute).
@@ -426,7 +426,7 @@ impl World {
             graphs: Graphs::default(),
             path_cache: PathCache::default(),
             observed_cache: None,
-            lookouts: None,
+            lookouts: Lookouts::default(),
             previous_slow_update: 0,
             groups: Vec::new(),
             pending_commands: Vec::new(),
