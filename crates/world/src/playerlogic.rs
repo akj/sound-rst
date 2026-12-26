@@ -44,6 +44,41 @@ impl Seen {
     }
 }
 
+/// What decides what a unit has in view and which walls it reveals: two
+/// units with the same outlook have the same squares in view.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Outlook {
+    player: Option<PlayerId>,
+    place: Option<Place>,
+    height: i64,
+    on_ground: bool,
+}
+
+type InView = BTreeMap<Outlook, Vec<SquareId>>;
+
+/// A unit that has a square in view.
+#[derive(Clone, Copy)]
+pub(crate) struct Lookout {
+    x: i64,
+    y: i64,
+    /// The square of its sight range.
+    sight2: i64,
+    /// The bucket it was in when the turn began: it sees only what is in
+    /// that bucket or beside it.
+    bucket: (i64, i64),
+}
+
+/// The units that have each square in view, by the square's index.
+pub(crate) type Lookouts = Vec<Vec<Lookout>>;
+
+impl Lookout {
+    fn sees(&self, u: &Seen) -> bool {
+        square_of_distance(self.x, self.y, u.x, u.y) < self.sight2
+            && self.bucket.0.abs_diff(floordiv(u.x, BUCKET_SIDE)) <= 1
+            && self.bucket.1.abs_diff(floordiv(u.y, BUCKET_SIDE)) <= 1
+    }
+}
+
 impl World {
     // relations
 
@@ -365,33 +400,97 @@ impl World {
         if u.hidden && (is_copy || !self.pl(p).detected_units.contains(&u.id)) {
             return Ok(false);
         }
-        let Some(Place::Square(us)) = u.place else {
-            // An interior is never among the observed squares, but the
-            // original still computes them.
-            for avp in self.pl(p).allied.clone() {
-                for avu in self.potential_neighbors(avp, u.x, u.y) {
-                    let a = self.e(avu);
-                    if square_of_distance(a.x, a.y, u.x, u.y)
-                        < a.stats.sight_range * a.stats.sight_range
-                    {
-                        self.get_observed_squares(avu, false)?;
-                    }
-                }
-            }
-            return Ok(false);
-        };
+        // An interior is never among the observed squares.
+        let square = u.place.and_then(Place::square);
+        if let Some(lookouts) = &self.lookouts {
+            return Ok(square.is_some_and(|s| lookouts[s.0 as usize].iter().any(|l| l.sees(&u))));
+        }
         for avp in self.pl(p).allied.clone() {
             for avu in self.potential_neighbors(avp, u.x, u.y) {
                 let a = self.e(avu);
                 let r2 = a.stats.sight_range * a.stats.sight_range;
-                if square_of_distance(a.x, a.y, u.x, u.y) < r2
-                    && self.get_observed_squares(avu, false)?.contains(&us)
-                {
-                    return Ok(true);
+                if square_of_distance(a.x, a.y, u.x, u.y) < r2 {
+                    let observed = self.get_observed_squares(avu, false)?;
+                    if square.is_some_and(|s| observed.contains(&s)) {
+                        return Ok(true);
+                    }
                 }
             }
         }
         Ok(false)
+    }
+
+    /// The allied units that have each square in view, for
+    /// [`World::is_seeing`] to ask of one square instead of every allied
+    /// unit around. `in_view` holds what the units already asked have in
+    /// view.
+    ///
+    /// Asking a unit what it has in view reveals the walls beside it. What
+    /// a unit in `in_view` revealed stands for every unit with the same
+    /// [`Outlook`]. `None` if a wall is beside a unit that nothing there
+    /// stands for: then each question must ask the units themselves, since
+    /// only the units asked reveal it.
+    fn find_lookouts(&mut self, p: PlayerId, mut in_view: InView) -> Res<Option<Lookouts>> {
+        let mut lookouts: Lookouts = vec![Vec::new(); self.squares.len()];
+        for a in self.pl(p).allied.clone() {
+            for (bucket, units) in self.pl(a).buckets.clone() {
+                for u in units {
+                    let e = self.e(u);
+                    let Some(Place::Square(s)) = e.place else {
+                        continue;
+                    };
+                    let lookout = Lookout {
+                        x: e.x,
+                        y: e.y,
+                        sight2: e.stats.sight_range * e.stats.sight_range,
+                        bucket,
+                    };
+                    let outlook = self.outlook(e)?;
+                    let known = outlook.as_ref().and_then(|o| in_view.get(o));
+                    let squares = if let Some(squares) = known {
+                        squares.clone()
+                    } else {
+                        if e.airground_type == AirGround::Ground && self.is_beside_a_wall(s) {
+                            return Ok(None);
+                        }
+                        let squares = self.get_observed_squares(u, false)?;
+                        if let Some(o) = outlook {
+                            in_view.insert(o, squares.clone());
+                        }
+                        squares
+                    };
+                    for s in squares {
+                        lookouts[s.0 as usize].push(lookout);
+                    }
+                }
+            }
+        }
+        Ok(Some(lookouts))
+    }
+
+    /// `None` for a unit whose imperative `go` aims at something that
+    /// closes an exit: that is its enemy, and for no other unit of its
+    /// player.
+    fn outlook(&self, e: &Entity) -> Res<Option<Outlook>> {
+        let aims_at_a_wall = e.has_imperative_orders()
+            && matches!(e.orders()[0].target(), Some(Target::Entity(t))
+                if self.e(*t).blocked_exit().is_some());
+        Ok(if aims_at_a_wall {
+            None
+        } else {
+            Some(Outlook {
+                player: e.player(),
+                place: e.place,
+                height: self.height_of(e)?,
+                on_ground: e.airground_type == AirGround::Ground,
+            })
+        })
+    }
+
+    /// Whether something closes an exit of the square, on either side.
+    fn is_beside_a_wall(&self, s: SquareId) -> bool {
+        let exits = &self.square(s).exits;
+        exits.iter().any(|&x| !self.exit_blockers(x).is_empty())
     }
 
     pub(crate) fn update_perception_and_memory(&mut self, p: PlayerId) -> Res {
@@ -404,6 +503,7 @@ impl World {
             .update_perception(p)
             .and_then(|()| self.update_memory(p, &previous));
         self.observed_cache = None;
+        self.lookouts = None;
         result
     }
 
@@ -423,6 +523,7 @@ impl World {
         let mut perception: BTreeSet<EntityId> = BTreeSet::new();
         let mut observed: BTreeSet<SquareId> = BTreeSet::new();
         let mut partially: BTreeSet<SquareId> = BTreeSet::new();
+        let mut in_view = InView::new();
         let sw = self.square_width();
         for ap in self.pl(p).allied.clone() {
             let mut done: Vec<(bool, bool, i64, Option<Place>)> = Vec::new();
@@ -438,10 +539,15 @@ impl World {
                     continue;
                 }
                 observed.extend(self.get_observed_squares(u, true)?);
-                partially.extend(self.get_observed_squares(u, false)?);
+                let squares = self.get_observed_squares(u, false)?;
+                partially.extend(squares.iter().copied());
+                if let Some(o) = self.outlook(self.e(u))? {
+                    in_view.insert(o, squares);
+                }
                 done.push(k);
             }
         }
+        self.lookouts = self.find_lookouts(p, in_view)?;
         let partially: BTreeSet<SquareId> = partially.difference(&observed).copied().collect();
         {
             let pl = self.plm(p);

@@ -18,6 +18,7 @@ use crate::known::KnownEntity;
 use crate::map::MapDef;
 use crate::pathfinding::{Graphs, PathCache};
 use crate::player::{EndOfTurn, Player};
+use crate::playerlogic::Lookouts;
 use crate::pyrandom::PyRandom;
 use crate::rules::{AiScripts, AirGround, HarmTarget, Rules, TypeId, VIRTUAL_TIME_INTERVAL};
 use crate::square::Square;
@@ -222,6 +223,8 @@ pub struct World {
     pub(crate) path_cache: PathCache,
     /// The squares each unit observes, during one player's perception update.
     pub(crate) observed_cache: Option<BTreeMap<(EntityId, bool), Vec<SquareId>>>,
+    /// Who has each square in view, during one player's perception update.
+    pub(crate) lookouts: Option<Lookouts>,
     previous_slow_update: i64,
     /// Groups joined with `join_group`, shared by all players as in the
     /// original (where the dict is a class attribute).
@@ -273,6 +276,7 @@ impl Hash for World {
             graphs: _,
             path_cache: _,
             observed_cache: _,
+            lookouts: _,
             previous_slow_update,
             groups,
             pending_commands: _,
@@ -422,6 +426,7 @@ impl World {
             graphs: Graphs::default(),
             path_cache: PathCache::default(),
             observed_cache: None,
+            lookouts: None,
             previous_slow_update: 0,
             groups: Vec::new(),
             pending_commands: Vec::new(),
