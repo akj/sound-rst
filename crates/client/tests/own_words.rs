@@ -151,7 +151,7 @@ fn the_menus_say_the_titles_of_a_campaign_and_its_missions_in_their_own_words() 
 /// the game called it, in the language it was saved in.
 #[test]
 fn the_load_menu_says_a_save_in_the_words_of_its_map() {
-    let title = format!("title my_isle numeral_1\n{MAP}");
+    let title = format!("title my_isle silence/long numeral_1\n{MAP}");
     let script = Script::new()
         .at(5.0)
         .tap(Key::Down)
@@ -181,7 +181,8 @@ fn the_load_menu_says_a_save_in_the_words_of_its_map() {
     let _ = soundrts::saves::load::load_menu(&mut h.client);
     let said = h.said_since(from);
     assert!(
-        said[1].starts_with("<event/healed> xisle L'I\u{302}le de Skye & environs! 1 , 0 minutes"),
+        said[1]
+            .starts_with("<event/healed> xisle L'I\u{302}le de Skye & environs! . 1 , 0 minutes"),
         "{said:?}"
     );
 }
@@ -255,6 +256,16 @@ fn a_room_says_the_title_of_a_map_from_a_server_which_replaces_no_word_of_the_ga
             "isle The Isle of Skye 1 , watchers welcome",
         ],
         "{said:?}"
+    );
+    // Of a map not here, another map's words are never said.
+    let isle = h.client.res.multiplayer_maps();
+    let isle = isle.iter().find(|m| m.downloaded).unwrap();
+    h.client.res.set_map(Some(isle));
+    let title = h.client.res.room_title(&isle.info().unwrap(), None);
+    assert_eq!(
+        title[1..],
+        [MsgPart::literal("1")],
+        "the game has numeral_1, and only the map my_isle"
     );
 }
 

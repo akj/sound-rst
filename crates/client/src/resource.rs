@@ -401,8 +401,9 @@ impl Resources {
     }
 
     /// `title` with its names turned into the words of these mods, this
-    /// campaign and this map. A name without words, such as a recording's,
-    /// stays a name.
+    /// campaign and this map. The name of a recording stays a name. A name
+    /// that they do not have goes: another map, loaded when the title is
+    /// said, could have words for it.
     fn title_over(
         &self,
         title: &Msg,
@@ -421,27 +422,22 @@ impl Resources {
             self.phrases_with(mods, campaign, map)
         };
         let words = |part: &MsgPart| match part {
-            MsgPart::Name(name) => sounds.text(name).map(MsgPart::Literal),
-            _ => None,
+            MsgPart::Name(name) => match sounds.text(name) {
+                Some(words) => Some(MsgPart::Literal(words)),
+                None => sounds.has(name).then(|| part.clone()),
+            },
+            _ => Some(part.clone()),
         };
-        title
-            .iter()
-            .map(|p| words(p).unwrap_or_else(|| p.clone()))
-            .collect()
+        title.iter().filter_map(words).collect()
     }
 
-    /// The phrases with these layers, which are not loaded.
+    /// The phrases and the sounds with these layers, which are not loaded.
     /// Their mistakes are told when they are.
     fn phrases_with(&self, mods: &str, campaign: Option<Package>, map: Option<Layer>) -> Sounds {
         let (layers, _, _) = self.layers_with(mods, campaign, map);
         let language = self.best_language(&layers);
         let phrases = layers.phrases(&languages_read(&language));
-        // Recordings matter only to a map from a server, which cannot take
-        // their names. To list them reads every folder of them.
-        let mut sounds = layers.sounds(&language);
-        if phrases.add_only.is_empty() {
-            sounds.replace.clear();
-        }
+        let sounds = layers.sounds(&language);
         let mut cache = SoundCache::new(
             &phrases.replace,
             &sounds.replace,

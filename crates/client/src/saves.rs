@@ -326,7 +326,7 @@ fn clean_title(title: &Msg) -> Msg {
     let clean = |s: &str| -> String {
         s.chars()
             .filter(|c| {
-                let of_direction = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                let of_direction = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
                     | '\u{2066}'..='\u{2069}');
                 !c.is_control() && !of_direction && !matches!(c, '<' | '>')
             })
@@ -341,7 +341,7 @@ fn clean_title(title: &Msg) -> Msg {
             other => other.clone(),
         })
         .filter(|p| match p {
-            MsgPart::Literal(s) => s.chars().any(char::is_alphanumeric),
+            MsgPart::Literal(s) => !s.trim().is_empty(),
             MsgPart::Name(s) => soundrts_world::msg::is_name(s),
             _ => true,
         })

@@ -282,7 +282,7 @@ fn a_title_that_the_menus_cannot_say_is_told() {
         &[
             (
                 "map.txt",
-                &format!("{mission}title my_isle song/saga\nobjective song/saga\n"),
+                &format!("{mission}title my_isle song/saga footman\nobjective song/saga\n"),
             ),
             ("text/en.txt", "my_isle = The Isle of Skye\n"),
         ],

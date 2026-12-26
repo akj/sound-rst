@@ -80,6 +80,9 @@ pub enum Kept {
         name: String,
         package: Package,
         path: String,
+        /// Said if the recording cannot be opened: the English words of a
+        /// phrase.
+        otherwise: Option<&'static str>,
     },
 }
 
@@ -318,82 +321,102 @@ impl SoundCache {
         self.txt.get(key).map(String::as_str)
     }
 
-    /// What a name becomes: its phrase, else its sound. A name that names
-    /// nothing says nothing, and is reported once: it is never said as
-    /// written, since a map from a server chooses its names.
-    fn named(&mut self, name: &str) -> Option<Spoken> {
-        if let Some(t) = self.text(name) {
-            return Some(Spoken::Text(t.to_owned()));
-        }
-        let sound = self.get_sound(name, false).map(Spoken::Sound);
-        if sound.is_none() && self.missing.len() < 1000 && self.missing.insert(name.to_owned()) {
-            self.log
-                .warning(format!("{name} names no phrase and no sound"));
-        }
-        sound
-    }
-
-    /// What a message part becomes: words to speak or a sound to play, or
-    /// nothing for a name that names nothing. A phrase is the words or
-    /// the recording that the resources have for it, in the player's
-    /// language, and else its English words.
-    pub fn translate(&mut self, part: &MsgPart) -> Option<Spoken> {
-        Some(match part {
-            MsgPart::Phrase(p) => {
-                let known = self.has(p.id()).then(|| self.named(p.id())).flatten();
-                known.unwrap_or_else(|| Spoken::Text(p.english().to_owned()))
-            }
-            MsgPart::Sound(c) => return self.named(c.sound()),
-            MsgPart::Count(n) => Spoken::Text(n.to_string()),
-            MsgPart::Pause(Pause::Short) => Spoken::Text(",".to_owned()),
-            MsgPart::Pause(Pause::Long) => Spoken::Text(".".to_owned()),
-            MsgPart::Literal(t) => Spoken::Text(t.clone()),
-            MsgPart::Name(name) => return self.named(name),
+    /// The recording that a name plays: none if it has words.
+    pub fn recording(&self, name: &str) -> Option<Kept> {
+        let recording = self.sounds.get(name)?;
+        Some(Kept::Sound {
+            name: name.to_owned(),
+            package: recording.package.clone(),
+            path: recording.path.clone(),
+            otherwise: None,
         })
     }
 
-    /// What a message part becomes, to be said later with
-    /// [`SoundCache::spoken`], whatever is loaded then.
+    /// What a name becomes: its phrase, else its recording.
+    fn named(&self, name: &str) -> Option<Kept> {
+        let words = self.text(name).map(|t| Kept::Text(t.to_owned()));
+        words.or_else(|| self.recording(name))
+    }
+
+    /// As [`SoundCache::named`]. A name that names nothing says nothing, and
+    /// is reported once: it is never said as written, since a map from a
+    /// server chooses its names.
+    fn named_or_reported(&mut self, name: &str) -> Option<Kept> {
+        let kept = self.named(name);
+        if kept.is_none() && self.missing.len() < 1000 && self.missing.insert(name.to_owned()) {
+            self.log
+                .warning(format!("{name} names no phrase and no sound"));
+        }
+        kept
+    }
+
+    /// What a message part becomes, to be said now or later with
+    /// [`SoundCache::spoken`], whatever is loaded then; nothing for a name
+    /// that names nothing. A phrase is the words or the recording that the
+    /// resources have for it, in the player's language, and else its
+    /// English words. No recording is opened.
     pub fn keep(&mut self, part: &MsgPart) -> Option<Kept> {
-        let name = match self.translate(part)? {
-            Spoken::Text(t) => return Some(Kept::Text(t)),
-            Spoken::Sound(s) => s.key.clone(),
-        };
-        let recording = self.sounds.get(&name)?;
-        Some(Kept::Sound {
-            package: recording.package.clone(),
-            path: recording.path.clone(),
-            name,
+        Some(match part {
+            MsgPart::Phrase(p) => match self.named(p.id()) {
+                Some(Kept::Sound {
+                    name,
+                    package,
+                    path,
+                    ..
+                }) => Kept::Sound {
+                    name,
+                    package,
+                    path,
+                    otherwise: Some(p.english()),
+                },
+                words => words.unwrap_or_else(|| Kept::Text(p.english().to_owned())),
+            },
+            MsgPart::Sound(c) => return self.named_or_reported(c.sound()),
+            MsgPart::Count(n) => Kept::Text(n.to_string()),
+            MsgPart::Pause(Pause::Short) => Kept::Text(",".to_owned()),
+            MsgPart::Pause(Pause::Long) => Kept::Text(".".to_owned()),
+            MsgPart::Literal(t) => Kept::Text(t.clone()),
+            MsgPart::Name(name) => return self.named_or_reported(name),
         })
     }
 
     /// The words, or the sound with its volume of now, of a part kept.
-    /// None for a recording that cannot be opened.
+    /// Nothing for a recording that cannot be opened and has no words.
     pub fn spoken(&mut self, kept: &Kept) -> Option<Spoken> {
-        let (name, package, path) = match kept {
+        let (name, package, path, otherwise) = match kept {
             Kept::Text(t) => return Some(Spoken::Text(t.clone())),
             Kept::Sound {
                 name,
                 package,
                 path,
-            } => (name, package, path),
+                otherwise,
+            } => (name, package, path, otherwise),
         };
         let loaded = |r: &Recording| r.package == *package && r.path == *path;
-        if self.sounds.get(name).is_some_and(loaded) {
-            return self.get_sound(name, false).map(Spoken::Sound);
-        }
-        match self.open(name, &Recording::new(package, path.clone())) {
-            Ok((sound, rest)) => {
-                self.decode(rest);
-                Some(Spoken::Sound(sound))
+        let sound = if self.sounds.get(name).is_some_and(loaded) {
+            self.get_sound(name, false)
+        } else {
+            match self.open(name, &Recording::new(package, path.clone())) {
+                Ok((sound, rest)) => {
+                    self.decode(rest);
+                    Some(sound)
+                }
+                Err(e) => {
+                    let package = &package.name;
+                    self.log
+                        .warning(format!("couldn't load {path} from {package}: {e}"));
+                    None
+                }
             }
-            Err(e) => {
-                let package = &package.name;
-                self.log
-                    .warning(format!("couldn't load {path} from {package}: {e}"));
-                None
-            }
-        }
+        };
+        let words = || otherwise.map(|t| Spoken::Text(t.to_owned()));
+        sound.map(Spoken::Sound).or_else(words)
+    }
+
+    /// What a message part becomes now: words to speak or a sound to play.
+    pub fn translate(&mut self, part: &MsgPart) -> Option<Spoken> {
+        let kept = self.keep(part)?;
+        self.spoken(&kept)
     }
 
     /// Decodes the rest of a sound in the background.
@@ -451,6 +474,10 @@ impl Sounds {
 
     pub fn keep(&self, part: &MsgPart) -> Option<Kept> {
         self.0.borrow_mut().keep(part)
+    }
+
+    pub fn recording(&self, name: &str) -> Option<Kept> {
+        self.0.borrow().recording(name)
     }
 
     pub fn spoken(&self, kept: &Kept) -> Option<Spoken> {
