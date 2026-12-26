@@ -26,7 +26,7 @@ use crate::client::Client;
 use crate::config::DEFAULT_LOGIN;
 use crate::input::{Event, InputPoint, Key};
 use crate::mainmenu::modify_login;
-use crate::mapfile::{Map, title_of};
+use crate::mapfile::Map;
 use crate::menu::{Action, Choice, Exit, Flow, Menu, input_string, string_to_msg};
 use crate::net::conn::{self, BadCertificate, ConnectError, Connection, ServerAddress, Transport};
 use crate::net::lobby::{
@@ -922,9 +922,9 @@ fn build_room(cx: &mut Client, factions: &[String]) -> Menu {
         [msg(Phrase::QuitMenuItem), msg(Phrase::LeaveThisGame)].concat(),
         Action::CloseMenu,
     ));
-    // Entering the room said the title. It never changes here: a new one
-    // would cut off the item being said.
-    Menu::new(title_of(&room.state.map), choices)
+    // Entering the room said its title. A title here, once it changed, would
+    // cut off the item being said.
+    Menu::new(Vec::new(), choices)
 }
 
 /// Asks the server to start the room's game: the room's host only. The
