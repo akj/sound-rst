@@ -586,11 +586,13 @@ impl SocketLink {
 
 impl Drop for SocketLink {
     fn drop(&mut self) {
-        // Without a receiver, a thread waiting to hand over a message, or to
-        // write to a server that no longer reads, gives up at once; without
-        // a sender, it closes the socket, within CLOSE_TIMEOUT.
-        self.events = None;
+        // Without a sender, the thread closes the socket, within
+        // CLOSE_TIMEOUT; without a receiver, one waiting to hand over a
+        // message, or to write to a server that no longer reads, gives up at
+        // once. In this order: a thread that saw only the receiver gone
+        // would stop without telling the server.
         self.out = None;
+        self.events = None;
         if let Some(thread) = self.thread.take() {
             let mut closing = closing();
             closing.retain(|(_, t)| !t.is_finished());
