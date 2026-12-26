@@ -11,7 +11,7 @@ use crate::collision::CollisionMatrix;
 use crate::command::Command;
 use crate::entity::{
     Action, ActionKind, COLLISION_RADIUS, Creature, Entity, EntityId, Kind, MemoryRef, Names,
-    Place, PlayerId, SquareId, Target, hash_apart,
+    Place, PlayerId, SquareId, Target,
 };
 use crate::events::{EntityEvent, Event};
 use crate::known::KnownEntity;
@@ -301,72 +301,6 @@ impl Hash for World {
         collision_air.hash(state);
         previous_slow_update.hash(state);
         groups.hash(state);
-    }
-}
-
-impl World {
-    /// Shares what no turn changes with `other`, a world built from the
-    /// same setup, as a clone of it would.
-    pub(crate) fn share_with(&mut self, other: &World) {
-        self.rules = Arc::clone(&other.rules);
-        self.ai_scripts = Arc::clone(&other.ai_scripts);
-        self.map = Arc::clone(&other.map);
-    }
-
-    /// The bytes a clone of this world takes, at most or nearly: its
-    /// longest lists as stored, and the bytes that the hash of everything
-    /// a clone does not share takes in, with each remembered entity once.
-    pub(crate) fn copy_size(&self) -> u64 {
-        /// A list's pointer, length and capacity, and the least that is
-        /// allocated for what it holds.
-        const LIST: u64 = 24 + 32;
-        #[derive(Default)]
-        struct Count(u64);
-        impl Hasher for Count {
-            fn write(&mut self, bytes: &[u8]) {
-                self.0 = self.0.saturating_add(bytes.len() as u64);
-            }
-            // A list or a map gives its length, and a string ends with this
-            // byte. Each has an allocation of its own.
-            fn write_usize(&mut self, _: usize) {
-                self.0 = self.0.saturating_add(LIST);
-            }
-            fn write_u8(&mut self, byte: u8) {
-                self.0 = self.0.saturating_add(if byte == 0xff { LIST } else { 1 });
-            }
-            // What kind an enum is, which is no length.
-            fn write_isize(&mut self, _: isize) {
-                self.0 = self.0.saturating_add(8);
-            }
-            fn finish(&self) -> u64 {
-                self.0
-            }
-        }
-        let lists = [
-            size_of_val(self.entities.slots.as_slice()),
-            size_of_val(self.squares.as_slice()),
-            size_of_val(self.players_arena.as_slice()),
-        ];
-        let mut count = Count(lists.iter().fold(0, |sum, &n| sum.saturating_add(n as u64)));
-        let mut remembered = hash_apart(self, &mut count);
-        let mut counted = BTreeSet::new();
-        while let Some(e) = remembered.pop() {
-            if counted.insert(Arc::as_ptr(&e)) {
-                remembered.extend(hash_apart(&*e, &mut count));
-            }
-        }
-        // What the hash of a world leaves out, and a large map, or a long
-        // or hostile game, can make large.
-        self.grid_names.hash(&mut count);
-        self.grid_xy.hash(&mut count);
-        self.square_by_obj.hash(&mut count);
-        self.entities.index.hash(&mut count);
-        self.harm_target_types.hash(&mut count);
-        self.graphs.hash(&mut count);
-        self.path_cache.hash(&mut count);
-        // A hash set has room for more than twice the cells hashed above.
-        let cells = self.collision_ground.len() + self.collision_air.len();
-        count.0.saturating_add(24 * cells as u64)
     }
 }
 

@@ -155,19 +155,11 @@ impl Record {
         self.turns.partition_point(|t| t.number < turns_run)
     }
 
-    /// The record as it was once `turns_run` turns had run, before any
-    /// command of the next.
-    fn up_to(&self, turns_run: u64) -> Record {
-        Record {
-            setup: self.setup.clone(),
-            turns: self
-                .turns
-                .iter()
-                .take(self.index_of(turns_run))
-                .cloned()
-                .collect(),
-            turns_run,
-        }
+    /// Makes it the record it was once `turns_run` turns had run, before
+    /// any command of the next.
+    pub(crate) fn back_to(&mut self, turns_run: u64) {
+        self.turns.truncate(self.index_of(turns_run));
+        self.turns_run = turns_run;
     }
 
     /// Notes a command the host has taken, for the next step.
@@ -267,15 +259,15 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, ReplayError>) -> Result<T, ReplayErr
 /// not asked for is kept.
 ///
 /// It keeps copies of the game as it goes (`copies`), so that going back
-/// ([`Replayer::seek`]) does not replay the whole game.
+/// ([`Replayer::go_back`]) does not replay the whole game.
 ///
 /// `R` holds the record: a reference, or a shared record that outlives
 /// the replayer.
 ///
 /// A command the game refuses, or a failure of the simulation, is an
 /// error, never a panic; the host is left as the error left it, so every
-/// later call is that error again, until a seek goes back. After a refusal,
-/// [`Replayer::message`] still answers.
+/// later call is that error again, until the replay goes back. After a
+/// refusal, [`Replayer::message`] and [`Replayer::game_end`] still answer.
 pub struct Replayer<R: std::borrow::Borrow<Record>> {
     record: R,
     host: Host,
@@ -332,25 +324,21 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
         self.turns_run() >= self.record().turns_run()
     }
 
-    /// Goes as near before turn `target`, a number of turns run, as can be
-    /// without running a turn: to the last copy up to there, or to the
-    /// start of the game, unless the game is already nearer. The turns
-    /// left are run with [`Replayer::step_seats`]. An error leaves the
+    /// Goes back to turn `target`, a number of turns run, or as near before
+    /// it as can be without running a turn: to the last copy up to there,
+    /// or to the start of the game. The turns left, and those to a turn
+    /// ahead, are run with [`Replayer::step_seats`]. An error leaves the
     /// replay where it was.
-    pub fn seek(&mut self, target: u64) -> Result<(), ReplayError> {
-        let here = self.turns_run();
-        match self.copies.before(target) {
-            Some((turn, world)) if target < here || here < turn => {
-                let record = self.record.borrow();
-                self.host.go_to(world.clone(), record.up_to(turn));
-            }
-            None if target < here => {
+    pub fn go_back(&mut self, target: u64) -> Result<(), ReplayError> {
+        if target >= self.turns_run() {
+            return Ok(());
+        }
+        match self.copies.back_to(target) {
+            Some((turn, world)) => self.host.go_back(turn, world.clone()),
+            None => {
                 let setup = &self.record.borrow().setup;
-                let mut host = guarded(|| Host::new(setup).map_err(ReplayError::Build))?;
-                host.world.share_with(&self.host.world);
-                self.host = host;
+                self.host = guarded(|| Host::new(setup).map_err(ReplayError::Build))?;
             }
-            _ => return Ok(()),
         }
         self.next = self.record().index_of(self.turns_run());
         self.broken = None;
@@ -361,11 +349,8 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     /// it, and gives each of `seats` what it was told, as
     /// [`Host::step_seats`] does. Once the record is over, nothing is run.
     pub fn step_seats(&mut self, seats: &[PlayerId]) -> Result<Vec<SeatTurn>, ReplayError> {
-        let before = self.turns_run();
         let turns = self.run_turn(seats)?;
-        if self.turns_run() > before {
-            self.copies.passed(self.turns_run(), &self.host.world);
-        }
+        self.copies.passed(self.turns_run(), &self.host.world);
         Ok(turns)
     }
 
@@ -388,7 +373,7 @@ impl<R: std::borrow::Borrow<Record>> Replayer<R> {
     pub fn message(&mut self, seat: PlayerId) -> Result<TurnMessage, ReplayError> {
         self.check_state()?;
         let host = &self.host;
-        guarded(|| Ok(host.message(seat))).inspect_err(|e| self.broken = Some(e.clone()))
+        Self::failing(&mut self.broken, || Ok(host.message(seat)))
     }
 
     /// What `seat` is sent when the game is over for it, as

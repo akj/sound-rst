@@ -271,12 +271,12 @@ impl Host {
         }
     }
 
-    /// Goes to another turn of the same game, back or on: `world` as it
-    /// was then, and the record of the game up to then.
-    pub(crate) fn go_to(&mut self, world: World, record: Record) {
+    /// Goes back to when `turn` turns of this game had run: `world` as it
+    /// was then.
+    pub(crate) fn go_back(&mut self, turn: u64, world: World) {
         self.world = world;
         self.warnings.clear();
-        self.record = record;
+        self.record.back_to(turn);
     }
 
     /// The record of the game so far: what it was built from, every

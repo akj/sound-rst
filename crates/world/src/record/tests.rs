@@ -224,8 +224,8 @@ fn a_replay_that_goes_back_or_on_tells_every_seat_what_it_was_told_live() {
         }
         // A minute is 200 turns. The copy of turn 800 is gone to twice:
         // what is played from a copy does not change it.
-        for (target, lands) in [(899, 800), (450, 400), (150, 0), (870, 800), (600, 600)] {
-            replayer.seek(target).unwrap();
+        for (target, lands) in [(899, 800), (870, 800), (600, 600), (450, 400), (150, 0)] {
+            replayer.go_back(target).unwrap();
             assert_eq!(replayer.turns_run(), lands);
             for (turn, (seat_turns, digest)) in told.iter().enumerate().skip(lands as usize) {
                 if replayer.turns_run() == lands + 130 {
@@ -241,9 +241,9 @@ fn a_replay_that_goes_back_or_on_tells_every_seat_what_it_was_told_live() {
                 }
             }
         }
-        // Nearer than any copy: the replay stays where it is.
-        replayer.seek(750).unwrap();
-        assert_eq!(replayer.turns_run(), 730);
+        // A turn ahead is gone to by stepping: the replay stays where it is.
+        replayer.go_back(750).unwrap();
+        assert_eq!(replayer.turns_run(), 130);
         assert_eq!(&replayer.into_host().unwrap().record(), &live.record());
     }
 }
@@ -267,7 +267,7 @@ fn a_record_replayed_a_turn_at_a_time_stops_at_a_refused_command_for_good() {
     assert_eq!(replayer.message(me).unwrap().time, 5 * 300);
     assert_eq!(replayer.turns_run(), 5);
     // Going back, the replay goes on to the same command.
-    replayer.seek(2).unwrap();
+    replayer.go_back(2).unwrap();
     for _ in 0..5 {
         replayer.step_seats(&[]).unwrap();
     }
@@ -511,29 +511,39 @@ fn a_hostile_record_that_plays_as_a_player_without_a_seat_keeps_nothing_it_is_to
     assert!(host.world.drain_events(other).is_empty());
 }
 
-#[test]
-fn a_replay_that_goes_back_to_the_start_keeps_the_rules_it_has() {
-    let (host, _) = play(10);
-    let mut replayer = Replayer::new(host.record()).unwrap();
-    let world = replayer.host().world().clone();
-    replayer.step_seats(&[]).unwrap();
-    replayer.seek(0).unwrap();
-    let again = replayer.host().world();
-    assert_eq!(again.time, 0);
-    assert!(std::sync::Arc::ptr_eq(&again.rules, &world.rules));
-    assert!(std::sync::Arc::ptr_eq(&again.ai_scripts, &world.ai_scripts));
-    assert!(std::sync::Arc::ptr_eq(&again.map, &world.map));
+/// The turns of the copies kept of a game of `turns` turns whose world
+/// stays as it is.
+fn copies_of(world: &crate::World, turns: u64) -> Vec<u64> {
+    let mut copies = Copies::new();
+    for turn in 1..=turns {
+        copies.passed(turn, world);
+    }
+    copies.turns()
 }
 
-/// A stranger's record can be of no turns, on a map larger than all the
-/// copies may be: stepping it once hung.
 #[test]
-fn a_hostile_record_of_no_turns_on_too_large_a_map_is_over_at_once() {
-    let record = Host::new(&setup()).unwrap().record().clone();
-    let mut replayer = Replayer::new(&record).unwrap();
-    replayer.copies = Copies::holding(0);
-    assert!(replayer.step_seats(&[]).unwrap().is_empty());
-    assert!(replayer.is_over());
+fn the_copies_are_a_minute_apart_and_further_apart_once_there_are_too_many() {
+    let host = Host::new(&setup()).unwrap();
+    let every = |n: u64, count: u64| (1..=count).map(|i| i * n).collect::<Vec<_>>();
+    assert_eq!(copies_of(host.world(), 6000), every(200, 30));
+    assert_eq!(copies_of(host.world(), 6200), every(400, 15));
+    assert_eq!(copies_of(host.world(), 12_000), every(400, 30));
+}
+
+/// The largest map, with a copy a minute, would take gigabytes.
+#[test]
+fn a_hostile_map_of_very_many_meadows_has_few_copies() {
+    let map = "square_width 12\nnb_columns 26\nnb_lines 20\nnb_meadows_by_square 50\n\
+               nb_players_min 1\nnb_players_max 2\nstarting_squares a1 b1\n\
+               starting_units townhall\nstarting_resources 10 10\n";
+    let host = Host::new(&GameSetup {
+        map: map.to_owned(),
+        ..setup()
+    })
+    .unwrap();
+    // 5 copies hold about 130,000 entities, and a sixth is too many.
+    assert_eq!(copies_of(host.world(), 1000), [200, 400, 600, 800, 1000]);
+    assert_eq!(copies_of(host.world(), 1200), [400, 800, 1200]);
 }
 
 /// Bytes changed anywhere in a record: it reads, or it is refused; what

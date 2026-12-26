@@ -11,11 +11,11 @@
 //! to the fastest pace, where the turns are replayed silently, as when
 //! loading, and only how far it has got is said. A pause stops the turns;
 //! the keys still answer. A jump replays silently and fast to a minute or
-//! five ahead or back, from the nearest copy of the game that the replay
-//! kept on its way ([`Replayer::seek`]), then says where the replay is.
-//! Nothing of the stretch skipped is said: the news waiting is kept in the
-//! log unheard, and the interface starts again from what the player
-//! followed knows there.
+//! five ahead, or to a minute or five back from the last copy of the game
+//! that the replay kept before there ([`Replayer::go_back`]), then says
+//! where the replay is. Nothing of the stretch skipped is said: the news
+//! waiting is kept in the log unheard, and the interface starts again
+//! from what the player followed knows there.
 //!
 //! When the record ends, the listener hears it, then the result and the
 //! score of the player followed. A turn the record cannot replay stops the
@@ -627,10 +627,11 @@ impl GameInterface {
     }
 
     /// The listener goes `minutes` of game time forward, or back below 0,
-    /// from where the replay is or is going, by replaying silently and
-    /// fast from the nearest copy of the game before it. The news waiting
-    /// is kept in the log unheard; once there, the listener hears where
-    /// the replay is. Anyone else hears that only a listener can.
+    /// from where the replay is or is going: forward by replaying silently
+    /// and fast, back by replaying again from the last copy of the game
+    /// before there. The news waiting is kept in the log unheard; once
+    /// there, the listener hears where the replay is. Anyone else hears
+    /// that only a listener can.
     pub(crate) fn listen_jump(&mut self, cx: &mut Client, minutes: i64) {
         let now = cx.clock.now();
         let Some(r) = self.replay() else {
@@ -646,7 +647,7 @@ impl GameInterface {
             cx.voice.item(&msg(Phrase::RecordingDamaged));
             return;
         }
-        if let Err(e) = r.replayer.seek(target) {
+        if let Err(e) = r.replayer.go_back(target) {
             return self.recording_broke(cx, &e);
         }
         let from = r.replayer.turns_run();

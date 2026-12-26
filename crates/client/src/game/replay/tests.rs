@@ -388,8 +388,6 @@ fn a_jump_back_replays_a_minute_at_most_however_far_the_game_has_got() {
     // From the copy of turn 1000, then from the start.
     assert_eq!(jump(Key::LeftBracket, Mods::NONE), (1000, 3));
     assert_eq!(jump(Key::LeftBracket, Mods::SHIFT), (0, 3));
-    // On again, over what was already replayed.
-    assert_eq!(jump(Key::RightBracket, Mods::SHIFT), (1000, 3));
 }
 
 /// The record of a training game on jl1 against a quiet computer, whose
