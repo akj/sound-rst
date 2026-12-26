@@ -277,12 +277,8 @@ impl Resources {
     }
 
     fn reload(&mut self) {
-        let (layers, mods, soundpacks) =
+        (self.layers, self.mods, self.soundpacks) =
             self.layers_with(&self.mods, self.campaign.clone(), self.map.clone());
-        if (&mods, &soundpacks) != (&self.mods, &self.soundpacks) {
-            self.room_titles.clear();
-        }
-        (self.layers, self.mods, self.soundpacks) = (layers, mods, soundpacks);
         if self.previous_layers.as_ref() != Some(&self.layers) {
             self.language = self.best_language(&self.layers);
             self.load_style_and_sounds();
@@ -326,6 +322,7 @@ impl Resources {
                 .warning(format!("{}: {} ignored", layer.describe(), file.path));
         }
         self.sounds.replace(cache);
+        self.room_titles.clear();
     }
 
     /// Changes the language, as if it were the best match.
@@ -427,7 +424,6 @@ impl Resources {
         if !title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
             return title.clone();
         }
-        let map = map.filter(|l| l.package().is_some_and(|p| p.isdir(TEXT_FOLDER)));
         let loaded = mods == self.mods && campaign == self.campaign && map == self.map;
         let sounds = if loaded {
             self.sounds.clone()
@@ -664,7 +660,7 @@ impl Resources {
             return None;
         }
         self.multiplayer_maps().into_iter().find(|m| {
-            m.resources.as_ref().is_some_and(|p| p.isdir(TEXT_FOLDER))
+            m.resources.is_some()
                 && m.named_title() == info.title
                 && m.hash().as_ref() == Some(&info.hash)
         })

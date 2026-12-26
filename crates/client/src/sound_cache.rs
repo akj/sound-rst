@@ -75,7 +75,8 @@ impl Recording {
 /// came with may be gone.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kept {
-    Text(String),
+    /// Shared with the cache: a story can say one long phrase many times.
+    Text(Arc<str>),
     Sound {
         name: String,
         package: Package,
@@ -141,7 +142,7 @@ fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
 /// opened when first used: it can play at once, and the rest of a long one
 /// is decoded meanwhile.
 pub struct SoundCache {
-    txt: HashMap<String, String>,
+    txt: HashMap<String, Arc<str>>,
     /// The place of each phrase among the phrases, in the order the
     /// language files give them.
     rank: HashMap<String, usize>,
@@ -180,7 +181,7 @@ impl SoundCache {
         for (name, words) in cache.phrases_of(texts) {
             let next = cache.rank.len();
             cache.rank.entry(name.clone()).or_insert(next);
-            cache.txt.insert(name, words);
+            cache.txt.insert(name, words.into());
         }
         for (package, dir) in sound_dirs.iter().rev() {
             for (name, path) in recordings(package, dir) {
@@ -198,8 +199,8 @@ impl SoundCache {
             }
         }
         // The silences are used as random noises in style.txt.
-        cache.txt.insert(SHORT_SILENCE.to_owned(), ",".to_owned());
-        cache.txt.insert(SILENCE.to_owned(), ".".to_owned());
+        cache.txt.insert(SHORT_SILENCE.to_owned(), ",".into());
+        cache.txt.insert(SILENCE.to_owned(), ".".into());
         cache
     }
 
@@ -247,7 +248,7 @@ impl SoundCache {
             } else if let Some(words) = txt.remove(&name) {
                 let next = self.rank.len();
                 self.rank.entry(name.clone()).or_insert(next);
-                self.txt.insert(name, words);
+                self.txt.insert(name, words.into());
             }
         }
         let mut sounds = HashMap::new();
@@ -318,7 +319,7 @@ impl SoundCache {
     }
 
     pub fn text(&self, key: &str) -> Option<&str> {
-        self.txt.get(key).map(String::as_str)
+        self.txt.get(key).map(|t| &**t)
     }
 
     /// The recording that a name plays: none if it has words.
@@ -337,7 +338,7 @@ impl SoundCache {
 
     /// What a name becomes: its phrase, else its recording.
     fn named(&self, name: &str) -> Option<Kept> {
-        let words = self.text(name).map(|t| Kept::Text(t.to_owned()));
+        let words = self.txt.get(name).map(|t| Kept::Text(t.clone()));
         words.or_else(|| self.recording(name))
     }
 
@@ -372,13 +373,13 @@ impl SoundCache {
                     path,
                     otherwise: Some(p.english()),
                 },
-                words => words.unwrap_or_else(|| Kept::Text(p.english().to_owned())),
+                words => words.unwrap_or_else(|| Kept::Text(p.english().into())),
             },
             MsgPart::Sound(c) => return self.named_or_reported(c.sound()),
-            MsgPart::Count(n) => Kept::Text(n.to_string()),
-            MsgPart::Pause(Pause::Short) => Kept::Text(",".to_owned()),
-            MsgPart::Pause(Pause::Long) => Kept::Text(".".to_owned()),
-            MsgPart::Literal(t) => Kept::Text(t.clone()),
+            MsgPart::Count(n) => Kept::Text(n.to_string().into()),
+            MsgPart::Pause(Pause::Short) => Kept::Text(",".into()),
+            MsgPart::Pause(Pause::Long) => Kept::Text(".".into()),
+            MsgPart::Literal(t) => Kept::Text(t.as_str().into()),
             MsgPart::Name(name) => return self.named_or_reported(name),
         })
     }
@@ -387,7 +388,7 @@ impl SoundCache {
     /// Nothing for a recording that cannot be opened and has no words.
     pub fn spoken(&mut self, kept: &Kept) -> Option<Spoken> {
         let (name, package, path, otherwise) = match kept {
-            Kept::Text(t) => return Some(Spoken::Text(t.clone())),
+            Kept::Text(t) => return Some(Spoken::Text(t.to_string())),
             Kept::Sound {
                 name,
                 package,

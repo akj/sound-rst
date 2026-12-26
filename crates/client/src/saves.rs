@@ -34,8 +34,9 @@ use crate::package::read_file;
 /// The name and version of the format, on a save's first line.
 pub const SAVE_FORMAT: &str = "soundrts-save-1";
 
-/// The longest first line of a save read, in bytes.
-pub const MAX_SAVE_HEADER_BYTES: usize = 64 * 1024;
+/// The longest first line of a save read, in bytes: room for the longest
+/// title in any language and the most units selected.
+pub const MAX_SAVE_HEADER_BYTES: usize = 128 * 1024;
 
 /// The most saves the list shows, newest first.
 pub const MAX_SAVES_LISTED: usize = 500;
