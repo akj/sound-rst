@@ -247,9 +247,15 @@ pub struct GameInterface {
     pub forced_quit: bool,
     pub(crate) terrain_noises: Vec<(SquareId, NoiseSource)>,
     pub(crate) previous_animation: f64,
-    /// How long the loop's last rest took: longer than asked for on some
-    /// machines.
-    rest: f64,
+    /// When the last pass of the loop had taken its turn, if one was due.
+    pass_from: f64,
+    /// How long the pass before took from then on, its rest included:
+    /// longer than the rest asked for on some machines. The turn is left
+    /// out, as few passes take one.
+    pass_took: f64,
+    /// By when the server events that still wait after the next turn was
+    /// due are to be handled.
+    catch_up_by: f64,
     pub(crate) bindings: Bindings<GameCommand>,
     pub(crate) srv_queue: VecDeque<SrvEvent>,
     /// The commands given since the last turn, or in a game on a server,
@@ -302,7 +308,9 @@ impl GameInterface {
             forced_quit: false,
             terrain_noises: Vec::new(),
             previous_animation: 0.0,
-            rest: 0.0,
+            pass_from: f64::INFINITY,
+            pass_took: 0.0,
+            catch_up_by: 0.0,
             bindings: Bindings::new(),
             srv_queue: VecDeque::new(),
             pending_commands: Vec::new(),
@@ -384,13 +392,12 @@ impl GameInterface {
     /// millisecond's rest. While the world waits, only the keys and the
     /// voice. Nothing said waits meanwhile ([`crate::voice::Voice::set_in_game`]).
     pub fn step(&mut self, cx: &mut Client) -> Result<(), Exit> {
+        self.pass_took = (cx.clock.now() - self.pass_from).max(0.0);
         cx.voice.set_in_game(true);
         let result = self.try_step(cx);
         cx.voice.set_in_game(false);
         result?;
-        let from = cx.clock.now();
         cx.clock.sleep(0.001);
-        self.rest = cx.clock.now() - from;
         Ok(())
     }
 
@@ -399,6 +406,7 @@ impl GameInterface {
         self.end_story_if_told(cx);
         let waits = self.world_waits();
         self.next_turn(cx, waits);
+        self.pass_from = cx.clock.now();
         // While returning, nothing is heard moving: the view is old; while
         // a listener jumps, or plays at the fastest pace, nothing is heard.
         if !waits && !self.returning() && !self.muted() {
@@ -606,11 +614,16 @@ impl GameInterface {
     /// How many server events this pass handles: one, or as many as it
     /// takes for those waiting to be handled by the time the next turn is
     /// due, spread evenly over the passes until then. If that time is past,
-    /// as after a story or a menu, they have the length of a turn.
-    fn events_this_pass(&self, now: f64) -> usize {
-        let left = self.turn_due() - now;
-        let left = if left > 0.0 { left } else { TURN / self.speed };
-        let share = self.srv_queue.len() as f64 * self.rest / left;
+    /// as after a story or a menu, they have the length of a turn from now.
+    fn events_this_pass(&mut self, now: f64) -> usize {
+        let mut by = self.turn_due();
+        if by <= now {
+            if self.catch_up_by <= now {
+                self.catch_up_by = now + TURN / self.speed;
+            }
+            by = self.catch_up_by;
+        }
+        let share = self.srv_queue.len() as f64 * self.pass_took / (by - now);
         (share.ceil() as usize).max(1)
     }
 

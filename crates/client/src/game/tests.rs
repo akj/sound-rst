@@ -686,17 +686,41 @@ fn a_story_among_many_events_makes_those_after_it_wait() {
     while g.game.has_pending_server_events() {
         h.step(&mut g);
     }
-    g.game.srv_queue.push_back(story(&["once upon a time"]));
-    // Several events a pass.
-    g.game.srv_queue.extend(vec![SrvEvent::Speed(1.0); 1000]);
+    // A turn just taken, with its end still to come after all of these.
+    while !g.game.has_pending_server_events() {
+        h.step(&mut g);
+    }
+    let turn = g.game.srv_queue.len();
+    for _ in 0..1000 {
+        g.game.srv_queue.push_front(SrvEvent::Speed(1.0));
+    }
+    g.game.srv_queue.push_front(story(&["once upon a time"]));
     h.step(&mut g);
     assert!(g.game.world_waits());
     h.run_for(&mut g, 0.5);
-    assert_eq!(g.game.srv_queue.len(), 1000);
+    assert_eq!(g.game.srv_queue.len(), 1000 + turn);
+    while g.game.world_waits() {
+        h.step(&mut g);
+    }
+    // Then they have a turn's time, evenly.
+    h.run_for(&mut g, 0.15);
+    let left = g.game.srv_queue.len();
+    assert!((400..=550).contains(&left), "{left} left halfway");
+    h.run_for(&mut g, 0.16);
+    assert!(g.game.srv_queue.len() < 20, "{}", g.game.srv_queue.len());
+}
+
+#[test]
+fn nothing_after_the_players_leaving_is_handled() {
+    let (mut h, mut g) = training();
     h.run_until_voice_idle(&mut g);
-    h.run_for(&mut g, 0.35);
-    assert!(
-        g.game.srv_queue.len() < 100,
-        "they are told in a turn's time"
-    );
+    while g.game.has_pending_server_events() {
+        h.step(&mut g);
+    }
+    // Several events a pass.
+    g.game.srv_queue.push_back(SrvEvent::Quit);
+    g.game.srv_queue.extend(vec![SrvEvent::Speed(1.0); 1000]);
+    h.step(&mut g);
+    assert!(g.game.end_loop);
+    assert_eq!(g.game.srv_queue.len(), 1000);
 }
