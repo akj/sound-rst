@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use super::words::{decimal_or_inf, not_negative, one, whole};
 use super::{
-    MAX_ANCESTORS, MAX_DEFINITIONS, MAX_INHERITED_PROPERTIES, MAX_NAME_CHARS,
-    MAX_NB_OF_RESOURCE_TYPES, MAX_PARENTS, MAX_PROPERTIES,
+    Kind, MAX_ANCESTORS, MAX_DEFINITIONS, MAX_FILES, MAX_INHERITED_PROPERTIES, MAX_NAME_CHARS,
+    MAX_NB_OF_RESOURCE_TYPES, MAX_PARENTS, MAX_PROPERTIES, kind_of,
 };
 use crate::defs::{Source, preprocess_within_limits, source_lines};
 use crate::nofloat::PRECISION;
@@ -157,6 +157,9 @@ pub(super) struct Definition {
     /// The parents, grandparents and so on, nearest first, once the class
     /// inherits.
     pub ancestors: Vec<String>,
+    /// Its kind at the end of each file in which that changed, with the
+    /// number of the file.
+    pub kinds: Vec<(usize, Kind)>,
 }
 
 impl Definition {
@@ -180,6 +183,25 @@ impl Definition {
         let before = self.replaced.iter().rev().filter(own);
         let alike = before.take_while(|p| p.words == now.words);
         Some(alike.last().unwrap_or(now))
+    }
+
+    /// Its kind at the end of a file.
+    pub fn kind_at(&self, file: usize) -> Kind {
+        let until = self.kinds.iter().rev().find(|(f, _)| *f <= file);
+        until.map_or(Kind::Nothing, |(_, kind)| *kind)
+    }
+
+    /// The first file from which its kind is `wrong` to the last file.
+    pub fn since_kind(&self, wrong: impl Fn(Kind) -> bool) -> Option<usize> {
+        let run = self.kinds.iter().rev().take_while(|(_, kind)| wrong(*kind));
+        run.last().map(|(file, _)| *file)
+    }
+
+    /// Its `class` and `is_a` lines, those replaced too, of a file.
+    pub fn lines_of(&self, file: usize) -> impl Iterator<Item = &Property> {
+        let all = self.properties.iter().chain(&self.replaced).map(Rc::as_ref);
+        all.filter(move |p| p.file == file && p.class == self.name)
+            .filter(|p| p.name == "class" || p.name == "is_a")
     }
 
     /// Sets a property. The error is that the class has too many.
@@ -262,8 +284,7 @@ impl Definitions {
             };
             let here = source.file_of(line);
             if here != file {
-                let resource_types = d.parameters.resource_types;
-                d.parameters.at_the_end_of.insert(file, resource_types);
+                d.end_file(file)?;
                 file = here;
                 open = Open::Nothing;
             }
@@ -332,9 +353,7 @@ impl Definitions {
                 }
             }
         }
-        d.parameters
-            .at_the_end_of
-            .insert(file, d.parameters.resource_types);
+        d.end_file(file)?;
         for &line in source.unfinished.iter().filter(|&&l| l >= cleared_at) {
             mistakes.add_unread(line, || {
                 "a backslash ends the last line of the file".to_owned()
@@ -368,6 +387,64 @@ impl Definitions {
             ..Definition::default()
         });
         Ok(Open::Class(self.classes.len().saturating_sub(1)))
+    }
+
+    /// Notes what holds at the end of a file. The error is that there are too
+    /// many files.
+    fn end_file(&mut self, file: usize) -> Result<(), String> {
+        let resource_types = self.parameters.resource_types;
+        self.parameters.at_the_end_of.insert(file, resource_types);
+        if self.parameters.at_the_end_of.len() > MAX_FILES {
+            return Err(format!("more than {MAX_FILES} files"));
+        }
+        let names = self.classes.iter().enumerate();
+        let index: BTreeMap<&str, usize> = names.map(|(i, c)| (c.name.as_str(), i)).collect();
+        let mut kinds: Vec<Option<Kind>> = vec![None; self.classes.len()];
+        for i in 0..self.classes.len() {
+            self.find_kind(i, &index, &mut kinds);
+        }
+        for (class, kind) in self.classes.iter_mut().zip(kinds) {
+            let kind = kind.unwrap_or(Kind::Nothing);
+            if class.kinds.last().is_none_or(|(_, last)| *last != kind) {
+                class.kinds.push((file, kind));
+            }
+        }
+        Ok(())
+    }
+
+    /// Finds the kind of the class `i`: that of its `class`, else of its first
+    /// parent that has one. A class being searched has none, so that classes
+    /// that derive from each other end the search.
+    fn find_kind(
+        &self,
+        i: usize,
+        index: &BTreeMap<&str, usize>,
+        kinds: &mut [Option<Kind>],
+    ) -> Kind {
+        if let Some(Some(kind)) = kinds.get(i) {
+            return *kind;
+        }
+        let Some(class) = self.classes.get(i) else {
+            return Kind::Nothing;
+        };
+        if let Some(known) = kinds.get_mut(i) {
+            *known = Some(Kind::Nothing);
+        }
+        let kind = match class.property("class") {
+            Some(p) => kind_of(&p.words).unwrap_or(Kind::Mistaken),
+            None => {
+                let parents = class.words("is_a").iter();
+                parents
+                    .filter_map(|p| index.get(p.as_str()))
+                    .map(|&p| self.find_kind(p, index, kinds))
+                    .find(|kind| *kind != Kind::Nothing)
+                    .unwrap_or(Kind::Nothing)
+            }
+        };
+        if let Some(known) = kinds.get_mut(i) {
+            *known = Some(kind);
+        }
+        kind
     }
 
     fn index(&self, name: &str) -> Option<usize> {
@@ -493,7 +570,9 @@ impl Definitions {
 /// How many resource types a property takes for granted: one for each
 /// amount, or all up to the one it names.
 fn resource_types_used(property: &str, words: &[String]) -> usize {
-    let numbers = words.iter().filter_map(|w| w.parse::<usize>().ok());
+    let numbers = words
+        .iter()
+        .filter_map(|w| usize::try_from(whole(w).ok()?).ok());
     match property {
         "cost" | "storage_bonus" => words.len().min(MAX_NB_OF_RESOURCE_TYPES),
         "storable_resource_types" | "resource_type" => numbers

@@ -52,6 +52,10 @@ pub const MAX_NB_OF_RESOURCE_TYPES: usize = 10;
 /// 29.
 pub const MAX_NAME_CHARS: usize = 100;
 
+/// The most files, each with a line, that the rules may be made of. A game
+/// has the game's, one of each mod, the campaign's and the map's.
+pub const MAX_FILES: usize = 100;
+
 /// The most classes the rules may define, or scripts a scripts text. The
 /// original's rules with a mod define 81 classes; its scripts are 3.
 pub const MAX_DEFINITIONS: usize = 500;
@@ -729,24 +733,24 @@ impl Rules {
             .zip(&kinds)
             .map(|(d, &kind)| (&d.name, (d, kind)))
             .collect();
-        let of_types = parents_of(&by_name, |kind| matches!(kind, Kind::Type(_)));
-        let of_factions = parents_of(&by_name, |kind| kind == Kind::Faction);
+        // What was of a kind before a later file counts, and its parents.
+        let was = |d: &Definition, of: fn(Kind) -> bool| d.kinds.iter().any(|(_, k)| of(*k));
+        let was_a_type = |d: &Definition| was(d, |kind| matches!(kind, Kind::Type(_)));
+        let of_types = parents_of(&by_name, |d, _| was_a_type(d));
+        let was_a_faction = |d: &Definition| was(d, |kind| kind == Kind::Faction);
+        let of_factions = parents_of(&by_name, |d, _| was_a_faction(d));
         let mut names = Names::new(&definitions, &kinds);
-        names
-            .factions
-            .extend(of_factions.iter().map(|&name| name.clone()));
-        // Only a faction has a word for a unit, whatever a mod makes of it.
-        let has_a_word = |d: &&Definition| {
-            let own = d.properties.iter().chain(&d.replaced);
-            own.filter(|p| p.class == d.name)
-                .any(|p| names.types.contains_key(&p.name))
-        };
-        let with_words: Vec<String> = definitions
-            .iter()
-            .filter(has_a_word)
-            .map(|d| d.name.clone())
+        let factions = definitions.iter().filter(|d| was_a_faction(d));
+        names.factions = factions
+            .map(|d| &d.name)
+            .chain(of_factions.iter().copied())
+            .cloned()
             .collect();
-        names.factions.extend(with_words);
+        let read = Reading {
+            parameters: &parameters,
+            names: &names,
+            by_name: &by_name,
+        };
         let mut types = Vec::new();
         let mut factions = Vec::new();
         let mut classes = Vec::new();
@@ -756,39 +760,22 @@ impl Rules {
                 Kind::Type(base) => {
                     ty = Some(TypeId(types.len() as u32));
                     let class = ClassId(i as u32);
-                    let told = |p: &Rc<Property>| told_by_a_parent(d, kind, p, &by_name);
-                    types.push(build_type(
-                        d,
-                        class,
-                        base,
-                        &parameters,
-                        &names,
-                        &told,
-                        mistakes,
-                    ));
-                    let changed = has_changed(d, kind, &by_name);
-                    check_replaced(d, base, changed, &parameters, &names, mistakes);
+                    types.push(read.build_type(d, class, base, mistakes));
+                    read.check_replaced(d, mistakes);
                 }
-                Kind::Faction => factions.push(read_faction(d, &names, mistakes)),
+                Kind::Faction => factions.push(read.faction(d, mistakes)),
                 // Read as what inherits it, for its mistakes alone.
                 Kind::Nothing if of_factions.contains(&d.name) && !of_types.contains(&d.name) => {
-                    read_faction(d, &names, mistakes);
+                    read.faction(d, mistakes);
                 }
                 // Its children may set again what it says.
                 Kind::Nothing => {
-                    for p in d.properties.iter().chain(&d.replaced) {
-                        if p.name == "class" {
-                            continue;
-                        }
-                        if properties::written(&p.name).is_none() {
-                            // It can be a word for the factions.
-                            if !names.factions.contains(&d.name) {
-                                p.unknown(mistakes);
-                            }
-                        } else if let Err(e) = check_property(p, &parameters, &names) {
-                            p.mistake(&e, mistakes);
-                        }
+                    // What it inherits is checked where it is written.
+                    let own = d.properties.iter().filter(|p| p.class == d.name);
+                    for p in own.filter(|p| p.name != "class") {
+                        read.check_property(d, p, mistakes);
                     }
+                    read.check_replaced(d, mistakes);
                 }
                 Kind::Mistaken => {}
             }
@@ -981,7 +968,7 @@ struct Class {
 }
 
 /// What a class of the rules defines.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Type(BaseClass),
     Faction,
@@ -1031,9 +1018,9 @@ fn kind_of(words: &[String]) -> Result<Kind, String> {
 /// gave them, or a parent of theirs, another parent.
 fn parents_of<'a>(
     by_name: &BTreeMap<&'a String, (&'a Definition, Kind)>,
-    of: impl Fn(Kind) -> bool,
+    of: impl Fn(&Definition, Kind) -> bool,
 ) -> BTreeSet<&'a String> {
-    let of_kind = by_name.values().filter(|(_, kind)| of(*kind));
+    let of_kind = by_name.values().filter(|(d, kind)| of(d, *kind));
     let mut to_follow: Vec<&Definition> = of_kind.map(|(d, _)| *d).collect();
     let mut found = BTreeSet::new();
     while let Some(d) = to_follow.pop() {
@@ -1060,7 +1047,7 @@ fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mi
         .zip(&*kinds)
         .map(|(d, &kind)| (&d.name, (d, kind)))
         .collect();
-    let used = parents_of(&with_kinds, |kind| kind != Kind::Nothing);
+    let used = parents_of(&with_kinds, |_, kind| kind != Kind::Nothing);
     let kind_of: BTreeMap<&String, Kind> = definitions
         .iter()
         .map(|d| &d.name)
@@ -1073,20 +1060,20 @@ fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mi
         if class.is_some_and(|p| p.class != d.name && has_kind(&p.class, |k| k == Kind::Mistaken)) {
             *kind = Kind::Mistaken;
         }
-        // As in `kind`, by another parent and not by a `class`: what names
-        // the unit would name a unit that does not exist.
-        let mut old_parents = d.replaced.iter().filter(|p| p.name == "is_a");
-        let was_a_type = old_parents.any(|p| p.words.iter().any(|a| has_kind(a, is_type)));
+        // As in `kind`, by a parent: what names the unit would name a unit
+        // that does not exist.
+        let was_a_type = d.kinds.iter().any(|(_, kind)| is_type(*kind));
         let what = match kind {
             Kind::Faction => "cannot become a faction",
             _ => "then has no class",
         };
         if matches!(kind, Kind::Faction | Kind::Nothing)
             && was_a_type
-            && let Some(is_a) = d.properties.iter().find(|p| p.name == "is_a")
+            && let Some(file) = d.since_kind(|kind| !is_type(kind))
+            && let Some(at) = change_of_kind(d, file, &with_kinds)
         {
             *kind = Kind::Mistaken;
-            is_a.mistake(&format!("{} {what}", d.name), mistakes);
+            at.mistake(&format!("{} {what}", d.name), mistakes);
         }
         // Else what names the faction would name a unit that does not exist.
         if *kind == Kind::Faction
@@ -1105,6 +1092,7 @@ fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mi
             let name = &d.name;
             let e =
                 format!("the faction {name} cannot derive from {parent}, which is not a faction");
+            let p = d.since("class").unwrap_or(p);
             let mut at = d
                 .since("is_a")
                 .filter(|is_a| is_a.line > p.line)
@@ -1136,15 +1124,6 @@ fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mi
                 p.unknown(mistakes);
                 continue;
             }
-            // Or a later file gave an ancestor another parent.
-            let of_ancestors = d.ancestors.iter().filter_map(|a| by_name.get(a));
-            let parents = of_ancestors
-                .flat_map(|a| &a.properties)
-                .filter(|p| p.name == "is_a" && p.file > d.file);
-            if let Some(is_a) = parents.max_by_key(|p| p.file) {
-                is_a.mistake(&format!("{} then has no class", d.name), mistakes);
-                continue;
-            }
             mistakes.add(d.line, || {
                 format!(
                     "error in {}: it has no class, and nothing derives from it",
@@ -1160,31 +1139,19 @@ fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mi
 struct Names {
     types: BTreeMap<String, TypeId>,
     classes: BTreeMap<String, ClassId>,
-    /// The factions, and what holds words for them.
+    /// The factions, what was one, and what they derive from: each has words.
     factions: BTreeSet<String>,
-    lines: BTreeMap<String, Lines>,
-}
-
-/// The lines that gave a class its parents and its kind.
-struct Lines {
-    is_a: Option<Rc<Property>>,
-    class: Option<Rc<Property>>,
+    /// The names of which there are levels, such as `archer_level_1`.
+    leveled: BTreeSet<String>,
 }
 
 impl Names {
     fn new(definitions: &[Definition], kinds: &[Kind]) -> Names {
         let mut types = BTreeMap::new();
         let mut classes = BTreeMap::new();
-        let mut factions = BTreeSet::new();
-        let mut lines = BTreeMap::new();
         let mut ids = 0u32;
         for (d, kind) in definitions.iter().zip(kinds) {
             classes.insert(d.name.clone(), ClassId(classes.len() as u32));
-            let lines_of_d = Lines {
-                is_a: d.since("is_a").cloned(),
-                class: d.since("class").cloned(),
-            };
-            lines.insert(d.name.clone(), lines_of_d);
             match kind {
                 Kind::Type(_) => {
                     types.insert(d.name.clone(), TypeId(ids));
@@ -1195,17 +1162,15 @@ impl Names {
                 Kind::Mistaken => {
                     types.insert(d.name.clone(), TypeId(u32::MAX));
                 }
-                Kind::Faction => {
-                    factions.insert(d.name.clone());
-                }
-                Kind::Nothing => {}
+                Kind::Faction | Kind::Nothing => {}
             }
         }
+        let leveled = types.keys().filter_map(|t: &String| without_level(t));
         Names {
+            leveled: leveled.map(str::to_owned).collect(),
             types,
             classes,
-            factions,
-            lines,
+            factions: BTreeSet::new(),
         }
     }
 
@@ -1228,73 +1193,6 @@ impl Names {
     }
 }
 
-/// A faction: the type it uses instead of each type it names, and what it
-/// calls the other words. A word that is neither a type nor a [`Role`] is
-/// taken as a computer player's script, which only `ai.txt` defines,
-/// unless what it stands for is a type.
-fn read_faction(d: &Definition, names: &Names, mistakes: &mut Mistakes) -> Faction {
-    let mut faction = Faction {
-        name: d.name.clone(),
-        ..Faction::default()
-    };
-    let leveled: BTreeSet<&str> = names
-        .types
-        .keys()
-        .filter_map(|t| without_level(t))
-        .collect();
-    // Those replaced first: what replaces them is what counts.
-    for p in d.replaced.iter().chain(&d.properties) {
-        if matches!(p.name.as_str(), "class" | "is_a") || mistakes.has(p.line) {
-            continue;
-        }
-        if PARAMETERS.contains(&p.name.as_str()) {
-            p.mistake("only parameters have this property", mistakes);
-            continue;
-        }
-        if !names.types.contains_key(&p.name) && properties::written(&p.name).is_some() {
-            misplaced(d, p, "a faction", names, mistakes);
-            continue;
-        }
-        // A name that only stands for its levels, `archer` of
-        // `archer_level_1`, is as good as a type.
-        let is_a_role =
-            Role::ALL.iter().any(|r| r.name() == p.name) || leveled.contains(p.name.as_str());
-        let read = one(&p.words).and_then(|w| match names.types.get(&p.name) {
-            Some(&t) => {
-                faction.equivalents.insert(t, names.type_id(w)?);
-                Ok(())
-            }
-            None if names.types.contains_key(w) && !is_a_role => {
-                Err(format!("{} doesn't exist", p.name))
-            }
-            None => {
-                if is_a_role {
-                    names.type_id(w)?;
-                }
-                faction.words.insert(p.name.clone(), w.to_owned());
-                Ok(())
-            }
-        });
-        if let Err(e) = read {
-            p.mistake(&e, mistakes);
-        }
-    }
-    // What it says of `peasant` goes for `peasant_level_1` too, unless it
-    // says something of that.
-    let given = faction.equivalents.clone();
-    for (name, &t) in &names.types {
-        let Some(name) = without_level(name) else {
-            continue;
-        };
-        let of_a_type = names.types.get(name).and_then(|t| given.get(t));
-        let of_a_role = || faction.words.get(name).and_then(|w| names.types.get(w));
-        if let Some(&own) = of_a_type.or_else(of_a_role) {
-            faction.equivalents.entry(t).or_insert(own);
-        }
-    }
-    faction
-}
-
 /// `name` without its `_level_<character>` ending, if it has one.
 fn without_level(name: &str) -> Option<&str> {
     let (last, _) = name.char_indices().next_back()?;
@@ -1315,135 +1213,278 @@ fn normalized(lst: &[i64], n: usize) -> Vec<i64> {
     l
 }
 
-/// The line by which `d` came to have the property `p`, right for some kind
-/// but not for its own. Several lines make the mistake together: `p`, the
-/// `class` that gives `d` its kind, and if `d` inherits one of them, its
-/// `is_a` and those of its ancestors. It is the one of the last file,
-/// without which there was no mistake. In one file, it is `p`, or the `is_a`
-/// that inherits it, or a `class` of a later definition.
-fn culprit<'a>(d: &'a Definition, p: &'a Property, names: &'a Names) -> &'a Property {
-    let class = d.properties.iter().find(|p| p.name == "class");
-    let inherits = p.class != d.name || class.is_some_and(|c| c.class != d.name);
-    let class = class.and_then(|c| names.lines.get(&c.class)?.class.as_deref());
-    // A `class` that says what a parent already gave changes nothing.
-    let of_a_parent = d
-        .ancestors
-        .iter()
-        .filter_map(|a| names.lines.get(a)?.class.as_deref());
-    let alike = |c: &&Property| class.is_some_and(|class| c.words == class.words);
-    let class = of_a_parent.into_iter().find(alike).or(class);
-    let is_a = d.since("is_a").filter(|_| inherits).map(|p| &**p);
-    let mut found = match is_a {
-        Some(is_a) if p.class != d.name => is_a,
-        _ => p,
-    };
-    if let Some(class) = class
-        && class.class == d.name
-        && found.opened < class.opened
-    {
-        found = class;
-    }
-    let above = d.ancestors.iter().filter(|_| inherits);
-    let above = above.filter_map(|a| names.lines.get(a)?.is_a.as_deref());
-    let given = [Some(p), is_a, class].into_iter().flatten();
-    for other in given.chain(above) {
-        if other.file > found.file {
-            found = other;
-        }
-    }
-    found
+/// What the properties of a class are read with.
+struct Reading<'a> {
+    parameters: &'a Parameters,
+    names: &'a Names,
+    by_name: &'a BTreeMap<&'a String, (&'a Definition, Kind)>,
 }
 
-/// Adds that `d`, which is `a_kind`, has the property `p` that its kind
-/// lacks.
-fn misplaced(d: &Definition, p: &Property, a_kind: &str, names: &Names, mistakes: &mut Mistakes) {
-    let (name, class) = (&p.name, &p.class);
-    // A faction has a word for each unit and each script it names. What
-    // was one, or derives from one, has them too.
-    let was = d.replaced.iter().filter(|p| p.name == "class");
-    let of_a_faction = names.factions.contains(class)
-        || was
-            .flat_map(|p| &p.words)
-            .any(|w| w == "faction" || w == "race")
-        || d.ancestors.iter().any(|a| names.factions.contains(a));
-    if properties::written(name).is_none() && !of_a_faction {
-        p.unknown(mistakes);
-        return;
-    }
-    let at = culprit(d, p, names);
-    let what = if at.line == p.line {
-        format!("{a_kind} has no such property")
-    } else if at.class == *class {
-        format!("{a_kind} has no {name}")
-    } else {
-        format!("{a_kind} has no {name}, which {class} has")
-    };
-    at.mistake(&what, mistakes);
-}
-
-/// Reads a property that the game has on its own, as a type would. The error is
-/// what is wrong with it for every kind.
-fn check_property(p: &Property, parameters: &Parameters, names: &Names) -> Result<(), String> {
-    let mut read = Err(String::new());
-    for &base in properties::holders(&p.name) {
-        let mut t = UnitType::new("", ClassId(0), base, parameters.resource_types);
-        match t.set(p, parameters, names) {
-            Ok(()) => return Ok(()),
-            Err(e) => read = Err(e),
-        }
-    }
-    read
-}
-
-/// Adds the mistakes of what later lines replaced in `d`, now of the kind
-/// `base`. They were perhaps written for another kind, if it `changed`.
-fn check_replaced(
-    d: &Definition,
-    base: BaseClass,
-    changed: bool,
-    parameters: &Parameters,
-    names: &Names,
-    mistakes: &mut Mistakes,
-) {
-    // Its own `class` can come after what it said while it inherited one.
-    let class_since = d.since("class").map(|c| c.opened);
-    for p in d.replaced.iter().filter(|p| p.name != "class") {
-        let mut unused = UnitType::new("", ClassId(0), base, parameters.resource_types);
-        if properties::written(&p.name).is_none() {
-            // Unknown, or a word of the faction it was.
-            misplaced(d, p, base.with_article(), names, mistakes);
-        } else if changed || class_since.is_some_and(|line| p.opened < line) {
-            if let Err(e) = check_property(p, parameters, names) {
+impl Reading<'_> {
+    /// A faction: the type it uses instead of each type it names, and what it
+    /// calls the other words. A word that is neither a type nor a [`Role`] is
+    /// taken as a computer player's script, which only `ai.txt` defines,
+    /// unless what it stands for is a type.
+    fn faction(&self, d: &Definition, mistakes: &mut Mistakes) -> Faction {
+        let names = self.names;
+        let mut faction = Faction {
+            name: d.name.clone(),
+            ..Faction::default()
+        };
+        // Those replaced first: what replaces them is what counts.
+        for p in d.replaced.iter().chain(&d.properties) {
+            if matches!(p.name.as_str(), "class" | "is_a") || mistakes.has(p.line) {
+                continue;
+            }
+            if PARAMETERS.contains(&p.name.as_str()) {
+                p.mistake("only parameters have this property", mistakes);
+                continue;
+            }
+            if !names.types.contains_key(&p.name) && properties::written(&p.name).is_some() {
+                if !told_by_a_parent(d, Kind::Faction, p, self.by_name) {
+                    self.misplaced(d, p, "a faction", mistakes);
+                }
+                continue;
+            }
+            let read = self.word(p).map(|(t, w)| match t {
+                Some((t, own)) => {
+                    faction.equivalents.insert(t, own);
+                }
+                None => {
+                    faction.words.insert(p.name.clone(), w.to_owned());
+                }
+            });
+            if let Err(e) = read {
                 p.mistake(&e, mistakes);
             }
-        } else if !properties::is_held_by(&p.name, base) {
-            let e = format!("{} has no such property", base.with_article());
-            p.mistake(&e, mistakes);
-        } else if let Err(e) = unused.set(p, parameters, names) {
+        }
+        // What it says of `peasant` goes for `peasant_level_1` too, unless it
+        // says something of that.
+        let given = faction.equivalents.clone();
+        for (name, &t) in &names.types {
+            let Some(name) = without_level(name) else {
+                continue;
+            };
+            let of_a_type = names.types.get(name).and_then(|t| given.get(t));
+            let of_a_role = || faction.words.get(name).and_then(|w| names.types.get(w));
+            if let Some(&own) = of_a_type.or_else(of_a_role) {
+                faction.equivalents.entry(t).or_insert(own);
+            }
+        }
+        faction
+    }
+
+    /// What a faction says of the word `p`: the type it uses instead of a type,
+    /// or what it calls the word. A word that is neither a type nor a [`Role`]
+    /// is taken as a computer player's script, which only `ai.txt` defines,
+    /// unless what it stands for is a type.
+    fn word<'p>(&self, p: &'p Property) -> Result<(Option<(TypeId, TypeId)>, &'p str), String> {
+        let names = self.names;
+        let w = one(&p.words)?;
+        if let Some(&t) = names.types.get(&p.name) {
+            return Ok((Some((t, names.type_id(w)?)), w));
+        }
+        // A name that only stands for its levels, `archer` of
+        // `archer_level_1`, is as good as a type.
+        let is_a_role = Role::ALL.iter().any(|r| r.name() == p.name);
+        if is_a_role || names.leveled.contains(&p.name) {
+            names.type_id(w)?;
+        } else if names.types.contains_key(w) {
+            return Err(format!("{} doesn't exist", p.name));
+        }
+        Ok((None, w))
+    }
+
+    /// Whether `p` is right for the kind `kind`.
+    fn suits(&self, p: &Property, kind: Kind) -> bool {
+        let written = properties::written(&p.name).is_some();
+        match kind {
+            Kind::Type(base) => properties::is_held_by(&p.name, base) && self.of(p, base).is_ok(),
+            // It has only words.
+            Kind::Faction => !written,
+            Kind::Nothing | Kind::Mistaken => true,
+        }
+    }
+
+    /// Reads `p` as a type of `base` has it. The error is what is wrong.
+    fn of(&self, p: &Property, base: BaseClass) -> Result<(), String> {
+        let mut t = UnitType::new("", ClassId(0), base, self.parameters.resource_types);
+        t.set(p, self.parameters, self.names)
+    }
+
+    /// Reads a property that the game has as a type of any kind has it. The
+    /// error is what is wrong with it for every kind.
+    fn of_any_kind(&self, p: &Property) -> Result<(), String> {
+        let mut read = Err(String::new());
+        for &base in properties::holders(&p.name) {
+            read = self.of(p, base);
+            if read.is_ok() {
+                break;
+            }
+        }
+        read
+    }
+
+    /// Adds what is wrong with `p` whatever has it, as a class without a kind.
+    fn check_property(&self, d: &Definition, p: &Property, mistakes: &mut Mistakes) {
+        if properties::written(&p.name).is_none() {
+            if !self.names.factions.contains(&d.name) {
+                p.unknown(mistakes);
+            } else if let Err(e) = self.word(p) {
+                p.mistake(&e, mistakes);
+            }
+        } else if let Err(e) = self.of_any_kind(p) {
             p.mistake(&e, mistakes);
         }
     }
+
+    /// Adds the mistakes of what later lines replaced in `d`, each read for the
+    /// kind that `d` had at the end of its file.
+    fn check_replaced(&self, d: &Definition, mistakes: &mut Mistakes) {
+        // A `class` further down in the same file.
+        let class = d.since("class");
+        let before = |p: &Property| class.is_some_and(|c| c.file == p.file && p.opened < c.opened);
+        // One that says what a parent gives changes nothing.
+        let mut parents = d.words("is_a").iter().filter_map(|a| self.by_name.get(a));
+        let as_a_parent =
+            parents.any(|(_, kind)| class.is_some_and(|c| kind_of(&c.words) == Ok(*kind)));
+        for p in d.replaced.iter().filter(|p| p.name != "class") {
+            match d.kind_at(p.file) {
+                Kind::Type(base) if as_a_parent || !before(p) => {
+                    if properties::written(&p.name).is_none() {
+                        p.unknown(mistakes);
+                    } else if !properties::is_held_by(&p.name, base) {
+                        let e = format!("{} has no such property", base.with_article());
+                        p.mistake(&e, mistakes);
+                    } else if let Err(e) = self.of(p, base) {
+                        p.mistake(&e, mistakes);
+                    }
+                }
+                Kind::Type(_) | Kind::Nothing => self.check_property(d, p, mistakes),
+                Kind::Faction | Kind::Mistaken => {}
+            }
+        }
+    }
+
+    /// The line that made the property `p` of `d`, right for some kind, wrong
+    /// for its own: the last of those that together make the mistake. They are
+    /// `p`, each `is_a` through which `d` inherits it, and the line that gave `d`
+    /// the kind it has. In one file, a `class` of a later definition comes after
+    /// `p`, and an `is_a` counts for `p`.
+    fn culprit<'a>(&'a self, d: &'a Definition, p: &'a Property) -> &'a Property {
+        let inherits = p.class != d.name;
+        let is_a = d.since("is_a").filter(|_| inherits).map(|p| &**p);
+        let mut found = is_a.unwrap_or(p);
+        let between = d.ancestors.iter().filter(|a| inherits && **a != p.class);
+        let between = between.filter_map(|a| self.by_name.get(a));
+        let has_it = |d: &&Definition| d.properties.iter().any(|q| q.line == p.line);
+        let between = between.map(|(a, _)| *a).filter(has_it);
+        let above = between.filter_map(|a| a.since("is_a")).map(|p| &**p);
+        for other in std::iter::once(p).chain(above) {
+            if other.file > found.file {
+                found = other;
+            }
+        }
+        let wrong = |kind| !self.suits(p, kind);
+        if let Some(file) = d.since_kind(wrong)
+            && file > found.file
+        {
+            return change_of_kind(d, file, self.by_name).unwrap_or(found);
+        }
+        match d.since("class") {
+            Some(class) if class.file == found.file && found.opened < class.opened => class,
+            _ => found,
+        }
+    }
+
+    /// Adds that `d`, which is `a_kind`, has the property `p` that its kind
+    /// lacks.
+    fn misplaced(&self, d: &Definition, p: &Property, a_kind: &str, mistakes: &mut Mistakes) {
+        let (name, class) = (&p.name, &p.class);
+        // A faction has a word for each unit and each script it names. What was
+        // one, or derives from one, has them too.
+        let of_a_faction = self.names.factions.contains(class)
+            || d.kinds.iter().any(|(_, kind)| *kind == Kind::Faction)
+            || d.ancestors.iter().any(|a| self.names.factions.contains(a));
+        if properties::written(name).is_none() && !of_a_faction {
+            p.unknown(mistakes);
+            return;
+        }
+        let at = self.culprit(d, p);
+        let what = if at.line == p.line {
+            format!("{a_kind} has no such property")
+        } else if at.class == *class {
+            format!("{a_kind} has no {name}")
+        } else {
+            format!("{a_kind} has no {name}, which {class} has")
+        };
+        at.mistake(&what, mistakes);
+    }
+
+    /// The type that the class `d` defines, but for what is a mistake.
+    fn build_type(
+        &self,
+        d: &Definition,
+        class: ClassId,
+        base: BaseClass,
+        mistakes: &mut Mistakes,
+    ) -> UnitType {
+        let (parameters, names) = (self.parameters, self.names);
+        let told = |p: &Rc<Property>| told_by_a_parent(d, Kind::Type(base), p, self.by_name);
+        let mut t = UnitType::new(&d.name, class, base, parameters.resource_types);
+        for p in d.properties.iter() {
+            if p.name == "class" || mistakes.has(p.line) {
+                continue;
+            }
+            let held = properties::is_held_by(&p.name, base);
+            if !held && told(p) {
+                continue;
+            }
+            if !held {
+                self.misplaced(d, p, base.with_article(), mistakes);
+            } else if let Err(e) = t.set(p, parameters, names)
+                && !told(p)
+            {
+                // Right for another kind: the mistake is where `d` came to
+                // have it.
+                let at = if self.of_any_kind(p).is_ok() {
+                    self.culprit(d, p)
+                } else {
+                    p
+                };
+                at.mistake(&e, mistakes);
+            }
+        }
+        // A parent that the rules lack is already a mistake.
+        t.expanded_is_a = names.class_ids(&d.ancestors).unwrap_or_default();
+        // Two ways of the original's older rules to say more than they write.
+        if d.properties.iter().any(|p| p.name == "sight_range") && t.stats.sight_range == PRECISION
+        {
+            t.stats.sight_range = 12 * PRECISION;
+            t.stats.bonus_height = 1;
+        }
+        if d.properties.iter().any(|p| p.name == "special_range") {
+            t.stats.range = 12 * PRECISION;
+            t.stats.minimal_range = 4 * PRECISION;
+            t.stats.is_ballistic = true;
+        }
+        t
+    }
 }
 
-/// Whether `d` was perhaps of another kind than `kind` before a later line:
-/// it, or what it has its `class` from, had another `class` or parent.
-fn has_changed(
-    d: &Definition,
-    kind: Kind,
-    by_name: &BTreeMap<&String, (&Definition, Kind)>,
-) -> bool {
-    let inherited = d
-        .properties
-        .iter()
-        .any(|p| p.name == "class" && p.class != d.name);
+/// The line of a file that changed the kind of `d`: its `class` or its `is_a`,
+/// else one of its ancestors'.
+fn change_of_kind<'a>(
+    d: &'a Definition,
+    file: usize,
+    by_name: &BTreeMap<&'a String, (&'a Definition, Kind)>,
+) -> Option<&'a Property> {
     let above = d.ancestors.iter().filter_map(|a| by_name.get(a));
-    let above = above.map(|(a, _)| *a).filter(|_| inherited);
-    let mut replaced = std::iter::once(d).chain(above).flat_map(|d| &d.replaced);
-    replaced.any(|p| match p.name.as_str() {
-        "class" => kind_of(&p.words) != Ok(kind),
-        "is_a" => inherited,
-        _ => false,
-    })
+    let above = above.map(|(a, _)| *a);
+    let lines = std::iter::once(d).chain(above).map(|d| d.lines_of(file));
+    lines
+        .filter_map(|lines| lines.min_by_key(|p| p.name != "class"))
+        .next()
 }
 
 /// Whether a parent of `d` of the same kind has the property `p`, which is
@@ -1460,52 +1501,6 @@ fn told_by_a_parent(
         // the other.
         .filter(|(parent, _)| parent.name != d.name && !parent.ancestors.contains(&d.name))
         .any(|(parent, k)| *k == kind && parent.properties.iter().any(|q| Rc::ptr_eq(p, q)))
-}
-
-/// The type that the class `d` defines, but for what is a mistake.
-fn build_type(
-    d: &Definition,
-    class: ClassId,
-    base: BaseClass,
-    parameters: &Parameters,
-    names: &Names,
-    told: &dyn Fn(&Rc<Property>) -> bool,
-    mistakes: &mut Mistakes,
-) -> UnitType {
-    let mut t = UnitType::new(&d.name, class, base, parameters.resource_types);
-    for p in d.properties.iter() {
-        if p.name == "class" || mistakes.has(p.line) {
-            continue;
-        }
-        let held = properties::is_held_by(&p.name, base);
-        if !held && told(p) {
-            continue;
-        }
-        if !held {
-            misplaced(d, p, base.with_article(), names, mistakes);
-        } else if let Err(e) = t.set(p, parameters, names)
-            && !told(p)
-        {
-            // Right for another kind: the mistake is where `d` came to
-            // have it.
-            let elsewhere = check_property(p, parameters, names).is_ok();
-            let at = if elsewhere { culprit(d, p, names) } else { p };
-            at.mistake(&e, mistakes);
-        }
-    }
-    // A parent that the rules lack is already a mistake.
-    t.expanded_is_a = names.class_ids(&d.ancestors).unwrap_or_default();
-    // Two ways of the original's older rules to say more than they write.
-    if d.properties.iter().any(|p| p.name == "sight_range") && t.stats.sight_range == PRECISION {
-        t.stats.sight_range = 12 * PRECISION;
-        t.stats.bonus_height = 1;
-    }
-    if d.properties.iter().any(|p| p.name == "special_range") {
-        t.stats.range = 12 * PRECISION;
-        t.stats.minimal_range = 4 * PRECISION;
-        t.stats.is_ballistic = true;
-    }
-    t
 }
 
 impl UnitType {
@@ -2365,6 +2360,50 @@ mod tests {
                 format!("text 2, line {mistake}")
             );
         }
+        // A unit is given another class, and a parent that has the old one.
+        let game = "def a\nclass building\nis_buildable_near_water_only 1\ndef b\nclass soldier\n";
+        assert_eq!(
+            refused_layers(&[game, "def a\nclass soldier\nis_a b\n"]),
+            "text 2, line 2: error in a.class: a soldier has no is_buildable_near_water_only"
+        );
+        // A class comes from a new parent, with a value of its kind.
+        let game = "def b\neffect bonus armor 1\ndef u\nclass upgrade\nis_a b\n";
+        let mod_ =
+            "def a\nclass ability\ndef b\nis_a a\neffect recall\ndef u\neffect bonus armor 1\n";
+        assert!(Rules::load(&[game, mod_]).is_ok());
+        assert_eq!(
+            refused(
+                "def u\nclass upgrade\ndef v\nis_a u\neffect recall\n\
+                 def v\nclass upgrade\neffect bonus armor 1\n"
+            ),
+            "line 5: error in v.effect: recall is not an effect of an upgrade"
+        );
+        // A word of a class without a kind is one only for the factions.
+        let game = "def a\nclass soldier\nis_a p\ndef p\nhp_max 5\ndef q\na a\ndef f\nclass faction\nis_a q\n";
+        for (layer, mistake) in [
+            (
+                "def p\na a\n",
+                "2: error in p.a: the game has no such property",
+            ),
+            (
+                "def q\na w\ndef f\na a\n",
+                "2: error in q.a: w doesn't exist",
+            ),
+        ] {
+            assert_eq!(
+                refused_layers(&[game, layer]),
+                format!("text 2, line {mistake}")
+            );
+        }
+        // A map says again what the class of a mod is, or derives from.
+        let game = "def u\nclass upgrade\neffect bonus armor 1\n";
+        for again in ["is_a u\n", "class upgrade\n", ""] {
+            let map = format!("def v\n{again}effect bonus armor 1\n");
+            assert_eq!(
+                refused_layers(&[game, "def v\nis_a u\neffect recall\n", &map]),
+                "text 2, line 3: error in v.effect: recall is not an effect of an upgrade"
+            );
+        }
         // A mod gives a class to what had none, or takes one away.
         let game = "def b\neffect bonus armor 1\ndef u\nclass upgrade\nis_a b\n";
         let mod_ = "def b\nclass ability\neffect recall\ndef u\neffect bonus armor 1\n";
@@ -2375,11 +2414,11 @@ mod tests {
             ("def b\nis_a\n", "2: error in b.is_a: b then has no class"),
             (
                 "def b\nclass faction\nis_a\n",
-                "3: error in b.is_a: b cannot become a faction",
+                "2: error in b.class: b cannot become a faction",
             ),
             (
                 "def f\nclass soldier\na 1\n",
-                "2: error in f.class: a soldier has no a",
+                "3: error in f.a: a soldier has no such property",
             ),
         ] {
             assert_eq!(

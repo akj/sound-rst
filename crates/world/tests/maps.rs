@@ -62,14 +62,23 @@ fn the_rules_of_the_original_and_its_mods_load() {
 fn a_mistake_of_a_mod_is_never_told_in_a_file_of_the_game() {
     let base = common::read("res/rules.txt");
     let game = Rules::load(&[&base]).unwrap();
+    // Each kind, with a class of the game that is of it.
     let kinds = [
-        "worker", "soldier", "building", "effect", "deposit", "upgrade", "ability", "faction",
+        ("worker", "peasant"),
+        ("soldier", "footman"),
+        ("building", "farm"),
+        ("effect", "meteors"),
+        ("deposit", "wood"),
+        ("upgrade", "melee_weapon"),
+        ("ability", "a_recall"),
+        ("faction", "human_faction"),
     ];
     let mut refused = 0;
     for name in game.classnames() {
-        for kind in kinds {
+        for (kind, of_it) in kinds {
             for layer in [
                 format!("def {name}\nclass {kind}\n"),
+                format!("def {name}\nclass {kind}\nis_a {of_it}\n"),
                 format!("def new\nclass {kind}\nis_a {name}\n"),
             ] {
                 if let Err(e) = Rules::load(&[&base, &layer]) {

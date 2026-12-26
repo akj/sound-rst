@@ -51,8 +51,9 @@ pub fn with_file_name(file: &str, text: &str) -> String {
 
 /// The characters of `name` that a file's name can have, 200 at most.
 fn file_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    name.trim()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ' '))
         .take(200)
         .collect()
 }
@@ -315,7 +316,10 @@ mod tests {
         assert_eq!(source.place(4), "orc/rules.txt, line 2");
         assert_eq!(source.place(6), "jl4/rules.txt, line 1");
         // A name cannot end its line, and the text stays a comment.
-        assert_eq!(with_file_name("a\ndef evil ; x", ""), "; file: adefevilx\n");
+        assert_eq!(
+            with_file_name("a\ndef evil ; x", ""),
+            "; file: adef evil  x\n"
+        );
         assert_eq!(super::preprocess(&orc), "def a\nclass soldier\n");
     }
 
