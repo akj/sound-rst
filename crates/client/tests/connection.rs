@@ -3,9 +3,8 @@
 //! server on 127.0.0.1 written here. And a slow link to a real server.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -230,23 +229,37 @@ fn dropping_a_connection_does_not_wait_for_a_server_that_does_not_answer_the_clo
     );
 }
 
+/// Held by a test that waits for connections to close: the program keeps one
+/// list of them, and a test that waits for all takes those of the others.
+fn closing_alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 #[test]
 fn a_server_is_told_that_the_player_leaves_before_the_program_ends() {
+    let _alone = closing_alone();
     let (told, closed) = mpsc::channel();
     let addr = bad_server(move |mut ws| async move {
-        if let Some(Ok(Message::Close(_))) = ws.next().await {
-            told.send(()).unwrap();
+        while let Some(Ok(m)) = ws.next().await {
+            told.send(m).unwrap();
         }
-        while let Some(Ok(_)) = ws.next().await {}
     });
-    let connection = conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
+    let (mut connection, _) = conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
+    connection.send(ClientMsg::LeaveGame);
     drop(connection);
     conn::finish_closing();
-    assert_eq!(closed.try_recv(), Ok(()));
+    let told: Vec<_> = closed.try_iter().collect();
+    let leave = Message::Text(ClientMsg::LeaveGame.to_json().into());
+    assert!(
+        matches!(&told[..], [m, Message::Close(_)] if *m == leave),
+        "{told:?}"
+    );
 }
 
 #[test]
 fn a_player_who_comes_back_at_once_is_welcomed_after_the_server_took_them_out() {
+    let _alone = closing_alone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (event, events) = mpsc::channel();

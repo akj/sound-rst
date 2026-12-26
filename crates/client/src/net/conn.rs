@@ -901,7 +901,7 @@ where
 mod tests {
     use std::io;
     use std::pin::Pin;
-    use std::task::{Context, Poll};
+    use std::task::{Context, Poll, Wake, Waker};
 
     use soundrts_protocol::{ContentHash, Login, MapBytes, MapData, MapFileName, PROTOCOL_VERSION};
     use tokio::io::ReadBuf;
@@ -1026,7 +1026,7 @@ mod tests {
             overfull: false,
             inflater: Inflater::default(),
             thread: None,
-            transport: Transport::Plain,
+            address: ServerAddress::parse("127.0.0.1").unwrap(),
         };
         for _ in 0..OUT_QUEUE {
             link.send(Outgoing::Msg(ClientMsg::LeaveRoom));
@@ -1039,6 +1039,44 @@ mod tests {
         assert!(link.poll().is_none());
         let waiting = std::iter::from_fn(|| unsent.try_recv().ok()).count();
         assert_eq!(waiting, OUT_QUEUE);
+    }
+
+    /// The connection's thread as it wakes when the receiver is dropped: it
+    /// looks at once whether the sender is gone too.
+    struct WokenByTheDrop {
+        out: Mutex<tokio_mpsc::Receiver<Outgoing>>,
+        sees: Mutex<Option<tokio_mpsc::error::TryRecvError>>,
+    }
+
+    impl Wake for WokenByTheDrop {
+        fn wake(self: Arc<Self>) {
+            *self.sees.lock().unwrap() = self.out.lock().unwrap().try_recv().err();
+        }
+    }
+
+    #[test]
+    fn a_dropped_connection_never_looks_abandoned_before_it_looks_dropped() {
+        let (out_tx, out_rx) = tokio_mpsc::channel(1);
+        let (events_tx, events_rx) = tokio_mpsc::channel(1);
+        let link = SocketLink {
+            out: Some(out_tx),
+            events: Some(events_rx),
+            overfull: false,
+            inflater: Inflater::default(),
+            thread: None,
+            address: ServerAddress::parse("127.0.0.1").unwrap(),
+        };
+        let thread = Arc::new(WokenByTheDrop {
+            out: Mutex::new(out_rx),
+            sees: Mutex::new(None),
+        });
+        let waker = Waker::from(thread.clone());
+        let mut abandoned = Box::pin(events_tx.closed());
+        let poll = abandoned.as_mut().poll(&mut Context::from_waker(&waker));
+        assert!(poll.is_pending());
+        drop(link);
+        let sees = *thread.sees.lock().unwrap();
+        assert_eq!(sees, Some(tokio_mpsc::error::TryRecvError::Disconnected));
     }
 
     /// The address as text, once read: `None` if it is not one.
