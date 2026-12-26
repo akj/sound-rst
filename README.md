@@ -238,7 +238,13 @@ The game checks the names when it loads the files:
 - A word of a style, a help file or a map that names no phrase and no sound says nothing. The log `tmp/client.log` gives the file, the line and the word.
 - An attribute that the game does not have in a style is ignored, with its file and line in the log.
 - A language file with a line that is not `name = words` is refused whole, with the line.
-- Rules that name a unit or give a type a property that does not exist are refused whole, with the file and the line.
+- Rules with a mistake are refused whole. When you start a game with them, you hear what is wrong, with the file and the line, for example "the rules are refused: orc/rules.txt, line 12: error in grunt.hp_max: fourty is not a number", and no game starts. A mistake is any of these:
+  - A name of a unit, an upgrade or an ability that does not exist.
+  - A property that the game does not have, or that the class does not have, and a `class` that the game does not have.
+  - A value that is missing, is not a number, is below 0, or is one too many. Only an armor, a bonus, and a value of `damage_vs` or `armor_vs` can be below 0.
+  - A property given twice in the same definition. A mod can still define a unit of the game again, to change some of its properties.
+  - A `cost` that does not give one amount for each type of resource.
+  - A definition with properties but no `class`, unless another one names it in `is_a`. This is usually a typing mistake in the name of the unit to change.
 
 Each package's names are its own. A mod that you install can give other words, or another recording, for a name of the game. A map that came from a server can only add names: see [Play with others](#play-with-others).
 

@@ -243,7 +243,7 @@ impl Seat {
                 // The hash of exactly the text the game was built from.
                 assert_eq!(rules, RulesHash::of(&self.rules), "{who}");
                 s.check().unwrap();
-                let rules = Rules::load(&[self.rules.as_str()]);
+                let rules = Rules::load(&[self.rules.as_str()]).unwrap();
                 self.start = Some(Arc::new(GameStart::from_message(s, rules)));
             }
             SeatFrame::Whole(m) => {

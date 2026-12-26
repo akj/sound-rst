@@ -23,7 +23,7 @@ use crate::entity::{Place, PlayerId, SquareId};
 use crate::msg::{Msg, MsgPart};
 use crate::nofloat::{PRECISION, floordiv, py_float, py_int, to_int};
 use crate::player::{Controller, ControllerKind, Player, PlayerKind, Upgrades};
-use crate::rules::AirGround;
+use crate::rules::{AirGround, BaseClass};
 use crate::square::Square;
 use crate::triggers::{Expr, Trigger, is_trigger_name, list_to_tree};
 use crate::world::World;
@@ -574,8 +574,10 @@ impl World {
                         starting_resources.push(number(line, v)?);
                     }
                 }
-                _ if self.rules.get_words(w, "class").as_deref()
-                    == Some(&["deposit".to_owned()][..]) =>
+                _ if self
+                    .rules
+                    .unit_type(w)
+                    .is_some_and(|t| t.base == BaseClass::Deposit) =>
                 {
                     let qty = args.first().cloned().unwrap_or_default();
                     for sq in rest {
@@ -1469,7 +1471,14 @@ mod tests {
     /// intro, then the words that the action of each trigger says, in the
     /// order of the file.
     fn said_by_the_loader(rules: &[String], ai: &[String], text: &str) -> Result<Said, String> {
-        let world = || World::new(Rules::load(rules), AiScripts::load(ai), Vec::new(), 0);
+        let world = || {
+            World::new(
+                Rules::load(rules).unwrap(),
+                AiScripts::load(ai),
+                Vec::new(),
+                0,
+            )
+        };
         // Built as a game builds it, so that the actions can name squares.
         let mut w = world();
         w.load_and_build_map(text).map_err(|e| e.0)?;

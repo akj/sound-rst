@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use soundrts_world::msg::{Cue, Msg, MsgPart, Phrase, cue, msg, nb2msg};
 use soundrts_world::{
-    Controller, DefaultTrigger, GameSetup, Host, PlayerId, Skill, multiplayer_default_triggers,
+    BuildError, Controller, DefaultTrigger, GameSetup, Host, PlayerId, Skill,
+    multiplayer_default_triggers,
 };
 
 use crate::campaign::Campaign;
@@ -197,7 +198,10 @@ impl Session {
         let mut host = match Host::new(&setup) {
             Ok(host) => host,
             Err(e) => {
-                let e = format!("map error: {e}");
+                let e = match e {
+                    BuildError::Rules(e) => e,
+                    BuildError::Map(e) => format!("map error: {e}"),
+                };
                 cx.log.warning(&e);
                 let m: Msg = [cue(Cue::Beep), vec![MsgPart::literal(e)]].concat();
                 cx.voice.alert(&m);

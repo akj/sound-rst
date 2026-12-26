@@ -28,7 +28,7 @@ fn joined(paths: &[&str]) -> String {
 
 fn build(rules: &str, ai: &str, map: &str, seed: i64) -> Result<World, String> {
     let mut w = World::new(
-        Rules::load(&[rules]),
+        Rules::load(&[rules]).unwrap(),
         AiScripts::load(&[ai]),
         multiplayer_default_triggers(),
         seed,
@@ -37,10 +37,10 @@ fn build(rules: &str, ai: &str, map: &str, seed: i64) -> Result<World, String> {
     Ok(w)
 }
 
-/// The cross-references of the original's rules and of each of its mods
-/// and campaigns with rules all name types: they load with no warning.
+/// The original's rules, and each of its mods and campaigns with rules,
+/// have no mistake: none is refused.
 #[test]
-fn the_rules_of_the_original_and_its_mods_load_without_a_warning() {
+fn the_rules_of_the_original_and_its_mods_load() {
     let layers = [
         "mods/orc/rules.txt",
         "mods/flyingtownhall/rules.txt",
@@ -48,10 +48,10 @@ fn the_rules_of_the_original_and_its_mods_load_without_a_warning() {
         "single/orc/rules.txt",
     ];
     let base = common::read("res/rules.txt");
-    assert_eq!(Rules::load(&[&base]).warnings, Vec::<String>::new());
+    assert_eq!(Rules::load(&[&base]).err(), None);
     for layer in layers {
         let rules = Rules::load(&[base.clone(), common::read(layer)]);
-        assert_eq!(rules.warnings, Vec::<String>::new(), "{layer}");
+        assert_eq!(rules.err(), None, "{layer}");
     }
 }
 
@@ -443,7 +443,7 @@ fn a_timer_runs_at_the_second_its_number_gives() {
 #[test]
 fn a_default_trigger_naming_nothing_is_refused_with_its_words() {
     let mut w = World::new(
-        Rules::load(&[joined(&["res/rules.txt"])]),
+        Rules::load(&[joined(&["res/rules.txt"])]).unwrap(),
         AiScripts::load(&[joined(&["res/ai.txt"])]),
         vec![soundrts_world::DefaultTrigger {
             owners: "players".to_owned(),

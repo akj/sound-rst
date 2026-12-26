@@ -9,7 +9,7 @@
 //! ```no_run
 //! use soundrts_world::{AiScripts, Command, Controller, Rules, World, multiplayer_default_triggers};
 //! # let (rules_txt, ai_txt, map_txt) = ("", "", "");
-//! let rules = Rules::load(&[rules_txt]);
+//! let rules = Rules::load(&[rules_txt]).expect("valid rules");
 //! let ai = AiScripts::load(&[ai_txt]);
 //! let mut world = World::new(rules, ai, multiplayer_default_triggers(), 42);
 //! world.load_and_build_map(map_txt).expect("a valid map");
@@ -146,7 +146,7 @@ pub use record::{Completeness, ReadError};
 pub use record::{Record, RecordedTurn, ReplayError, Replayer};
 pub use rules::{AiScripts, Rules, VIRTUAL_TIME_INTERVAL};
 pub use seat_view::{Comrades, MapSquare, SeatView};
-pub use setup::GameSetup;
+pub use setup::{BuildError, GameSetup};
 pub use world::{DefaultTrigger, INF, World, multiplayer_default_triggers};
 
 /// The version of the simulation. Players can join the same game only with

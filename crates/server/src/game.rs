@@ -663,10 +663,12 @@ async fn build(
     };
     match within(budget, overruns, work).await {
         Ok(Ok(host)) => Ok(host),
-        Ok(Err(error)) => match ChatText::clean(&error).or_else(|| ChatText::clean("?")) {
-            Some(error) => Err(StartRefusal::CannotBuild { error }),
-            None => Err(StartRefusal::Crashed),
-        },
+        Ok(Err(error)) => {
+            match ChatText::clean(&error.to_string()).or_else(|| ChatText::clean("?")) {
+                Some(error) => Err(StartRefusal::CannotBuild { error }),
+                None => Err(StartRefusal::Crashed),
+            }
+        }
         Err(Late::Failed(e)) => {
             warn!(error = %e, "building a game failed");
             Err(StartRefusal::Crashed)
