@@ -1,6 +1,6 @@
 //! The connection to a server against servers that misbehave: one that
 //! floods the client, one that stops reading. Each is a bare WebSocket
-//! server on 127.0.0.1 written here.
+//! server on 127.0.0.1 written here. And a slow link to a real server.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use soundrts::net::conn::{self, EVENT_QUEUE, NetEvent};
-use soundrts::testkit::{Harness, Script};
+use soundrts::testkit::{Cable, Harness, Script, test_server};
 use soundrts_protocol::*;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -305,4 +305,69 @@ fn a_connection_given_up_while_it_opens_stops_at_once() {
         "giving up took {:?}",
         start.elapsed()
     );
+}
+
+/// The next message of `conn` that `wanted` picks something of.
+fn wait_for<T>(conn: &mut conn::Connection, wanted: impl Fn(ServerMsg) -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        match conn.poll() {
+            Some(NetEvent::Msg(m)) => {
+                if let Some(found) = wanted(m) {
+                    return found;
+                }
+            }
+            Some(other) => panic!("{other:?}"),
+            None => {
+                assert!(Instant::now() < deadline, "it never came");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_map_that_crosses_the_link_for_longer_than_a_silence_may_last_arrives() {
+    // Each end gives the other up after 2 s of silence. The map takes 4 s
+    // each way: 300 KB, a third more on the wire, at 100 KB a second.
+    let server = test_server(5, |c| {
+        c.heartbeat_interval = Duration::from_millis(500);
+        c.heartbeat_timeout = Duration::from_secs(2);
+    });
+    let cable = Cable::slow(server.local_addr(), 100_000);
+    let sent = MapData {
+        file_name: MapFileName::new("large.zip").unwrap(),
+        bytes: MapBytes::new(vec![7; 300_000]).unwrap(),
+    };
+    let hash = sent.hash();
+    let mut host = quick_to_notice(cable.addr());
+    host.send(ClientMsg::CreateRoom {
+        map: MapInfo {
+            file_name: sent.file_name.clone(),
+            hash: hash.clone(),
+            title: Vec::new(),
+            nb_players_min: 2,
+            nb_players_max: 2,
+        },
+        speed: Speed::Normal,
+        open: true,
+        watchers: true,
+    });
+    wait_for(&mut host, |m| {
+        matches!(m, ServerMsg::SendMap { .. }).then_some(())
+    });
+    host.send(ClientMsg::Map { map: sent.clone() });
+    let room = wait_for(&mut host, |m| match m {
+        ServerMsg::Room { room, .. } => Some(room.id),
+        _ => None,
+    });
+
+    let mut guest = quick_to_notice(cable.addr());
+    guest.send(ClientMsg::JoinRoom { room });
+    guest.send(ClientMsg::GetMap { hash });
+    let received = wait_for(&mut guest, |m| match m {
+        ServerMsg::Map { map } => Some(map),
+        _ => None,
+    });
+    assert!(received == sent, "another map came");
 }

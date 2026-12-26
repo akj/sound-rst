@@ -267,6 +267,26 @@ async fn a_message_larger_than_the_server_holds_closes_the_connection() {
 }
 
 #[tokio::test]
+async fn a_client_that_never_finishes_a_message_is_disconnected_though_it_answers_pings() {
+    use tokio::io::AsyncWriteExt;
+    let server = server(|c| {
+        c.heartbeat_interval = Duration::from_millis(100);
+        c.heartbeat_timeout = Duration::from_millis(600);
+    });
+    let (mut c, _) = Client::hello(server.local_addr(), "andrew").await;
+    // The first frame, masked, of a text message of several: 200 KB.
+    let mut frame = vec![0x01, 0xFF];
+    frame.extend_from_slice(&200_000u64.to_be_bytes());
+    frame.extend_from_slice(&[0; 4]);
+    frame.resize(frame.len() + 200_000, b' ');
+    c.tcp().write_all(&frame).await.unwrap();
+    // Reads, which answers the server's pings.
+    tokio::time::timeout(TIMEOUT, c.expect_closed())
+        .await
+        .expect("closed in time");
+}
+
+#[tokio::test]
 async fn a_second_hello_is_refused() {
     let server = server(|_| {});
     let (mut c, _) = Client::hello(server.local_addr(), "andrew").await;

@@ -9,6 +9,7 @@
 //! reason ([`BadCertificate`]), and nothing is sent. There is no way to go
 //! on regardless, and no plain connection in its place.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::ServerName;
+use soundrts_protocol::fragments::fragments;
 use soundrts_protocol::game::{Inflater, SeatFrame, decode_frame};
 use soundrts_protocol::{
     ClientMsg, DEFAULT_PORT, Invalid, LobbySnapshot, MAX_MESSAGE_BYTES, Rejection, ServerMsg, Wire,
@@ -745,34 +747,38 @@ where
         }
     }
     let _ = connected.send(Ok(()));
+    // Read while it is written to: a write can wait long for a slow link,
+    // and the server is heard meanwhile.
+    let (mut sink, mut stream) = ws.split();
+    // What is left to send of the message being sent, and whether a frame
+    // of it is being written.
+    let mut outgoing = VecDeque::new();
+    let mut writing = false;
     // When the server was last heard, and whether it was pinged since.
     let mut heard = tokio::time::Instant::now();
     let mut pinged = false;
     let end = loop {
-        let silent = heard + liveness.silence;
+        if !writing && let Some(frame) = outgoing.pop_front() {
+            if let Err(e) = sink.feed(frame).await {
+                break End::Lost(e.to_string());
+            }
+            writing = true;
+        }
         tokio::select! {
             // A dropped connection is closed cleanly first.
             biased;
-            msg = out.recv() => match msg {
-                Some(msg) => {
-                    let message = match msg {
-                        Outgoing::Msg(m) => Message::Text(m.to_json().into()),
-                        Outgoing::Command(bytes) => Message::Binary(bytes.into()),
-                    };
-                    // A server that stops reading blocks the write.
-                    tokio::select! {
-                        sent = ws.send(message) => {
-                            if let Err(e) = sent {
-                                break End::Lost(e.to_string());
-                            }
-                        }
-                        _ = events.closed() => break End::Abandoned,
-                        _ = tokio::time::sleep_until(silent) => break End::Lost(SILENT.into()),
-                    }
-                }
+            msg = out.recv(), if !writing => match msg {
+                Some(msg) => outgoing = fragments(match msg {
+                    Outgoing::Msg(m) => Message::Text(m.to_json().into()),
+                    Outgoing::Command(bytes) => Message::Binary(bytes.into()),
+                }),
                 None => break End::Dropped,
             },
-            incoming = ws.next() => {
+            written = sink.flush(), if writing => match written {
+                Ok(()) => writing = false,
+                Err(e) => break End::Lost(e.to_string()),
+            },
+            incoming = stream.next() => {
                 let received = match incoming {
                     Some(Ok(Message::Text(text))) => Some(Received::Text(text)),
                     Some(Ok(Message::Binary(bytes))) => Some(Received::Binary(bytes)),
@@ -794,25 +800,17 @@ where
             }
             _ = tokio::time::sleep_until(heard + liveness.ping), if !pinged => {
                 pinged = true;
-                tokio::select! {
-                    sent = ws.send(Message::Ping(Default::default())) => {
-                        if let Err(e) = sent {
-                            break End::Lost(e.to_string());
-                        }
-                    }
-                    _ = events.closed() => break End::Abandoned,
-                    _ = tokio::time::sleep_until(silent) => break End::Lost(SILENT.into()),
-                }
+                outgoing.push_front(Message::Ping(Bytes::new()));
             }
-            _ = tokio::time::sleep_until(silent) => break End::Lost(SILENT.into()),
+            _ = tokio::time::sleep_until(heard + liveness.silence) => break End::Lost(SILENT.into()),
             _ = events.closed() => break End::Abandoned,
         }
     };
     match end {
         End::Dropped => {
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
-                if ws.close(None).await.is_ok() {
-                    while let Some(Ok(_)) = ws.next().await {}
+                if sink.close().await.is_ok() {
+                    while let Some(Ok(_)) = stream.next().await {}
                 }
             })
             .await;
