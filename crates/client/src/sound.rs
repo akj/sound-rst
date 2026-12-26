@@ -281,7 +281,7 @@ impl AudioState {
         }
         if self.is_playing(i) {
             self.update_volume(i, false);
-        } else if self.sources[i].looping {
+        } else if self.sources[i].looping && self.sources[i].sound.refusal().is_none() {
             self.start(i);
         } else {
             self.stop_source(i);
