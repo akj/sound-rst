@@ -317,7 +317,8 @@ fn play(cx: &mut Client, read: Read) -> Result<(), Exit> {
         Ok(replay) => replay,
         Err(e) => {
             cx.log.warning(format!("cannot replay the record: {e}"));
-            return super::load::cannot_load(cx);
+            cx.voice.item(&super::load::cannot_replay_msg(&e));
+            return Ok(());
         }
     };
     let Some(me) = replay.first_player() else {
@@ -328,7 +329,8 @@ fn play(cx: &mut Client, read: Read) -> Result<(), Exit> {
         Ok(game) => game,
         Err(e) => {
             cx.log.warning(format!("cannot replay the record: {e}"));
-            return super::load::cannot_load(cx);
+            cx.voice.item(&super::load::cannot_replay_msg(&e));
+            return Ok(());
         }
     };
     let intro = if mission {

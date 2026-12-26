@@ -2,7 +2,7 @@
 //! load.
 
 use super::properties::{self, Written};
-use super::words::{decimal, not_negative, whole};
+use super::words::{decimal, is_number, not_negative, whole};
 use super::{BaseClass, Stat, TypeId};
 use crate::map::MAX_START_UNITS;
 
@@ -138,6 +138,8 @@ fn summoned(
             if count.replace((w, n)).is_some() {
                 return Err(format!("no unit is before {w}"));
             }
+        } else if is_number(w) {
+            return Err(format!("{w} is not a number of units"));
         } else {
             let ty = type_id(w).ok_or_else(|| format!("{w} doesn't exist"))?;
             let count = count.take().map_or(1, |(_, n)| n);

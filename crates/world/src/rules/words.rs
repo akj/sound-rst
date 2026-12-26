@@ -2,7 +2,7 @@
 //! with them, to be put after the place and the name of the property.
 
 use crate::defs::bounded;
-use crate::nofloat::{PRECISION, py_int, to_int};
+use crate::nofloat::{PRECISION, py_float, py_int, to_int};
 
 /// `inf`, or `anywhere` for a range.
 pub(super) const INFINITE: i64 = 2_147_483 * PRECISION;
@@ -28,14 +28,22 @@ pub(super) fn decimal(w: &str) -> Result<i64, String> {
     if w == "inf" {
         return Ok(INFINITE);
     }
-    let n = to_int(w).map_err(|_| format!("{w} is not a number"))?;
+    let n = to_int(w).map_err(|_| match is_number(w) {
+        true => format!("{w} is too large"),
+        false => format!("{w} is not a number"),
+    })?;
     bounded(n).ok_or_else(|| format!("{w} is too large"))
 }
 
+/// Whether `w` is a number, of any size.
+pub(super) fn is_number(w: &str) -> bool {
+    py_float(w).is_ok_and(f64::is_finite)
+}
+
 /// `n`, read from `w`, if `w` is not below 0. A decimal just below 0 is
-/// read as 0, so the sign counts too.
+/// read as 0, so its digits count too.
 pub(super) fn not_negative(w: &str, n: i64) -> Result<i64, String> {
-    if n < 0 || w.starts_with('-') {
+    if n < 0 || (w.starts_with('-') && w.contains(|c: char| matches!(c, '1'..='9'))) {
         return Err(format!("{w} is below 0"));
     }
     Ok(n)

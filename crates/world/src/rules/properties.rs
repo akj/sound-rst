@@ -26,6 +26,7 @@ struct Property {
 use BaseClass::{Ability, Building, Deposit, Effect, Soldier, Upgrade, Worker};
 use Written::{Decimal, Whole, Words};
 
+const ALL: &[BaseClass] = &[Worker, Soldier, Building, Effect, Deposit, Upgrade, Ability];
 const CREATURE: &[BaseClass] = &[Worker, Soldier, Building, Effect];
 const ENTITY: &[BaseClass] = &[Worker, Soldier, Building, Effect, Deposit];
 const BOUGHT: &[BaseClass] = &[Worker, Soldier, Building, Effect, Upgrade, Ability];
@@ -39,6 +40,8 @@ macro_rules! properties {
 
 /// Every property.
 const PROPERTIES: &[Property] = properties![
+    // Any type can inherit. Only a unit counts as what it derives from.
+    ALL => ["is_a": Words],
     ENTITY => [
         "airground_type": Words, "bonus_height": Whole, "cloaking_range": Decimal,
         "collision": Whole, "detection_range": Decimal, "harm_level": Whole,
@@ -53,7 +56,7 @@ const PROPERTIES: &[Property] = properties![
         "can_train": Words, "can_upgrade_to": Words, "can_use": Words, "cooldown": Decimal,
         "corpse": Whole, "damage": Decimal, "damage_radius": Decimal, "damage_vs": Words,
         "decay": Decimal, "food_provided": Whole, "harm_target_type": Words,
-        "heal_level": Whole, "hp_max": Decimal, "hp_regen": Decimal, "is_a": Words,
+        "heal_level": Whole, "hp_max": Decimal, "hp_regen": Decimal,
         "is_a_gate": Whole, "is_ballistic": Whole, "is_buildable_anywhere": Whole, "mana_max": Decimal,
         "mana_regen": Decimal, "mana_start": Decimal, "minimal_range": Decimal,
         "presence": Whole, "provides_survival": Whole, "range": Decimal,

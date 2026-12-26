@@ -6,8 +6,8 @@ use std::rc::Rc;
 
 use super::words::{decimal, not_negative, one, whole};
 use super::{
-    MAX_ANCESTORS, MAX_DEFINITIONS, MAX_INHERITED_PROPERTIES, MAX_NB_OF_RESOURCE_TYPES,
-    MAX_PARENTS, MAX_PROPERTIES,
+    MAX_ANCESTORS, MAX_DEFINITIONS, MAX_INHERITED_PROPERTIES, MAX_NAME_CHARS,
+    MAX_NB_OF_RESOURCE_TYPES, MAX_PARENTS, MAX_PROPERTIES,
 };
 use crate::defs::{Source, preprocess_within_limits, source_lines};
 use crate::nofloat::PRECISION;
@@ -31,14 +31,11 @@ impl Mistakes {
     }
 
     /// Each mistake after its place in `source`, in the order of the text.
-    pub fn sentences(&self, source: &Source) -> Vec<String> {
-        self.by_line
-            .iter()
-            .map(|(&line, what)| match line {
-                0 => what.clone(),
-                _ => format!("{}: {what}", source.place(line)),
-            })
-            .collect()
+    pub fn sentences(&self, source: &Source) -> impl Iterator<Item = String> {
+        self.by_line.iter().map(|(&line, what)| match line {
+            0 => what.clone(),
+            _ => format!("{}: {what}", source.place(line)),
+        })
     }
 }
 
@@ -111,6 +108,9 @@ pub(super) struct Definition {
     /// Its own, then those it inherits, shared with the parent: hostile
     /// rules can give long ones to many children.
     pub properties: Vec<Rc<Property>>,
+    /// Those of its own that a later definition gave again. A mistake in
+    /// one is still a mistake, though it counts for nothing.
+    pub replaced: Vec<Rc<Property>>,
     /// The parents, grandparents and so on, nearest first, once the class
     /// inherits.
     pub ancestors: Vec<String>,
@@ -136,7 +136,7 @@ impl Definition {
             new.mistake("it is given twice in the same definition", mistakes);
         }
         if let Some(old) = self.properties.iter_mut().find(|p| p.name == new.name) {
-            *old = Rc::new(new);
+            self.replaced.push(std::mem::replace(old, Rc::new(new)));
         } else if self.properties.len() < MAX_PROPERTIES {
             self.properties.push(Rc::new(new));
         } else {
@@ -187,6 +187,13 @@ impl Definitions {
         let mut d = Definitions::default();
         let mut open = Open::Nothing;
         let mut file = 0;
+        // Whether a class above counts on the number of resource types.
+        let mut used = false;
+        for &line in &source.unfinished {
+            mistakes.add(line, || {
+                "a backslash ends the last line of the file".to_owned()
+            });
+        }
         for (text_line, line) in s.split('\n').zip(source_lines(&source.text)) {
             let words: Vec<String> = text_line.split_whitespace().map(str::to_owned).collect();
             let Some((first, rest)) = words.split_first() else {
@@ -203,10 +210,17 @@ impl Definitions {
                         mistakes.add(line, || "error in clear: it takes no value".to_owned());
                     }
                     d = Definitions::default();
+                    used = false;
                     open = Open::Nothing;
                 }
                 "def" => {
                     open = match one(rest) {
+                        Ok(name) if name.chars().count() > MAX_NAME_CHARS => {
+                            mistakes.add(line, || {
+                                format!("a name of more than {MAX_NAME_CHARS} characters")
+                            });
+                            Open::Mistaken
+                        }
                         Ok(name) => d.open(name, line)?,
                         Err(e) => {
                             mistakes.add(line, || format!("error in def: {e}"));
@@ -234,13 +248,19 @@ impl Definitions {
                             open = Open::Mistaken;
                         }
                         Open::Parameters => {
-                            let used = !d.classes.is_empty();
                             if let Err(e) = d.parameters.set(property, rest, used) {
                                 new.mistake(&e, mistakes);
                             }
                             d.given.set(new, mistakes)?;
                         }
                         Open::Class(i) => {
+                            used |= matches!(
+                                property,
+                                "cost"
+                                    | "storage_bonus"
+                                    | "storable_resource_types"
+                                    | "resource_type"
+                            );
                             if let Some(class) = d.classes.get_mut(i) {
                                 class.set(new, mistakes)?;
                             }
@@ -272,8 +292,7 @@ impl Definitions {
         self.classes.push(Definition {
             name: name.to_owned(),
             line,
-            properties: Vec::new(),
-            ancestors: Vec::new(),
+            ..Definition::default()
         });
         Ok(Open::Class(self.classes.len().saturating_sub(1)))
     }
@@ -339,11 +358,11 @@ impl Definitions {
     fn check_parents(&self, mistakes: &mut Mistakes) {
         let names: BTreeSet<&str> = self.classes.iter().map(|c| c.name.as_str()).collect();
         for class in &self.classes {
-            let Some(is_a) = class.property("is_a") else {
-                continue;
-            };
-            if let Some(p) = is_a.words.iter().find(|p| !names.contains(p.as_str())) {
-                is_a.mistake(&format!("{p} doesn't exist"), mistakes);
+            let given = class.properties.iter().chain(&class.replaced);
+            for is_a in given.filter(|p| p.name == "is_a") {
+                if let Some(p) = is_a.words.iter().find(|p| !names.contains(p.as_str())) {
+                    is_a.mistake(&format!("{p} doesn't exist"), mistakes);
+                }
             }
         }
     }

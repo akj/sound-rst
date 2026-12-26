@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ai::script::Script;
 use crate::defs::{Source, check_size, preprocess_within_limits};
-use crate::nofloat::{PRECISION, to_int};
+use crate::nofloat::PRECISION;
 
 mod definitions;
 mod effect;
@@ -34,7 +34,7 @@ pub use effect::{Effect, Summoned};
 
 use definitions::{Definition, Definitions, Mistakes, Parameters, Property};
 use properties::Written;
-use words::{INFINITE, decimal, known, not_negative, one, unknown, whole};
+use words::{INFINITE, decimal, is_number, known, not_negative, one, unknown, whole};
 
 /// The most characters of a mistake that are said. A word of hostile rules
 /// can be as long as a line.
@@ -44,6 +44,10 @@ const MAX_REFUSAL_CHARS: usize = 300;
 pub const VIRTUAL_TIME_INTERVAL: i64 = 300;
 /// The largest number of resource types a map can use.
 pub const MAX_NB_OF_RESOURCE_TYPES: usize = 10;
+
+/// The most characters a class's name may have. The longest of CrazyMod has
+/// 29.
+pub const MAX_NAME_CHARS: usize = 100;
 
 /// The most classes the rules may define, or scripts a scripts text. The
 /// original's rules with a mod define 81 classes; its scripts are 3.
@@ -485,7 +489,8 @@ pub struct UnitType {
     /// The layers of the units it can attack: ground, air, or both.
     pub target_types: Vec<AirGround>,
     pub harm_target_type: Vec<HarmTarget>,
-    pub speed_on_terrain: Vec<String>,
+    /// The speed on each terrain it names, in place of its own.
+    pub speed_on_terrain: Vec<(String, i64)>,
     pub storable_resource_types: Vec<i64>,
     pub storage_bonus: Vec<i64>,
     /// The damage against units of a class, the type's own or one it
@@ -701,8 +706,8 @@ impl Rules {
     /// [`MAX_ANCESTORS`]...). The error is a sentence that gives the first
     /// mistake of [`Rules::check`].
     pub fn load<S: AsRef<str>>(texts: &[S]) -> Result<Rules, String> {
-        Rules::check(texts).map_err(|mistakes| {
-            let first = mistakes.first().map_or("", String::as_str);
+        Rules::read_all(texts).map_err(|(source, mistakes)| {
+            let first = mistakes.sentences(&source).next().unwrap_or_default();
             let first: String = first.chars().take(MAX_REFUSAL_CHARS).collect();
             format!("the rules are refused: {first}")
         })
@@ -713,16 +718,24 @@ impl Rules {
     /// their files ([`crate::defs::with_file_name`]), else the text's, or
     /// with several texts, its number too.
     pub fn check<S: AsRef<str>>(texts: &[S]) -> Result<Rules, Vec<String>> {
-        check_size(layers_size(texts)).map_err(|e| vec![e])?;
+        Rules::read_all(texts).map_err(|(source, mistakes)| mistakes.sentences(&source).collect())
+    }
+
+    fn read_all<S: AsRef<str>>(texts: &[S]) -> Result<Rules, (Source, Mistakes)> {
+        if let Err(e) = check_size(layers_size(texts)) {
+            let mut mistakes = Mistakes::default();
+            mistakes.add(0, || e);
+            return Err((Source::new::<&str>(&[]), mistakes));
+        }
         let mut source = Source::new(texts);
         source.text = replace_class_race(&source.text);
         let mut mistakes = Mistakes::default();
         match Rules::read(&source, &mut mistakes) {
             Ok(rules) if mistakes.is_empty() => Ok(rules),
-            Ok(_) => Err(mistakes.sentences(&source)),
+            Ok(_) => Err((source, mistakes)),
             Err(limit) => {
                 mistakes.add(0, || limit);
-                Err(mistakes.sentences(&source))
+                Err((source, mistakes))
             }
         }
     }
@@ -758,8 +771,10 @@ impl Rules {
                     types.push(build_type(d, class, base, &parameters, &names, mistakes));
                 }
                 Kind::Faction => factions.push(read_faction(d, &names, mistakes)),
-                // What a faction inherits is read as its own.
-                Kind::Nothing if of_factions.contains(&d.name) => {}
+                // Read as what inherits it, for its mistakes alone.
+                Kind::Nothing if of_factions.contains(&d.name) => {
+                    read_faction(d, &names, mistakes);
+                }
                 Kind::Nothing => check_properties(d, &parameters, &names, mistakes),
                 Kind::Mistaken => {}
             }
@@ -964,27 +979,41 @@ enum Kind {
 
 /// The kind the `class` of `d` gives it, its own or its parents'.
 fn kind(d: &Definition, mistakes: &mut Mistakes) -> Kind {
+    for p in d.replaced.iter().filter(|p| p.name == "class") {
+        if let Err(e) = kind_of(&p.words) {
+            p.mistake(&e, mistakes);
+        }
+    }
     let Some(p) = d.properties.iter().find(|p| p.name == "class") else {
         return Kind::Nothing;
     };
-    let kind = one(&p.words).and_then(|w| match BaseClass::from_name(w) {
-        Some(base) => Ok(Kind::Type(base)),
-        None if w == "faction" => Ok(Kind::Faction),
-        None => Err(format!("{w} is not a class of the game")),
-    });
-    kind.unwrap_or_else(|e| {
+    kind_of(&p.words).unwrap_or_else(|e| {
         p.mistake(&e, mistakes);
         Kind::Mistaken
     })
+}
+
+/// The kind that the words after `class` give.
+fn kind_of(words: &[String]) -> Result<Kind, String> {
+    let w = one(words)?;
+    match BaseClass::from_name(w) {
+        Some(base) => Ok(Kind::Type(base)),
+        None if w == "faction" => Ok(Kind::Faction),
+        None => Err(format!("{w} is not a class of the game")),
+    }
 }
 
 /// Adds each class of no kind whose properties nothing inherits: its
 /// `class` is missing, or its name is a mistake for the class it was to
 /// change.
 fn check_use(definitions: &[Definition], kinds: &[Kind], mistakes: &mut Mistakes) {
-    let parents: BTreeSet<&String> = definitions.iter().flat_map(|d| d.words("is_a")).collect();
+    let with_kind = definitions.iter().zip(kinds);
+    let used: BTreeSet<&String> = with_kind
+        .filter(|(_, kind)| **kind != Kind::Nothing)
+        .flat_map(|(d, _)| &d.ancestors)
+        .collect();
     for (d, &kind) in definitions.iter().zip(kinds) {
-        if kind == Kind::Nothing && !d.properties.is_empty() && !parents.contains(&d.name) {
+        if kind == Kind::Nothing && !d.properties.is_empty() && !used.contains(&d.name) {
             mistakes.add(d.line, || {
                 format!(
                     "error in {}: it has no class, and nothing derives from it",
@@ -1053,8 +1082,13 @@ fn read_faction(d: &Definition, names: &Names, mistakes: &mut Mistakes) -> Facti
         name: d.name.clone(),
         ..Faction::default()
     };
-    for p in &d.properties {
+    // Those replaced first: what replaces them is what counts.
+    for p in d.replaced.iter().chain(&d.properties) {
         if matches!(p.name.as_str(), "class" | "is_a") {
+            continue;
+        }
+        if !names.types.contains_key(&p.name) && properties::written(&p.name).is_some() {
+            misplaced(d, p, "a faction", mistakes);
             continue;
         }
         let is_a_role = Role::ALL.iter().any(|r| r.name() == p.name);
@@ -1062,9 +1096,6 @@ fn read_faction(d: &Definition, names: &Names, mistakes: &mut Mistakes) -> Facti
             Some(&t) => {
                 faction.equivalents.insert(t, names.type_id(w)?);
                 Ok(())
-            }
-            None if properties::written(&p.name).is_some() => {
-                Err("a faction has no such property".to_owned())
             }
             None if names.types.contains_key(w) && !is_a_role => {
                 Err(format!("{} doesn't exist", p.name))
@@ -1098,6 +1129,31 @@ fn normalized(lst: &[i64], n: usize) -> Vec<i64> {
     l
 }
 
+/// Adds that `d`, which is `a_kind`, has the property `p` that its kind
+/// lacks. The mistake is where `d` came to have it: the line of `p`, or its
+/// `is_a` if it inherits `p` from a class that can have it, or a later
+/// `class` that changed its kind.
+fn misplaced(d: &Definition, p: &Property, a_kind: &str, mistakes: &mut Mistakes) {
+    let line_of = |name: &str| d.properties.iter().find(|p| p.name == name);
+    let exists = properties::written(&p.name).is_some();
+    if exists
+        && p.class != d.name
+        && let Some(is_a) = line_of("is_a")
+    {
+        let e = format!("{a_kind} has no {}, which {} has", p.name, p.class);
+        is_a.mistake(&e, mistakes);
+    } else if exists
+        && let Some(class) = line_of("class")
+        && class.line > p.line
+        && class.class == d.name
+    {
+        class.mistake(&format!("{a_kind} has no {}", p.name), mistakes);
+    } else {
+        let what = if exists { a_kind } else { "the game" };
+        p.mistake(&format!("{what} has no such property"), mistakes);
+    }
+}
+
 /// Adds the mistakes of the class of no kind `d`, whose children may set
 /// again what it says: each property is read as a type that has it would.
 fn check_properties(
@@ -1106,7 +1162,10 @@ fn check_properties(
     names: &Names,
     mistakes: &mut Mistakes,
 ) {
-    for p in &d.properties {
+    for p in d.properties.iter().chain(&d.replaced) {
+        if p.name == "class" {
+            continue;
+        }
         let read = |&base: &BaseClass| {
             let mut t = UnitType::new(&d.name, ClassId(0), base, parameters.resource_types);
             t.set(p, parameters, names)
@@ -1132,7 +1191,17 @@ fn build_type(
     mistakes: &mut Mistakes,
 ) -> UnitType {
     let mut t = UnitType::new(&d.name, class, base, parameters.resource_types);
-    for p in d.properties.iter().filter(|p| p.name != "class") {
+    let mut unused = t.clone();
+    let given = d.properties.iter().map(|p| (p, true));
+    for (p, counts) in given.chain(d.replaced.iter().map(|p| (p, false))) {
+        if p.name == "class" {
+            continue;
+        }
+        if !properties::is_held_by(&p.name, base) {
+            misplaced(d, p, base.with_article(), mistakes);
+            continue;
+        }
+        let t = if counts { &mut t } else { &mut unused };
         if let Err(e) = t.set(p, parameters, names) {
             p.mistake(&e, mistakes);
         }
@@ -1156,10 +1225,7 @@ impl UnitType {
     /// Sets what the property `p` says. The error is what is wrong with
     /// it.
     fn set(&mut self, p: &Property, parameters: &Parameters, names: &Names) -> Result<(), String> {
-        let written = match properties::written(&p.name) {
-            Some(written) if properties::is_held_by(&p.name, self.base) => written,
-            _ => return Err(format!("{} has no such property", self.base.with_article())),
-        };
+        let written = properties::written(&p.name).unwrap_or(Written::Words);
         let words = p.words.as_slice();
         let amounts = |words| amounts(words, p.resource_types, parameters.resource_types);
         let resource = |w: &String| resource(w, parameters.resource_types);
@@ -1262,17 +1328,19 @@ fn resource(w: &str, types: usize) -> Result<i64, String> {
     }
 }
 
-/// A speed on each terrain, `marsh 1 ford 1`, kept as written.
-fn speeds(words: &[String]) -> Result<Vec<String>, String> {
+/// A speed on each terrain: `marsh 1 ford 1`.
+fn speeds(words: &[String]) -> Result<Vec<(String, i64)>, String> {
+    let mut speeds: Vec<(String, i64)> = Vec::new();
     for pair in words.chunks(2) {
-        match pair {
-            [_, speed] => {
-                not_negative(speed, decimal(speed)?)?;
-            }
-            _ => return Err(format!("no speed is after {}", pair.concat())),
+        let [terrain, speed] = pair else {
+            return Err(format!("no speed is after {}", pair.concat()));
+        };
+        if speeds.iter().any(|(t, _)| t == terrain) {
+            return Err(format!("{terrain} is given twice"));
         }
+        speeds.push((terrain.clone(), not_negative(speed, decimal(speed)?)?));
     }
-    Ok(words.to_vec())
+    Ok(speeds)
 }
 
 /// A value against each class, written after the classes it is for: `a b 2
@@ -1284,7 +1352,7 @@ fn versus(words: &[String], names: &Names) -> Result<Vec<(ClassId, i64)>, String
         let value = match decimal(w) {
             Ok(value) => value,
             // A number, but too large.
-            Err(e) if to_int(w).is_ok() => return Err(e),
+            Err(e) if is_number(w) => return Err(e),
             Err(_) => {
                 classes.push((w, names.class_id(w)?));
                 continue;
@@ -1523,6 +1591,11 @@ mod tests {
             ),
             ("damage_vs b", "a.damage_vs: no value is after b"),
             ("damage_vs b 99999999", "a.damage_vs: 99999999 is too large"),
+            ("damage_vs b 1e20", "a.damage_vs: 1e20 is too large"),
+            (
+                "speed_on_terrain marsh 1 marsh 2",
+                "a.speed_on_terrain: marsh is given twice",
+            ),
             ("damage_vs 2 b 3", "a.damage_vs: no class is before 2"),
             ("damage_vs b 2 b 3", "a.damage_vs: b is given twice"),
             (
@@ -1582,6 +1655,7 @@ mod tests {
             ("ability", "summon soon b", "soon is not a number"),
             ("ability", "summon 10", "the units are missing"),
             ("ability", "summon 10 b 2", "no unit is after 2"),
+            ("ability", "summon 10 -2 b", "-2 is not a number of units"),
             ("ability", "summon 10 2 3 b", "no unit is before 3"),
             (
                 "ability",
@@ -1615,6 +1689,11 @@ mod tests {
             refused_line("hp_max 40\nspeed 1\nhp_max 5"),
             "line 6: error in a.hp_max: it is given twice in the same definition"
         );
+        // Given again in a later definition, a mistake is still one.
+        assert_eq!(
+            refused("def a\nclass soldier\nhp_max x\ndef a\nhp_max 5\n"),
+            "line 3: error in a.hp_max: x is not a number"
+        );
         // A later definition of the class, as in a mod, changes it.
         let r = loaded("def a\nclass soldier\nhp_max 40\ndef a\nhp_max 5\n");
         assert_eq!(r.unit_type("a").unwrap().stats.hp_max, 5000);
@@ -1635,6 +1714,16 @@ mod tests {
         assert_eq!(
             refused_line("storable_resource_types 0 2"),
             "line 4: error in a.storable_resource_types: there is no resource type 2"
+        );
+        // A class that counts on no resource can be above the number of them.
+        let r = loaded(
+            "def f\nclass faction\ndef parameters\nnb_of_resource_types 1\n\
+             def a\nclass soldier\ncost 3\nspeed_on_terrain marsh inf\nhp_regen -0\n",
+        );
+        assert_eq!(r.unit_type("a").unwrap().cost, [3000]);
+        assert_eq!(
+            r.unit_type("a").unwrap().speed_on_terrain,
+            [("marsh".to_owned(), 2_147_483_000)]
         );
         let game = "def a\nclass soldier\ncost 4 1\n";
         let map = "def parameters\nnb_of_resource_types 3\ndef b\nclass soldier\n";
@@ -1662,6 +1751,11 @@ mod tests {
         assert_eq!(
             refused("def b\nhp_max x\ndef a\nclass soldier\nis_a b\nhp_max 1\n"),
             "line 2: error in b.hp_max: x is not a number"
+        );
+        // Nor does it count that it derives from itself.
+        assert_eq!(
+            refused("def b\nis_a b\nhp_max 5\n"),
+            "line 1: error in b: it has no class, and nothing derives from it"
         );
         let r = loaded("def b\nhp_max 5\ndef a\nclass soldier\nis_a b\ndef named\n");
         assert_eq!(r.unit_type("a").unwrap().stats.hp_max, 5000);
@@ -1716,6 +1810,7 @@ mod tests {
             [
                 "line 1: hp_max is before the first def",
                 "line 5: error in a.hp_max: x is not a number",
+                "line 6: error in a.speed: y is not a number",
                 "line 7: error in a.speed: it is given twice in the same definition",
                 "line 12: error in c.class: solder is not a class of the game",
                 "line 13: error in d: it has no class, and nothing derives from it",
@@ -1852,12 +1947,29 @@ mod tests {
     fn a_property_that_its_kind_lacks_refuses_the_rules_with_its_line() {
         assert_eq!(
             refused("def a\nclass soldier\nhp_maxx 10\n"),
-            "line 3: error in a.hp_maxx: a soldier has no such property"
+            "line 3: error in a.hp_maxx: the game has no such property"
         );
         // A property of another kind, and one that a child inherits.
         assert_eq!(
             refused("def a\nclass upgrade\n; fast\nspeed 2\n"),
             "line 4: error in a.speed: an upgrade has no such property"
+        );
+        let r = loaded("def u\nclass upgrade\ntime_cost 5\ndef v\nis_a u\n");
+        assert_eq!(r.unit_type("v").unwrap().stats.time_cost, 5000);
+        // A line that is right for its own class is not the mistake: the
+        // one that inherits it, or that changes the class, is.
+        let game = "def a\nclass soldier\nhp_max 4\n";
+        assert_eq!(
+            refused_layers(&[
+                game,
+                "def b\nclass building\ncorpse 1\n",
+                "def u\nclass faction\nis_a a\n"
+            ]),
+            "text 3, line 3: error in u.is_a: a faction has no hp_max, which a has"
+        );
+        assert_eq!(
+            refused_layers(&[game, "def a\nclass ability\n"]),
+            "text 2, line 2: error in a.class: an ability has no hp_max"
         );
         assert_eq!(
             refused("def parent\nmana_costt 5\ndef a\nclass soldier\nis_a parent\n"),
@@ -1884,7 +1996,7 @@ mod tests {
         );
         assert_eq!(
             refused(&[&text[0], &text[2]].map(String::as_str).join("\n")),
-            "jl4/rules.txt, line 3: error in c.hp_maxx: a soldier has no such property"
+            "jl4/rules.txt, line 3: error in c.hp_maxx: the game has no such property"
         );
         // A comment of a file that looks like the line that names one.
         let comment = with_file_name("map/rules.txt", "def a\n; file: game/rules.txt\nhp_max x\n");
@@ -1898,6 +2010,12 @@ mod tests {
         assert_eq!(
             refused(&format!("{}\n{no_def}", text[0])),
             "orc/rules.txt, line 1: hp_max is before the first def"
+        );
+        // Nor does a backslash join it to the next file.
+        let joins = with_file_name("orc/rules.txt", "def b\nclass soldier\n\\\n; end\n");
+        assert_eq!(
+            refused(&format!("{joins}\n{no_def}")),
+            "orc/rules.txt, line 3: a backslash ends the last line of the file"
         );
         // The same, given as texts and not as one.
         assert_eq!(
@@ -1955,6 +2073,11 @@ mod tests {
         assert_eq!(
             refused(&format!("{text}w a\n")),
             "line 5: error in f.w: w doesn't exist"
+        );
+        // What a parent says is checked, though the faction says it again.
+        assert_eq!(
+            refused("def a\nclass soldier\ndef p\na w\ndef f\nclass faction\nis_a p\na a\n"),
+            "line 4: error in p.a: w doesn't exist"
         );
         // A role that the rules lack still needs a type to play it.
         assert_eq!(

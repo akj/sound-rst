@@ -38,19 +38,23 @@ const FILE_LINE: &str = "; file: ";
 /// text that looks like such a line gets one more `;`, so that it names no
 /// file.
 pub fn with_file_name(file: &str, text: &str) -> String {
-    let file: String = file
-        .chars()
+    let file = file_name(file);
+    let mut out = format!("{FILE_LINE}{file}\n");
+    for line in text.split_inclusive(['\n', '\r']) {
+        if line.starts_with(FILE_LINE) {
+            out.push(';');
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+/// The characters of `name` that a file's name can have, 200 at most.
+fn file_name(name: &str) -> String {
+    name.chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
         .take(200)
-        .collect();
-    let text: Vec<String> = text
-        .split('\n')
-        .map(|line| match line.starts_with(FILE_LINE) {
-            true => format!(";{line}"),
-            false => line.to_owned(),
-        })
-        .collect();
-    format!("{FILE_LINE}{file}\n{}", text.join("\n"))
+        .collect()
 }
 
 /// The files of several layers joined into one text, and where each file
@@ -59,6 +63,27 @@ pub(crate) struct Source {
     /// The texts joined with a line break, line ends converted to `\n`.
     pub text: String,
     files: Vec<File>,
+    /// The last line of each file that ended with a backslash, which is
+    /// taken off: it would have joined the first line of the next file.
+    pub unfinished: Vec<usize>,
+}
+
+/// Takes off the backslash that ends the last of `lines`, comments and blank
+/// lines aside, and adds the line's number to `unfinished`.
+fn finish(lines: &mut [String], unfinished: &mut Vec<usize>) {
+    let code = |line: &str| {
+        line.split_once(';')
+            .map_or(line.len(), |(code, _)| code.len())
+    };
+    let last = lines.iter_mut().enumerate().rev();
+    let mut last = last.map(|(i, line)| (i, code(line), line));
+    let last = last.find(|(_, end, line)| line.get(..*end).is_some_and(|c| !c.trim().is_empty()));
+    if let Some((i, end, line)) = last
+        && let Some(whole) = line.get(..end).and_then(joined)
+    {
+        *line = whole.to_owned();
+        unfinished.push(i.saturating_add(1));
+    }
 }
 
 struct File {
@@ -73,29 +98,37 @@ impl Source {
     /// file, and so does each text.
     pub fn new<S: AsRef<str>>(texts: &[S]) -> Source {
         let mut joined: Vec<String> = Vec::new();
-        let mut files = Vec::new();
+        let mut files: Vec<File> = Vec::new();
+        let mut unfinished = Vec::new();
         for (i, text) in texts.iter().enumerate() {
             let name = match texts.len() {
                 1 => String::new(),
                 _ => format!("text {}", i.saturating_add(1)),
             };
+            finish(&mut joined, &mut unfinished);
             files.push(File {
                 name,
                 above: joined.len(),
             });
             for line in text.as_ref().replace("\r\n", "\n").split(['\n', '\r']) {
+                let name = line.strip_prefix(FILE_LINE);
+                if name.is_some() {
+                    finish(&mut joined, &mut unfinished);
+                }
                 joined.push(line.to_owned());
-                if let Some(name) = line.strip_prefix(FILE_LINE) {
+                if let Some(name) = name {
                     files.push(File {
-                        name: name.trim().to_owned(),
+                        name: file_name(name),
                         above: joined.len(),
                     });
                 }
             }
         }
+        finish(&mut joined, &mut unfinished);
         Source {
             text: joined.join("\n"),
             files,
+            unfinished,
         }
     }
 
