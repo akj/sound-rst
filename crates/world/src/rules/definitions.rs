@@ -204,8 +204,17 @@ impl Definition {
             .filter(|p| p.name == "class" || p.name == "is_a")
     }
 
-    /// Sets a property. The error is that the class has too many.
+    /// Sets a property. The error is that the class has too many, or too many
+    /// parents.
     fn set(&mut self, new: Property, mistakes: &mut Mistakes) -> Result<(), String> {
+        // Before any search follows them.
+        let parents = new.words.len();
+        if new.name == "is_a" && parents > MAX_PARENTS {
+            let name = &self.name;
+            return Err(format!(
+                "{name} has {parents} parents, more than {MAX_PARENTS}"
+            ));
+        }
         // Set since the line that opened the class: not by an earlier layer,
         // which a later one may change.
         if self.property(&new.name).is_some_and(|p| p.line > self.line) {
@@ -392,18 +401,19 @@ impl Definitions {
     /// Notes what holds at the end of a file. The error is that there are too
     /// many files.
     fn end_file(&mut self, file: usize) -> Result<(), String> {
+        // Before the first line.
+        if file == 0 {
+            return Ok(());
+        }
         let resource_types = self.parameters.resource_types;
         self.parameters.at_the_end_of.insert(file, resource_types);
         if self.parameters.at_the_end_of.len() > MAX_FILES {
             return Err(format!("more than {MAX_FILES} files"));
         }
-        let names = self.classes.iter().enumerate();
-        let index: BTreeMap<&str, usize> = names.map(|(i, c)| (c.name.as_str(), i)).collect();
-        let mut kinds: Vec<Option<Kind>> = vec![None; self.classes.len()];
-        for i in 0..self.classes.len() {
-            self.find_kind(i, &index, &mut kinds);
-        }
-        for (class, kind) in self.classes.iter_mut().zip(kinds) {
+        for (class, kind) in self.kinds().into_iter().enumerate() {
+            let Some(class) = self.classes.get_mut(class) else {
+                continue;
+            };
             let kind = kind.unwrap_or(Kind::Nothing);
             if class.kinds.last().is_none_or(|(_, last)| *last != kind) {
                 class.kinds.push((file, kind));
@@ -412,63 +422,55 @@ impl Definitions {
         Ok(())
     }
 
-    /// Finds the kind of the class `i`: that of its `class`, else of its first
-    /// parent that has one. A class being searched has none, so that classes
-    /// that derive from each other end the search.
-    fn find_kind(
-        &self,
-        i: usize,
-        index: &BTreeMap<&str, usize>,
-        kinds: &mut [Option<Kind>],
-    ) -> Kind {
-        if let Some(Some(kind)) = kinds.get(i) {
-            return *kind;
-        }
-        let Some(class) = self.classes.get(i) else {
-            return Kind::Nothing;
+    /// The kind of each class as the rules are now: that of its `class`, or
+    /// the one it inherits, found by the passes of `apply_inheritance`.
+    fn kinds(&self) -> Vec<Option<Kind>> {
+        let names = self.classes.iter().enumerate();
+        let index: BTreeMap<&str, usize> = names.map(|(i, c)| (c.name.as_str(), i)).collect();
+        let own = |c: &Definition| {
+            let class = c.property("class")?;
+            Some(kind_of(&class.words).unwrap_or(Kind::Mistaken))
         };
-        if let Some(known) = kinds.get_mut(i) {
-            *known = Some(Kind::Nothing);
-        }
-        let kind = match class.property("class") {
-            Some(p) => kind_of(&p.words).unwrap_or(Kind::Mistaken),
-            None => {
-                let parents = class.words("is_a").iter();
-                parents
-                    .filter_map(|p| index.get(p.as_str()))
-                    .map(|&p| self.find_kind(p, index, kinds))
-                    .find(|kind| *kind != Kind::Nothing)
-                    .unwrap_or(Kind::Nothing)
+        let mut kinds: Vec<Option<Kind>> = self.classes.iter().map(own).collect();
+        let parents_of = |c: &Definition| -> Vec<usize> {
+            let parents = c.words("is_a").iter();
+            parents
+                .filter_map(|p| index.get(p.as_str()).copied())
+                .collect()
+        };
+        let parents: Vec<Vec<usize>> = self.classes.iter().map(parents_of).collect();
+        // A class further from its kind has too many ancestors.
+        for _ in 0..=MAX_ANCESTORS {
+            let mut modified = false;
+            for (i, parents) in parents.iter().enumerate() {
+                if kinds.get(i).is_some_and(Option::is_none) {
+                    let found = parents
+                        .iter()
+                        .find_map(|&p| kinds.get(p).copied().flatten());
+                    if let (Some(kind), Some(found)) = (kinds.get_mut(i), found) {
+                        *kind = Some(found);
+                        modified = true;
+                    }
+                }
             }
-        };
-        if let Some(known) = kinds.get_mut(i) {
-            *known = Some(kind);
+            if !modified {
+                break;
+            }
         }
-        kind
+        kinds
     }
 
     fn index(&self, name: &str) -> Option<usize> {
         self.classes.iter().position(|c| c.name == name)
     }
 
-    /// Refuses a class with more than [`MAX_PARENTS`] parents, more than
-    /// [`MAX_ANCESTORS`] ancestors, or more than [`MAX_PROPERTIES`]
+    /// Refuses a class with more than [`MAX_ANCESTORS`] ancestors, or more than [`MAX_PROPERTIES`]
     /// properties once it inherits, and classes with more than
     /// [`MAX_INHERITED_PROPERTIES`] together, before inheritance is applied.
     fn check_inheritance(&self) -> Result<(), String> {
         let mut total: usize = 0;
         let by_name: BTreeMap<&str, &Definition> =
             self.classes.iter().map(|c| (c.name.as_str(), c)).collect();
-        // Of every class first: the search below follows them all.
-        for class in &self.classes {
-            let parents = class.words("is_a").len();
-            if parents > MAX_PARENTS {
-                let name = &class.name;
-                return Err(format!(
-                    "{name} has {parents} parents, more than {MAX_PARENTS}"
-                ));
-            }
-        }
         for class in &self.classes {
             let name = &class.name;
             let mut queue: Vec<&String> = class.words("is_a").iter().collect();

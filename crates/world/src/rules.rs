@@ -1062,14 +1062,16 @@ fn check_kinds(definitions: &[Definition], kinds: &mut [Kind], mistakes: &mut Mi
         }
         // As in `kind`, by a parent: what names the unit would name a unit
         // that does not exist.
-        let was_a_type = d.kinds.iter().any(|(_, kind)| is_type(*kind));
-        let what = match kind {
-            Kind::Faction => "cannot become a faction",
-            _ => "then has no class",
+        let (lost, what): (fn(Kind) -> bool, _) = match kind {
+            Kind::Faction => (
+                |kind| !matches!(kind, Kind::Type(_)),
+                "cannot become a faction",
+            ),
+            _ => (|kind| kind == Kind::Nothing, "then has no class"),
         };
         if matches!(kind, Kind::Faction | Kind::Nothing)
-            && was_a_type
-            && let Some(file) = d.since_kind(|kind| !is_type(kind))
+            && d.kinds.iter().any(|(_, kind)| !lost(*kind))
+            && let Some(file) = d.since_kind(lost)
             && let Some(at) = change_of_kind(d, file, &with_kinds)
         {
             *kind = Kind::Mistaken;
@@ -2403,6 +2405,18 @@ mod tests {
                 format!("text 2, line {mistake}")
             );
         }
+        // Of two parents, the class is of the one that has it first, as the
+        // game reads them: a soldier here.
+        let game = "def c\nis_a m s\nhp_max 4\ndef m\nis_a u\ndef u\nclass upgrade\ndef s\nclass soldier\n";
+        let r = Rules::load(&[game, "def c\nhp_max 5\n"]).unwrap();
+        assert_eq!(r.unit_type("c").unwrap().stats.hp_max, 5000);
+        assert_eq!(
+            refused_layers(&[
+                "def f\nclass faction\ndef a\nis_a f\ndef b\nis_a a\n",
+                "def a\nis_a\n"
+            ]),
+            "text 2, line 2: error in a.is_a: a then has no class"
+        );
         // A map says again what the class of a mod is, or derives from.
         let game = "def u\nclass upgrade\neffect bonus armor 1\n";
         for again in ["is_a u\n", "class upgrade\n", ""] {

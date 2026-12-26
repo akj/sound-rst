@@ -33,8 +33,8 @@ pub const MAX_NUMBER: i64 = i32::MAX as i64;
 /// name the file and the line in it. See [`with_file_name`].
 const FILE_LINE: &str = "; file: ";
 
-/// `text` under a line that names its file. The name keeps letters, digits
-/// and `._-/`, so it cannot end the line or the comment. A comment of the
+/// `text` under a line that names its file. The name keeps letters, digits,
+/// spaces and `._-/`, so it cannot end the line or the comment. A comment of the
 /// text that looks like such a line gets one more `;`, so that it names no
 /// file.
 pub fn with_file_name(file: &str, text: &str) -> String {
