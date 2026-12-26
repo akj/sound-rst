@@ -13,6 +13,7 @@ use crate::client::Client;
 use crate::mapfile::Map;
 use crate::menu::{Action, Exit, Flow, Menu};
 use crate::package::Package;
+use crate::resource::Resources;
 use crate::saves::Saved;
 use crate::session::{Session, SessionKind};
 
@@ -36,13 +37,19 @@ impl Chapter {
         }
     }
 
-    /// What the menus say for this chapter.
-    pub fn title(&self) -> Msg {
+    /// What the menus of the campaign, which is loaded, say for this
+    /// chapter.
+    pub fn title(&self, res: &Resources) -> Msg {
         match self {
-            Chapter::Mission { map, .. } => map.title[1..].to_vec(),
+            Chapter::Mission { map, .. } => mission_title(res, map),
             Chapter::CutScene { title, .. } => title.clone(),
         }
     }
+}
+
+/// The title of a mission's map, without the name of its file.
+pub fn mission_title(res: &Resources, map: &Map) -> Msg {
+    res.map_title(map).split_off(1)
 }
 
 /// A campaign: a folder of numbered chapters with its own resources.
@@ -454,12 +461,12 @@ fn level_choices(menu: &mut Menu, campaign: &Rc<Campaign>, current: Skill) {
 /// each chapter, then the level of the computers, then back.
 fn campaign_menu(cx: &Client, campaign: &Rc<Campaign>) -> Menu {
     let ini = cx.paths.campaigns_config();
-    let mut menu = Menu::new(campaign.title.clone(), Vec::new());
+    let mut menu = Menu::new(cx.res.campaign_title(campaign), Vec::new());
     let available = campaign.available_chapters(&ini);
     if available.len() > 1 {
         let last = &available[available.len() - 1];
         menu.append(
-            [msg(Phrase::Continue), last.title()].concat(),
+            [msg(Phrase::Continue), last.title(&cx.res)].concat(),
             chapter_action(campaign, last.number()),
             None,
         );
@@ -471,7 +478,7 @@ fn campaign_menu(cx: &Client, campaign: &Rc<Campaign>) -> Menu {
             Vec::new()
         };
         menu.append(
-            [prefix, chapter.title()].concat(),
+            [prefix, chapter.title(&cx.res)].concat(),
             chapter_action(campaign, chapter.number()),
             None,
         );
@@ -487,7 +494,8 @@ pub fn run_chapter(cx: &mut Client, campaign: &Rc<Campaign>, number: usize) -> R
     let Some(chapter) = campaign.chapters.get(number) else {
         return Ok(());
     };
-    cx.voice.important(&chapter.title());
+    let title = chapter.title(&cx.res);
+    cx.voice.important(&title);
     match chapter {
         Chapter::CutScene { sequence, .. } => {
             cx.play_sequence(sequence);

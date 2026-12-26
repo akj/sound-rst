@@ -286,7 +286,7 @@ fn test_campaign_map() {
         };
         assert_eq!(map.name, "campaign1/2");
         assert_eq!(
-            chapter.title(),
+            chapter.title(&res),
             vec![MsgPart::Count(11), MsgPart::Count(22)]
         );
         assert!(map.resources.is_none());

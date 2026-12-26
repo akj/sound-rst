@@ -159,16 +159,20 @@ pub fn check_with(
             mistakes.extend(mistakes_of_recordings(&res, p));
         }
         Target::Campaign(c) => {
-            // The menu of campaigns says the title before the campaign is read.
+            // The menu of campaigns says the title in the campaign's own
+            // words, but cannot play a recording that only it has.
             let title = c.resources.read_text("campaign.txt").unwrap_or_default();
             let unsaid = res.words_that_name_nothing(&title);
             res.set_campaign(Some(c));
             let still_unsaid = res.words_that_name_nothing(&title);
             for (line, word) in unsaid.iter().filter(|w| !still_unsaid.contains(w)) {
                 let word = word.split(' ').next().unwrap_or_default();
+                if res.sounds().text(word).is_some() {
+                    continue;
+                }
                 mistakes.push(format!(
-                    "{}/campaign.txt, line {line}: the menu cannot say {word}, which only the \
-                     campaign names",
+                    "{}/campaign.txt, line {line}: the menu cannot play {word}, a recording that \
+                     only the campaign has",
                     c.name
                 ));
             }

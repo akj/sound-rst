@@ -32,7 +32,7 @@ use self::chat::{ChatLog, line_msg, line_news};
 use self::conn::{Connection, NetEvent, Opening};
 use self::lobby::{LobbyModel, MapState, RoomModel, TooMany, check_room, check_watchers};
 use crate::client::Client;
-use crate::mapfile::{Map, name_from_path, title_of};
+use crate::mapfile::{Map, name_from_path};
 use crate::menu::{Exit, input_string};
 use crate::message::{Category, News, Subject};
 use crate::package::{NETWORK_MAP_LIMITS, check_expansion};
@@ -282,11 +282,13 @@ impl Net {
             }
             ServerMsg::Invited { room, by } => {
                 // A server tells of a room before inviting to it.
-                let Some(title) = self.lobby.room(room).map(|r| title_of(&r.map)) else {
+                let Some(info) = self.lobby.room(room).map(|r| &r.map) else {
                     cx.log
                         .warning(format!("invited to an unknown room: {}", room.0));
                     return;
                 };
+                let map = cx.res.map_with_words_for(info);
+                let title = cx.res.room_title(info, map.as_deref());
                 let m = [
                     vec![MsgPart::literal(by.as_str())],
                     msg(Phrase::InvitesYou),

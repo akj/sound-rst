@@ -343,12 +343,18 @@ impl SoundCache {
         })
     }
 
+    /// Applies the parameters' volume to a sound that may no longer be
+    /// loaded.
+    fn update_volume(&self, sound: &Sound) {
+        sound.set_volume(self.params.sound_volume(&sound.key, &sound.mod_name));
+    }
+
     /// Applies the parameters' volumes again to the loaded sounds.
     pub fn update_volumes(&mut self, params: Arc<Parameters>) {
-        for s in self.sounds.values().filter_map(|r| r.sound.as_ref()) {
-            s.set_volume(params.sound_volume(&s.key, &s.mod_name));
-        }
         self.params = params;
+        for s in self.sounds.values().filter_map(|r| r.sound.as_ref()) {
+            self.update_volume(s);
+        }
     }
 }
 
@@ -385,6 +391,10 @@ impl Sounds {
 
     pub fn translate(&self, part: &MsgPart) -> Option<Spoken> {
         self.0.borrow_mut().translate(part)
+    }
+
+    pub fn update_volume(&self, sound: &Sound) {
+        self.0.borrow().update_volume(sound);
     }
 
     pub fn update_volumes(&self, params: Arc<Parameters>) {

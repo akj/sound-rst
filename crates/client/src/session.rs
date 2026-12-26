@@ -11,7 +11,7 @@ use soundrts_world::{
     multiplayer_default_triggers,
 };
 
-use crate::campaign::Campaign;
+use crate::campaign::{Campaign, mission_title};
 use crate::client::Client;
 use crate::game::GameInterface;
 use crate::mapfile::Map;
@@ -80,7 +80,7 @@ impl Session {
             game: SavedGame::Training {
                 map: map.name.clone(),
             },
-            title: map.title.clone(),
+            title: cx.res.map_title(&map),
         };
         Session {
             kind: SessionKind::Training,
@@ -110,9 +110,9 @@ impl Session {
                 chapter,
             },
             title: [
-                campaign.title.clone(),
+                cx.res.campaign_title(campaign),
                 nb2msg(chapter as i64),
-                map.title.get(1..).unwrap_or_default().to_vec(),
+                mission_title(&cx.res, &map),
             ]
             .concat(),
         };

@@ -247,3 +247,27 @@ fn a_package_that_comes_with_the_game_is_found_by_its_name() {
          name"
     );
 }
+
+/// The menu of campaigns has the words of each, but not its recordings.
+#[test]
+fn a_title_that_the_menu_cannot_say_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let saga = dir.path().join("saga");
+    write(
+        &saga,
+        &[
+            ("campaign.txt", "title my_saga song/saga\n"),
+            ("text/en.txt", "my_saga = The Saga of Skye\n"),
+            ("0.txt", &format!("{MAP}player 10 10 a1 peasant\n")),
+        ],
+    );
+    std::fs::create_dir_all(saga.join("sounds/song")).unwrap();
+    let recording = game_root().join("res/sounds/ambience/wood_1.ogg");
+    std::fs::copy(recording, saga.join("sounds/song/saga.ogg")).unwrap();
+    assert_eq!(
+        check(saga.to_str().unwrap()),
+        "the campaign saga: 1 mistake.\n\
+         saga/campaign.txt, line 1: the menu cannot play song/saga, a recording that only the \
+         campaign has\n"
+    );
+}

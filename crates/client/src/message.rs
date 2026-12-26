@@ -365,21 +365,25 @@ pub enum Parts {
     Sounds,
 }
 
+/// What each part of a message becomes with the resources loaded now. It
+/// stays so when others are loaded: a message kept is said again in the
+/// words it had.
+pub fn translate(parts: &Msg, sounds: &Sounds) -> Vec<Spoken> {
+    parts.iter().filter_map(|p| sounds.translate(p)).collect()
+}
+
 /// A message as texts and sounds, with neighbouring texts joined by a
 /// space. Texts that a sound separated stay separate even without the
 /// sounds.
-pub fn translate_and_collapse(parts: &Msg, sounds: &Sounds, which: Parts) -> Vec<Spoken> {
+pub fn collapse(parts: &[Spoken], which: Parts) -> Vec<Spoken> {
     let mut result: Vec<Spoken> = Vec::new();
     let mut after_text = false;
     for part in parts {
-        let Some(spoken) = sounds.translate(part) else {
-            continue;
-        };
-        match spoken {
+        match part {
             Spoken::Sound(s) => {
                 after_text = false;
                 if which != Parts::Texts {
-                    result.push(Spoken::Sound(s));
+                    result.push(Spoken::Sound(s.clone()));
                 }
             }
             Spoken::Text(_) if which == Parts::Sounds => {}
@@ -387,9 +391,9 @@ pub fn translate_and_collapse(parts: &Msg, sounds: &Sounds, which: Parts) -> Vec
                 match result.last_mut() {
                     Some(Spoken::Text(previous)) if after_text => {
                         previous.push(' ');
-                        previous.push_str(&t);
+                        previous.push_str(t);
                     }
-                    _ => result.push(Spoken::Text(t)),
+                    _ => result.push(Spoken::Text(t.clone())),
                 }
                 after_text = true;
             }

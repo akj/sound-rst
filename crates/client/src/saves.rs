@@ -160,7 +160,7 @@ pub fn write_save(
         format: SAVE_FORMAT.to_owned(),
         sim_version: SIM_VERSION,
         game: info.game.clone(),
-        title: info.title.clone(),
+        title: clean_title(&info.title),
         game_time_ms: record.game_time_ms(),
         saved_at,
         last_game: slot == Slot::LastGame,
@@ -318,12 +318,15 @@ fn parse_header(line: &[u8]) -> Option<SaveHeader> {
     Some(header)
 }
 
-/// A title read from a file, kept to what a title is: a few words of
-/// letters, digits, spaces and `._-`, names and counts.
+/// A title written to a file or read from it, kept to what a title is: a
+/// few words of letters of any language, digits, spaces and the marks inside
+/// words and sentences, names and counts.
 fn clean_title(title: &Msg) -> Msg {
     let clean = |s: &str| -> String {
         s.chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+            .filter(|c| {
+                c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | ',' | '\'' | '’')
+            })
             .take(MAX_TITLE_WORD_CHARS)
             .collect()
     };
@@ -335,7 +338,7 @@ fn clean_title(title: &Msg) -> Msg {
             other => other.clone(),
         })
         .filter(|p| match p {
-            MsgPart::Literal(s) => !s.is_empty(),
+            MsgPart::Literal(s) => s.chars().any(char::is_alphanumeric),
             MsgPart::Name(s) => soundrts_world::msg::is_name(s),
             _ => true,
         })
