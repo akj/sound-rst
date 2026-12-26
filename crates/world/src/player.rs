@@ -234,6 +234,34 @@ impl Hash for Remembrance {
     }
 }
 
+/// Where a unit that looks for an enemy to attack finds that its player
+/// knows of some, from each square where one has looked all around, as long
+/// as it stays so: during one turn, until something leaves the map.
+#[derive(Debug, Default)]
+pub(crate) struct LookedAround {
+    /// The world's time and its count of departures.
+    when: (i64, u64),
+    from: BTreeMap<SquareId, Vec<SquareId>>,
+}
+
+impl LookedAround {
+    /// The squares found from `here`, in the order a unit tries them.
+    pub(crate) fn at(&self, now: (i64, u64), here: SquareId) -> Option<&[SquareId]> {
+        self.from
+            .get(&here)
+            .filter(|_| self.when == now)
+            .map(Vec::as_slice)
+    }
+
+    pub(crate) fn note(&mut self, now: (i64, u64), here: SquareId, found: Vec<SquareId>) {
+        if self.when != now {
+            self.from.clear();
+            self.when = now;
+        }
+        self.from.insert(here, found);
+    }
+}
+
 /// What the game statistics count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -416,6 +444,7 @@ pub struct Player {
     /// A cache of `World::known_enemies` by square, with the time it was
     /// made: the enemies its units choose from.
     pub(crate) known_enemies_cache: BTreeMap<SquareId, (i64, Vec<EntityId>)>,
+    pub(crate) looked_around: LookedAround,
     /// The menace of the enemies it perceives or remembers, by square, and
     /// around the square for ranged ones: its units flee by it in
     /// defensive mode, and a scripted computer's units in any mode.
@@ -504,6 +533,8 @@ impl Hash for Player {
             buckets,
             places_to_explore,
             cheat_has_all,
+            // It follows from the enemies found this turn.
+            looked_around: _,
             // It follows from the controller.
             handicap: _,
             events: _,
@@ -601,6 +632,7 @@ impl Player {
             detected_units: BTreeSet::new(),
             allied_control: Vec::new(),
             known_enemies_cache: BTreeMap::new(),
+            looked_around: LookedAround::default(),
             enemy_menace: BTreeMap::new(),
             counterattack_places: Vec::new(),
             resources: Vec::new(),
@@ -658,6 +690,7 @@ impl Player {
             detected_units: _,
             allied_control: _,
             known_enemies_cache,
+            looked_around: _,
             enemy_menace: _,
             counterattack_places: _,
             resources: _,

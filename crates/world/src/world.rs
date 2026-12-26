@@ -209,6 +209,8 @@ pub struct World {
     /// then because something named them: what the next turn may free.
     /// Every entity that is nowhere is here, and some that came back.
     pub(crate) left_the_map: BTreeSet<EntityId>,
+    /// How many times an entity has left the map.
+    pub(crate) departures: u64,
     pub(crate) active_objects: Vec<EntityId>,
     players_arena: Vec<Player>,
     /// The players still in the game, in creation order.
@@ -265,6 +267,7 @@ impl Hash for World {
             square_by_obj: _,
             entities,
             left_the_map: _,
+            departures: _,
             active_objects,
             players_arena,
             players,
@@ -415,6 +418,7 @@ impl World {
             square_by_obj: BTreeMap::new(),
             entities: Entities::default(),
             left_the_map: BTreeSet::new(),
+            departures: 0,
             active_objects: Vec::new(),
             players_arena: Vec::new(),
             players: Vec::new(),
@@ -914,6 +918,7 @@ impl World {
             if new_place.is_none() {
                 self.unregister_entity(id);
                 self.left_the_map.insert(id);
+                self.departures += 1;
             }
         }
         {
