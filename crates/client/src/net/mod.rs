@@ -340,13 +340,18 @@ impl Net {
                 self.changed();
             }
             ServerMsg::SendMap { hash } => {
-                let map = self.creating.as_mut().filter(|c| !c.asked).and_then(|c| {
+                // The answer to a room created just before can still come.
+                let wanted = self
+                    .creating
+                    .as_mut()
+                    .filter(|c| !c.asked && c.map.hash().as_ref() == Some(&hash));
+                let map = wanted.and_then(|c| {
                     c.asked = true;
                     c.map.data()
                 });
                 match map {
-                    Some(data) if data.hash() == hash => self.send(ClientMsg::Map { map: data }),
-                    _ => cx.log.warning(format!(
+                    Some(map) => self.send(ClientMsg::Map { map }),
+                    None => cx.log.warning(format!(
                         "the server asked for an unknown map, or again: {hash}"
                     )),
                 }

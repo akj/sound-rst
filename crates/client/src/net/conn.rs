@@ -332,6 +332,23 @@ impl fmt::Debug for Trust {
 /// own buffers rather than the client's memory.
 pub const EVENT_QUEUE: usize = 1024;
 
+/// The most messages waiting to be sent, while a large one or a server that
+/// does not read holds them up. A server can ask for answers without end
+/// meanwhile, so beyond it the connection is over.
+const OUT_QUEUE: usize = 1024;
+
+/// The most bytes waiting for the socket to take them. The pongs that
+/// answer a server's pings wait there too; beyond it only the last one is
+/// kept.
+const MAX_WRITE_BUFFER: usize = 256 * 1024;
+
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+        .max_write_buffer_size(MAX_WRITE_BUFFER)
+}
+
 /// How a connection notices a server that no longer answers, as when a
 /// cable is pulled: after `ping` with nothing heard it pings the server,
 /// which answers at once, and after `silence` it gives the connection up as
@@ -480,7 +497,7 @@ fn start(dialer: Dialer) -> Opening {
     let timeout = dialer.timeout;
     let transport = dialer.address.transport();
     let (events_tx, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
-    let (out_tx, out_rx) = tokio_mpsc::unbounded_channel();
+    let (out_tx, out_rx) = tokio_mpsc::channel(OUT_QUEUE);
     let (connected_tx, connected_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("soundrts-connection".into())
@@ -500,6 +517,7 @@ fn start(dialer: Dialer) -> Opening {
         link: SocketLink {
             out: Some(out_tx),
             events: Some(events_rx),
+            overfull: false,
             inflater: Inflater::default(),
             thread: Some(thread),
             transport,
@@ -542,8 +560,10 @@ enum Received {
 }
 
 struct SocketLink {
-    out: Option<tokio_mpsc::UnboundedSender<Outgoing>>,
+    out: Option<tokio_mpsc::Sender<Outgoing>>,
     events: Option<tokio_mpsc::Receiver<Received>>,
+    /// More than [`OUT_QUEUE`] messages waited, which is not told yet.
+    overfull: bool,
     inflater: Inflater,
     thread: Option<JoinHandle<()>>,
     transport: Transport,
@@ -551,12 +571,19 @@ struct SocketLink {
 
 impl Link for SocketLink {
     fn send(&mut self, out: Outgoing) {
-        if let Some(tx) = &self.out {
-            let _ = tx.send(out);
+        if let Some(tx) = &self.out
+            && let Err(tokio_mpsc::error::TrySendError::Full(_)) = tx.try_send(out)
+        {
+            self.events = None;
+            self.out = None;
+            self.overfull = true;
         }
     }
 
     fn poll(&mut self) -> Option<NetEvent> {
+        if std::mem::take(&mut self.overfull) {
+            return Some(NetEvent::Closed("too much waits to be sent".into()));
+        }
         Some(match self.events.as_mut()?.try_recv().ok()? {
             Received::Text(text) => match ServerMsg::from_json(&text) {
                 Ok(msg) => NetEvent::Msg(msg),
@@ -610,7 +637,7 @@ const SILENT: &str = "the server stopped answering";
 
 /// How the connection's thread talks with the client.
 struct Channels {
-    out: tokio_mpsc::UnboundedReceiver<Outgoing>,
+    out: tokio_mpsc::Receiver<Outgoing>,
     events: tokio_mpsc::Sender<Received>,
     /// Whether the hello is said.
     connected: mpsc::Sender<Result<(), ConnectError>>,
@@ -630,9 +657,7 @@ fn serve(dialer: Dialer, channels: Channels) {
         }
     };
     runtime.block_on(async move {
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        let config = websocket_config();
         match &dialer.address {
             ServerAddress::Plain(at) => {
                 let url = format!("ws://{}:{}", at.url_host(), at.port);
@@ -902,10 +927,10 @@ mod tests {
     /// Whether the connection ends, dropped after a map of 100 KB is sent to
     /// [`OnlyPings`].
     fn dropped_once_a_map_is_sent(reads_yet: usize) -> Result<(), mpsc::RecvTimeoutError> {
-        let (out, out_rx) = tokio_mpsc::unbounded_channel();
+        let (out, out_rx) = tokio_mpsc::channel(OUT_QUEUE);
         let (events, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
         let (connected, _connected_rx) = mpsc::channel();
-        out.send(Outgoing::Msg(ClientMsg::Map {
+        out.try_send(Outgoing::Msg(ClientMsg::Map {
             map: MapData {
                 file_name: MapFileName::new("large.zip").unwrap(),
                 bytes: MapBytes::new(vec![7; 100_000]).unwrap(),
@@ -941,13 +966,41 @@ mod tests {
                 .build()
                 .unwrap();
             runtime.block_on(session(
-                async { Ok(WebSocketStream::from_raw_socket(server, Role::Client, None).await) },
+                async {
+                    let config = Some(websocket_config());
+                    Ok(WebSocketStream::from_raw_socket(server, Role::Client, config).await)
+                },
                 &dialer,
                 channels,
             ));
             let _ = ended_tx.send(());
         });
         ended.recv_timeout(Duration::from_secs(20))
+    }
+
+    #[test]
+    fn a_hostile_server_that_never_reads_and_asks_without_end_is_left() {
+        let (out, mut unsent) = tokio_mpsc::channel(OUT_QUEUE);
+        let (_events, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
+        let mut link = SocketLink {
+            out: Some(out),
+            events: Some(events_rx),
+            overfull: false,
+            inflater: Inflater::default(),
+            thread: None,
+            transport: Transport::Plain,
+        };
+        for _ in 0..OUT_QUEUE {
+            link.send(Outgoing::Msg(ClientMsg::LeaveRoom));
+        }
+        assert!(link.poll().is_none());
+        for _ in 0..OUT_QUEUE {
+            link.send(Outgoing::Msg(ClientMsg::LeaveRoom));
+        }
+        assert!(matches!(link.poll(), Some(NetEvent::Closed(_))));
+        assert!(link.poll().is_none());
+        let waiting = std::iter::from_fn(|| unsent.try_recv().ok()).count();
+        assert_eq!(waiting, OUT_QUEUE);
     }
 
     /// The address as text, once read: `None` if it is not one.

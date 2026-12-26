@@ -2352,6 +2352,9 @@ fn a_hostile_server_that_asks_for_a_new_rooms_map_again_and_again_gets_it_once()
     let map = h.multiplayer_map("jl1");
     let hash = map.data().unwrap().hash();
     h.client.net.as_mut().unwrap().creating = Some(soundrts::net::Creating::new(map));
+    // First, for the room created just before.
+    let other = h.multiplayer_map("jl2").hash().unwrap();
+    server.at(0.0, ServerMsg::SendMap { hash: other });
     for _ in 0..3 {
         server.at(0.0, ServerMsg::SendMap { hash: hash.clone() });
     }
