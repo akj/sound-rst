@@ -79,7 +79,7 @@ struct Help {
 
 /// The lines of a help file: each word names a phrase or a sound, or is a
 /// count. A word that names nothing is refused, with its file and its line.
-fn read_help_table(res: &Resources, help: InterfaceFile, log: &Log) -> Vec<Msg> {
+pub(crate) fn read_help_table(res: &Resources, help: InterfaceFile, log: &Log) -> Vec<Msg> {
     let Some(file) = res.interface_files(help).pop() else {
         return Vec::new();
     };

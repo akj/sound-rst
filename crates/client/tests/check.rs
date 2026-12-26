@@ -1,0 +1,249 @@
+//! `--check` on packages written here and on those that come with the game.
+//! These check the answer that the command prints.
+
+use std::path::Path;
+
+use soundrts::check::check_with;
+use soundrts::paths::Paths;
+use soundrts::testkit::game_root;
+
+/// The answer to `--check <package>`, with an empty player's folder.
+fn check(package: &str) -> String {
+    let user = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    match check_with(&paths, "", "", package) {
+        Ok(checked) => checked.text,
+        Err(e) => format!("not checked: {e}"),
+    }
+}
+
+fn write(dir: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+#[test]
+fn a_mod_with_a_mistake_in_each_file_is_told_all_of_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let broken = dir.path().join("broken");
+    write(
+        &broken,
+        &[
+            ("mod.txt", "mods missing\n"),
+            (
+                "rules.txt",
+                "; mine\ndef footman\nhp_max fourty\ndef knight\ncost 4\n",
+            ),
+            ("ai.txt", "def easy\nget 3 footman\ndance\n"),
+            (
+                "ui/style.txt",
+                "def footman\ntitel footman\ntitle no_such\n",
+            ),
+            ("ui/bindings.txt", "q: no_such\n"),
+            ("ui/game_help.txt", "no_such\n"),
+            ("text/fr.txt", "hello = salut\noops\nbye =\n"),
+        ],
+    );
+    assert_eq!(
+        check(broken.to_str().unwrap()),
+        "the mod broken: 10 mistakes.\n\
+         broken/mod.txt: it needs the mod missing, which is not installed\n\
+         broken/ui/style.txt line 2: footman.titel: the game has no attribute of this name\n\
+         broken/ui/style.txt line 3: footman.title: no_such names no phrase and no sound\n\
+         broken/ui/bindings.txt line 1 is ignored ('no_such' is not a command): q: no_such\n\
+         broken/text/fr.txt is refused: line 2: not 'name = words'\n\
+         broken/text/fr.txt is refused: line 3: no words after '='\n\
+         broken/ui/game_help.txt line 1: no_such names no phrase and no sound\n\
+         broken/rules.txt, line 3: error in footman.hp_max: fourty is not a number\n\
+         broken/rules.txt, line 5: error in knight.cost: it gives 1 amount, and the number of \
+         resource types is 2\n\
+         broken/ai.txt, line 3: in easy, \"dance\": unknown command: 'dance'\n"
+    );
+}
+
+/// Only `ai.txt` says which scripts there are, so the rules alone take any.
+#[test]
+fn a_faction_that_names_a_script_that_is_not_there_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let elves = dir.path().join("elves");
+    write(
+        &elves,
+        &[
+            (
+                "rules.txt",
+                "def elves\nclass faction\npeasant archer\neasy elf_easy\nagressive elf_easy\n",
+            ),
+            ("ai.txt", "def elf_eazy\nget 3 archer\n"),
+        ],
+    );
+    assert_eq!(
+        check(elves.to_str().unwrap()),
+        "the mod elves: 2 mistakes.\n\
+         elves/rules.txt, line 5: error in elves.agressive: ai.txt has no script agressive\n\
+         elves/rules.txt, line 4: error in elves.easy: ai.txt has no script elf_easy\n"
+    );
+}
+
+const MAP: &str = "square_width 12\nnb_columns 1\nnb_lines 1\n";
+
+/// A computer player's unit is looked up in the rules, each file of the
+/// campaign is read, and each mission is built with a player at its start.
+#[test]
+fn a_campaign_is_checked_with_its_missions() {
+    let dir = tempfile::tempdir().unwrap();
+    let story = dir.path().join("story");
+    let mission = format!(
+        "title no_such\n{MAP}player 10 10 a1 peasant\n\
+         trigger player1 (has_entered z9) (victory)\n"
+    );
+    write(
+        &story,
+        &[
+            (
+                "campaign.txt",
+                "title no_such_name\nmods orc,missing\nmods missing\n",
+            ),
+            (
+                "0.txt",
+                "cut_scene_chapter\ntitle Capital\nsequence prologue ; the start\nsequnce prologue\n",
+            ),
+            ("1.txt", &mission),
+            ("2.txt", &format!("{MAP}player 10 10 z9 peasant\n")),
+            ("4.txt", MAP),
+            ("02.txt", MAP),
+            ("3/map.txt", MAP),
+            ("ai.txt", "def easy\nget 3 dancer\n"),
+        ],
+    );
+    assert_eq!(
+        check(story.to_str().unwrap()),
+        "the campaign story: 13 mistakes.\n\
+         story: it needs the mod missing, which is not installed\n\
+         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
+         story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
+         story/campaign.txt, line 2: the game passes over the whole line, because it holds a \
+         comma; mods.txt can name any mods\n\
+         story/0.txt, line 2: the game passes over the whole line, because it holds a capital \
+         letter\n\
+         story/0.txt, line 3: the game passes over the whole line, because it holds a comment\n\
+         story/0.txt, line 4: the game passes over it: it does not start with title or sequence\n\
+         map story/1, line 1: no_such names no phrase and no sound\n\
+         map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
+         map story/2: no square z9\n\
+         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
+         story/02.txt is not in the campaign: 2.txt is chapter 2\n\
+         story/3 is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n"
+    );
+}
+
+/// The files of one map are not those of the next, and what is not checked
+/// is said.
+#[test]
+fn a_map_whose_rules_have_a_mistake_is_said_not_to_be_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let island = dir.path().join("island");
+    write(
+        &island,
+        &[
+            ("map.txt", &format!("{MAP}player 10 10 z9 peasant\n")),
+            ("rules.txt", "def footman\nhp_max fourty\n"),
+            ("sounds/beep.ogg", "not a recording"),
+            ("sounds/Horn.wav", ""),
+            ("lang/fr/sounds/beep.ogg", "not a recording"),
+        ],
+    );
+    assert_eq!(
+        check(island.to_str().unwrap()),
+        "the map island: 4 mistakes.\n\
+         island/rules.txt, line 2: error in footman.hp_max: fourty is not a number\n\
+         island/sounds/Horn.wav: the game never plays it: a recording ends with .ogg\n\
+         island/sounds/beep.ogg: it cannot be played: The format of the data has not been \
+         recognized.\n\
+         island/lang/fr/sounds/beep.ogg: it cannot be played: The format of the data has not \
+         been recognized.\n\
+         Correct the rules, then check again. Not built until then: island\n"
+    );
+}
+
+/// A choice that a game rarely makes is enough to refuse the map in it.
+#[test]
+fn every_choice_of_a_random_map_is_built() {
+    let dir = tempfile::tempdir().unwrap();
+    let right = "player 10 10 a1 peasant\n#end_choice\n".repeat(40);
+    let map = format!("{MAP}#random_choice\n{right}player 10 10 a1 typo\n#end_random_choice\n");
+    write(dir.path(), &[("lucky.txt", &map)]);
+    assert_eq!(
+        check(dir.path().join("lucky.txt").to_str().unwrap()),
+        "the map lucky: 1 mistake.\nmap lucky: unknown: typo (in \"player 10 10 a1 typo\")\n"
+    );
+}
+
+/// The simulation reads the line, and the menu does not: it would offer no
+/// way to start the map.
+#[test]
+fn a_line_that_only_the_menu_passes_over_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = "player 10 10 a1 peasant\n".repeat(2);
+    let map = format!("{MAP}nb_players_min 2\nnb_players_max 2 ; a duel\n{start}");
+    write(dir.path(), &[("duel.txt", &map)]);
+    assert_eq!(
+        check(dir.path().join("duel.txt").to_str().unwrap()),
+        "the map duel: 1 mistake.\n\
+         map duel, line 5: the menu passes over the whole line, because it holds a comment\n"
+    );
+}
+
+/// The mods below are read once each, in the order of a game, so a mod that
+/// two of them need does not undo the first.
+#[test]
+fn the_mods_that_the_needed_mods_need_are_read_once() {
+    let user = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let rules = std::fs::read_to_string(game_root().join("res/rules.txt")).unwrap();
+    write(
+        &user.path().join("mods"),
+        &[
+            ("base/rules.txt", &format!("clear\n{rules}")),
+            ("addon/mod.txt", "mods base,gone\n"),
+            ("addon/rules.txt", "def wyvern\nis_a dragon\n"),
+            ("top/mod.txt", "mods addon,base\n"),
+            ("top/rules.txt", "def castle\ncan_train wyvern\n"),
+        ],
+    );
+    assert_eq!(
+        check_with(&paths, "", "", "top").unwrap().text,
+        "the mod top: 1 mistake.\n\
+         addon/mod.txt: it needs the mod gone, which is not installed\n"
+    );
+    assert_eq!(
+        check_with(&paths, "top", "", "top").unwrap_err(),
+        "the mods that it is read over include top itself: a mod that it needs, or --mods, names it"
+    );
+}
+
+#[test]
+fn a_package_that_comes_with_the_game_is_found_by_its_name() {
+    assert_eq!(check("crazymod"), "the mod crazymod: no mistake found.\n");
+    assert_eq!(
+        check("jl4"),
+        "the map jl4: 2 mistakes.\n\
+         jl4/ai.txt, line 15: in aggressive, \"teleportation 1\": unknown command: 'teleportation'\n\
+         jl4/ai.txt, line 76: in timers, \"retaliate 0\": unknown command: 'retaliate'\n"
+    );
+    assert_eq!(
+        check("no_such"),
+        "not checked: no_such: no file or folder is there, and no mod, campaign or map has this \
+         name"
+    );
+}

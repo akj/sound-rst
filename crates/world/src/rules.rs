@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use crate::ai::script::Script;
-use crate::defs::{Source, check_size, preprocess_within_limits};
+use crate::ai::script::{Line, Script};
+use crate::defs::{Source, check_size, preprocess_within_limits, source_lines};
 use crate::nofloat::PRECISION;
 
 mod definitions;
@@ -590,6 +590,8 @@ pub struct Faction {
     /// What it calls a word that names no type: a computer player's
     /// script, or a [`Role`] the rules lack.
     words: BTreeMap<String, String>,
+    /// Where each of them is.
+    places: BTreeMap<String, String>,
 }
 
 /// A type the simulation itself names. A computer player trains the
@@ -747,6 +749,7 @@ impl Rules {
             .cloned()
             .collect();
         let read = Reading {
+            source,
             parameters: &parameters,
             names: &names,
             by_name: &by_name,
@@ -1225,6 +1228,7 @@ enum Word<'a> {
 
 /// What the properties of a class are read with.
 struct Reading<'a> {
+    source: &'a Source,
     parameters: &'a Parameters,
     names: &'a Names,
     by_name: &'a BTreeMap<&'a String, (&'a Definition, Kind)>,
@@ -1262,6 +1266,8 @@ impl Reading<'_> {
                 }
                 Word::Other(own) => {
                     faction.words.insert(p.name.clone(), own.to_owned());
+                    let place = self.source.place(p.line);
+                    faction.places.insert(p.name.clone(), place);
                 }
             });
             if let Err(e) = read {
@@ -1693,8 +1699,8 @@ impl AiScripts {
     pub fn load<S: AsRef<str>>(texts: &[S]) -> AiScripts {
         let mut ai = AiScripts::default();
         let read = check_size(layers_size(texts))
-            .and_then(|()| preprocess_within_limits(&Source::new(texts).text))
-            .and_then(|s| ai.read(&s));
+            .map(|()| Source::new(texts))
+            .and_then(|source| ai.read(&source));
         if let Err(e) = read {
             return AiScripts {
                 scripts: Vec::new(),
@@ -1704,17 +1710,50 @@ impl AiScripts {
         ai
     }
 
-    fn read(&mut self, s: &str) -> Result<(), String> {
-        let mut scripts: Vec<(String, Vec<String>)> = Vec::new();
+    /// What is wrong with the scripts when they are played with `rules`: the
+    /// warnings of reading them, each unit to get that the rules lack, and
+    /// each script that a faction names and that is not there.
+    pub fn check(&self, rules: &Rules) -> Vec<String> {
+        let mut mistakes = self.warnings.clone();
+        for (_, script) in &self.scripts {
+            script.plan(rules, &mut mistakes);
+        }
+        for faction in &rules.factions {
+            let scripts = faction.words.iter().filter(|(word, own)| {
+                rules.type_id(own).is_none() && Role::ALL.iter().all(|r| r.name() != *word)
+            });
+            for (word, own) in scripts {
+                if let Some(missing) = [word, own].into_iter().find(|n| self.get(n).is_none()) {
+                    let place = faction.places.get(word).map_or("", String::as_str);
+                    let faction = &faction.name;
+                    mistakes.push(format!(
+                        "{place}: error in {faction}.{word}: ai.txt has no script {missing}"
+                    ));
+                }
+            }
+        }
+        mistakes
+    }
+
+    fn read(&mut self, source: &Source) -> Result<(), String> {
+        let s = preprocess_within_limits(&source.text)?;
+        for &line in &source.unfinished {
+            let place = source.place(line);
+            self.warnings.push(format!(
+                "{place}: a backslash ends the last line of the file"
+            ));
+        }
+        let mut scripts: Vec<(String, Vec<Line>)> = Vec::new();
         let mut name: Option<String> = None;
-        for line in s.split('\n') {
+        for (line, number) in s.split('\n').zip(source_lines(&source.text)) {
             let words: Vec<&str> = line.split_whitespace().collect();
             let Some(&w0) = words.first() else {
                 continue;
             };
             if w0 == "def" {
                 let Some(n) = words.get(1) else {
-                    self.warnings.push(format!("error in ai.txt: {line}"));
+                    let place = source.place(number);
+                    self.warnings.push(format!("{place}: a def without a name"));
                     continue;
                 };
                 let n = (*n).to_owned();
@@ -1729,11 +1768,15 @@ impl AiScripts {
                 name = Some(n);
             } else if let Some(n) = &name {
                 if let Some(e) = scripts.iter_mut().find(|(k, _)| k == n) {
-                    e.1.push(line.to_owned());
+                    e.1.push(Line {
+                        text: line.to_owned(),
+                        place: source.place(number),
+                    });
                 }
             } else {
+                let place = source.place(number);
                 self.warnings
-                    .push("'def <AI_name>' is missing (check ai.txt)".to_owned());
+                    .push(format!("{place}: 'def <AI_name>' is missing above it"));
             }
         }
         self.scripts = scripts

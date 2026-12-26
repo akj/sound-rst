@@ -32,11 +32,21 @@ pub(crate) enum Step<U> {
     Skip,
 }
 
+/// A line of a script as written, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Line {
+    pub text: String,
+    /// `orc/ai.txt, line 3`.
+    pub place: String,
+}
+
 /// A script of `ai.txt`, with each line as written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Script {
     name: String,
     lines: Arc<[String]>,
+    /// Where each line is.
+    places: Vec<String>,
     steps: Vec<Step<String>>,
 }
 
@@ -93,7 +103,9 @@ fn modulo(signed: &str, len: i64) -> i64 {
 impl Script {
     /// Reads the lines of the script `name`, with a warning for each line
     /// that has a mistake.
-    pub(crate) fn parse(name: &str, lines: Vec<String>, warnings: &mut Vec<String>) -> Script {
+    pub(crate) fn parse(name: &str, lines: Vec<Line>, warnings: &mut Vec<String>) -> Script {
+        let (lines, places): (Vec<String>, Vec<String>) =
+            lines.into_iter().map(|l| (l.text, l.place)).unzip();
         let steps = (0..lines.len())
             .map(|i| {
                 let mut mistakes = Vec::new();
@@ -103,7 +115,8 @@ impl Script {
                 });
                 let line = lines.get(i).map_or("", |l| l.trim());
                 for mistake in mistakes {
-                    warnings.push(format!("in ai.txt, {name}, \"{line}\": {mistake}"));
+                    let place = places.get(i).map_or("", String::as_str);
+                    warnings.push(format!("{place}: in {name}, \"{line}\": {mistake}"));
                 }
                 step
             })
@@ -111,6 +124,7 @@ impl Script {
         Script {
             name: name.to_owned(),
             lines: lines.into(),
+            places,
             steps,
         }
     }
@@ -129,8 +143,8 @@ impl Script {
         let steps = self
             .steps
             .iter()
-            .zip(self.lines.iter())
-            .map(|(s, line)| match s {
+            .zip(self.lines.iter().zip(&self.places))
+            .map(|(s, (line, place))| match s {
                 Step::Get(items) => Step::Get(
                     items
                         .iter()
@@ -138,7 +152,7 @@ impl Script {
                             let t = unit(name);
                             if t.is_none() {
                                 warnings.push(format!(
-                                    "in ai.txt, {}, \"{}\": get: unknown unit: '{name}'",
+                                    "{place}: in {}, \"{}\": get: unknown unit: '{name}'",
                                     self.name,
                                     line.trim()
                                 ));
@@ -277,29 +291,31 @@ mod tests {
         String::from_utf8_lossy(&bytes).replace("\r\n", "\n")
     }
 
-    /// The warnings of loading the scripts of the layers, then of planning
-    /// each with the rules.
+    /// What is wrong with the scripts of the layers, played with the rules.
     fn warnings(rules: &[&str], ai: &[&str]) -> Vec<String> {
         let rules = Rules::load(&rules.iter().map(|f| read(f)).collect::<Vec<_>>()).unwrap();
         let ai = AiScripts::load(&ai.iter().map(|f| read(f)).collect::<Vec<_>>());
-        let mut warnings = ai.warnings.clone();
-        for name in ai.names() {
-            ai.get(name).unwrap().plan(&rules, &mut warnings);
-        }
-        warnings
+        ai.check(&rules)
     }
 
     #[test]
-    fn the_original_scripts_and_the_mods_have_no_mistake() {
+    fn the_mistakes_of_the_original_scripts_are_known() {
         assert_eq!(
             warnings(&["res/rules.txt"], &["res/ai.txt"]),
             Vec::<String>::new()
         );
-        for layer in ["mods/orc", "single/orc"] {
+        let with_layer = |layer: &str| {
             let rules = ["res/rules.txt", &format!("{layer}/rules.txt")];
-            let ai = ["res/ai.txt", &format!("{layer}/ai.txt")];
-            assert_eq!(warnings(&rules, &ai), Vec::<String>::new(), "{layer}");
-        }
+            warnings(&rules, &["res/ai.txt", &format!("{layer}/ai.txt")])
+        };
+        assert_eq!(with_layer("mods/orc"), Vec::<String>::new());
+        // The original's: the script is only in its mod.
+        assert_eq!(
+            with_layer("single/orc"),
+            [
+                "text 2, line 13: error in orc_faction.aggressive: ai.txt has no script orc_aggressive"
+            ]
+        );
         let jl4 = "original/soundrts/tests/res/multi/jl4";
         assert_eq!(
             warnings(
@@ -307,15 +323,26 @@ mod tests {
                 &["res/ai.txt", &format!("{jl4}/ai.txt")]
             ),
             [
-                "in ai.txt, aggressive, \"teleportation 1\": unknown command: 'teleportation'",
-                "in ai.txt, timers, \"retaliate 0\": unknown command: 'retaliate'",
+                "text 2, line 15: in aggressive, \"teleportation 1\": unknown command: 'teleportation'",
+                "text 2, line 76: in timers, \"retaliate 0\": unknown command: 'retaliate'",
             ]
         );
     }
 
+    /// The lines of a script from line 1.
+    fn numbered(lines: &[&str]) -> Vec<Line> {
+        let lines = lines.iter().enumerate();
+        lines
+            .map(|(i, l)| Line {
+                text: (*l).to_owned(),
+                place: format!("line {}", i + 1),
+            })
+            .collect()
+    }
+
     fn parse(lines: &[&str]) -> (Vec<Step<String>>, Vec<String>) {
         let mut warnings = Vec::new();
-        let lines = lines.iter().map(|l| (*l).to_owned()).collect();
+        let lines = numbered(lines);
         (Script::parse("s", lines, &mut warnings).steps, warnings)
     }
 
@@ -400,14 +427,14 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "in ai.txt, s, \"goto\": goto needs a line or a label",
-                "in ai.txt, s, \"goto nowhere\": goto: wrong destination: nowhere",
-                "in ai.txt, s, \"label\": label needs a name",
-                "in ai.txt, s, \"goto_random\": goto_random needs labels",
-                "in ai.txt, s, \"goto_random a nowhere\": goto_random: label not found: nowhere",
-                "in ai.txt, s, \"watchdog soon\": watchdog needs a number",
-                "in ai.txt, s, \"research\": research needs a number",
-                "in ai.txt, s, \"dance 3\": unknown command: 'dance'",
+                "line 1: in s, \"goto\": goto needs a line or a label",
+                "line 2: in s, \"goto nowhere\": goto: wrong destination: nowhere",
+                "line 3: in s, \"label\": label needs a name",
+                "line 4: in s, \"goto_random\": goto_random needs labels",
+                "line 5: in s, \"goto_random a nowhere\": goto_random: label not found: nowhere",
+                "line 7: in s, \"watchdog soon\": watchdog needs a number",
+                "line 8: in s, \"research\": research needs a number",
+                "line 9: in s, \"dance 3\": unknown command: 'dance'",
             ]
         );
     }
@@ -416,13 +443,13 @@ mod tests {
     fn a_unit_the_rules_lack_is_left_out_of_its_line_with_a_warning() {
         let rules = Rules::load(&[read("res/rules.txt")]).unwrap();
         let mut warnings = Vec::new();
-        let lines = vec!["get 5 dancer 2 footman".to_owned()];
+        let lines = numbered(&["get 5 dancer 2 footman"]);
         let plan = Script::parse("s", lines, &mut warnings).plan(&rules, &mut warnings);
         let footman = rules.type_id("footman");
         assert_eq!(plan.steps(), [Step::Get(vec![(2, footman)])]);
         assert_eq!(
             warnings,
-            ["in ai.txt, s, \"get 5 dancer 2 footman\": get: unknown unit: 'dancer'"]
+            ["line 1: in s, \"get 5 dancer 2 footman\": get: unknown unit: 'dancer'"]
         );
     }
 }

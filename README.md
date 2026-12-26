@@ -229,7 +229,7 @@ The game reads its rules, maps, words and sounds from text files and recordings.
 - `ui/style.txt` gives each type its name, its sounds, and its place in the menus. `ui/bindings.txt` holds the keys. `ui/game_help.txt` and `ui/menu_help.txt` hold the help.
 - `text/en.txt` holds the English words, and `text/fr.txt` the French ones, with one file for each language. A line is `name = words`. A line that starts with `#` is a comment.
 - `sounds/` holds the recordings, as `.ogg` files in folders. The name of a sound is its path without `.ogg`: `footstep/grass_1` is the file `sounds/footstep/grass_1.ogg`.
-- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, a help file, or recordings under `sounds/`.
+- `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, or recordings under `sounds/`.
 
 A style, a map and a help file name a phrase by the name of its line, `cannot_build_there`, and a sound by its path, `footstep/grass_1`. A whole number in the same place is a count, which the game reads aloud. In a map, the names are the words of the `title`, `objective` and `intro` lines and of the `add_objective` and `cut_scene` actions.
 
@@ -254,6 +254,32 @@ Each package's names are its own. A mod that you install can give other words, o
 
 The mods that come with the game are in the folder `data\mods` next to the program, which is not the data folder. A mod of the same name in the `mods` folder of your settings folder takes the place of the one that comes with the game.
 
+### Check a mod, a campaign or a map
+
+To hear every mistake in your files at once, without starting a game, run this command:
+
+```powershell
+soundrts --check <package>
+```
+
+`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a soundpack, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line:
+
+```
+the mod orc: 2 mistakes.
+orc/ui/style.txt line 12: grunt.title: grnt names no phrase and no sound
+orc/rules.txt, line 21: error in grunt.hp_max: fourty is not a number
+```
+
+The command reads the files as a game does: the rules, the computer players, the style, the keys, the help, and the words and the recordings in every language. Your own words and keys, in your settings folder, are left out, because other players do not have them. A map, and each mission of a campaign, is also built, with a player at every start. A map with a `#random_choice` is built until each choice was used once, but not in each combination of choices. A line or a file that the game passes over without a word is told too, for example a `title` line with a comment, or a recording that is not an `.ogg` file.
+
+Three things need a second run after you correct what you heard:
+
+- The names that the computer players and the factions use are checked only once the rules have no mistake.
+- Maps are not built with rules that have a mistake. The last line then names them.
+- A map gives the first mistake that keeps it from loading.
+
+If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`. To check a mission, give its campaign: a mission alone does not have the campaign's words and mods.
+
 ### Import a mod or a map of the original
 
 The original SoundRTS names every phrase and every sound with a number. To use one of its mods, campaigns or maps, import it first:
@@ -266,7 +292,7 @@ soundrts --import <from> <to>
 
 A number that the original game has gets the game's name for it. A number that only the package has becomes `phrase_<number>` or `unnamed/sound_<number>`. You can give it a better name: change it in the language files, or rename the recording, and change it wherever the style and the maps use it.
 
-Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
+The original ignored many mistakes that the game refuses, so [check](#check-a-mod-a-campaign-or-a-map) the result before you play it. Put the result in the `mods`, `single` or `multi` folder of the settings folder. `<from>` can also be the folder of the original game itself: the result is then a data folder for `--root`.
 
 ## Translate the game
 

@@ -18,7 +18,7 @@ use soundrts::rodio_output::RodioOutput;
 use soundrts::tts::screen_reader_speech;
 use soundrts::upstream::{self, MissingData};
 use soundrts::window::{self, WindowCommand, WindowLink};
-use soundrts::{mainmenu, notice, probe, translation};
+use soundrts::{check, mainmenu, notice, probe, translation};
 
 fn main() -> ExitCode {
     let options = match Options::parse(std::env::args_os().skip(1)) {
@@ -48,6 +48,21 @@ fn main() -> ExitCode {
             }
             Err(e) => {
                 notice::fatal(&e);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(package) = &options.check {
+        return match check::check(&options, package) {
+            Ok(checked) => {
+                notice::print(&checked.text);
+                match checked.mistakes {
+                    0 => ExitCode::SUCCESS,
+                    _ => ExitCode::FAILURE,
+                }
+            }
+            Err(e) => {
+                notice::fatal(&format!("Not checked: {e}"));
                 ExitCode::FAILURE
             }
         };
