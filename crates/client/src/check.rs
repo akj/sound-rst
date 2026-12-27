@@ -152,7 +152,13 @@ pub fn check_with(
             }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             // A soundpack can hide its help.
-            mistakes.extend(known.new_of(vec![res.mistakes_of_help(p)]));
+            let mut readings = Vec::new();
+            for language in res.available_languages() {
+                res.set_language(&language);
+                readings.push(res.mistakes_of_help(p));
+            }
+            res.set_language("en");
+            mistakes.extend(known.new_of(readings));
             mistakes.extend(mistakes_of_recordings(&res, p));
             let mod_is_right = base_is_right(&res).is_ok();
             let single = p.subpackage("single");

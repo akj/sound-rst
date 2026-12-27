@@ -662,7 +662,8 @@ impl Resources {
         let installed: Vec<String> = installed.collect();
         let mut found: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
-        for name in mods {
+        let mut seen = HashSet::new();
+        for name in mods.iter().filter(|name| seen.insert(name.as_str())) {
             let folder = name_of_folder(&installed, name);
             if found.contains(&folder) {
                 continue;

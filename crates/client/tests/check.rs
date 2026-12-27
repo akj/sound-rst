@@ -565,17 +565,23 @@ fn a_soundpack_is_checked_over_other_soundpacks() {
          drums/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n"
     );
     assert!(check_with(&paths, "", "drums", "drums").is_err());
-    // A mod is read below them, and its help is checked all the same.
+    // A mod is read below them, and its help is checked all the same, in each
+    // language: only English has the sound `tip`.
     write(
         &mods,
         &[
             ("lands/rules.txt", "def footman\nhp_max 1\n"),
-            ("lands/ui/menu_help.txt", "no_such\n"),
+            ("lands/ui/menu_help.txt", "no_such\ntip\n"),
+            ("lands/text/fr.txt", "french = le nord\n"),
+            ("lands/lang/en/sounds/tip.ogg", ""),
         ],
     );
     assert_eq!(
         check_with(&paths, "", "bells", "lands").unwrap().text,
-        "the mod lands: 1 mistake.\n\
-         lands/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n"
+        "the mod lands: 3 mistakes.\n\
+         lands/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n\
+         lands/ui/menu_help.txt, line 2: tip names no phrase and no sound\n\
+         lands/lang/en/sounds/tip.ogg: it cannot be played: The format of the data has not been \
+         recognized.\n"
     );
 }
