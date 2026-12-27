@@ -317,31 +317,33 @@ fn a_map_from_a_server_adds_no_word_to_the_help() {
     assert_eq!(h.said_since(0), ["the lands have a sea"]);
 }
 
-/// The same names in the help can have other words in a mod, and the menus
+/// The same names in the help can have other words in a soundpack, and the menus
 /// and a game can have the same help.
 #[test]
-fn the_help_starts_again_in_a_game_and_with_other_mods() {
+fn the_help_starts_again_in_a_game_and_with_other_words() {
     let user = tempfile::tempdir().unwrap();
     for (name, text) in [
         ("mods/lands/ui/menu_help.txt", "footman\nknight\n"),
         ("mods/lands/ui/game_help.txt", "footman\nknight\n"),
-        ("mods/seas/ui/menu_help.txt", "footman\nknight\n"),
         ("mods/seas/text/en.txt", "footman = sailor\n"),
     ] {
         let path = user.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let config = soundrts::config::Config::default();
+    let config = soundrts::config::Config {
+        mods: "lands".to_owned(),
+        ..Default::default()
+    };
     let mut h = Harness::with_player_folder("en", Script::new(), config, user);
-    let mut help = |mods: &str, context: &str| {
-        h.client.res.set_mods(mods);
+    let mut help = |soundpacks: &str, context: &str| {
+        h.client.res.set_soundpacks(soundpacks);
         let message = h.client.help_msg(context, 1);
         h.client.voice.item(&message);
     };
-    help("lands", "menu");
-    help("lands", "game");
-    help("lands", "menu");
+    help("", "menu");
+    help("", "game");
+    help("", "menu");
     help("seas", "menu");
     help("seas", "menu");
     assert_eq!(

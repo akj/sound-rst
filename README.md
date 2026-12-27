@@ -70,6 +70,8 @@ The keys are those of the original, except Control, Alt and Shift pressed alone.
 
 ### Key help
 
+F1 says a line of help for the menus, or for a game while you play. Press it again for the next line, and press Shift F1 or F2 for the one before. A mod can bring its own lines.
+
 To hear what a key does without doing it, press Control F1 in a game. The game says "key help on". Each key or chord you press then says its name and what it does, for example "Control Tab: next useful target", and does nothing else. A key with no command says "no command". A modifier pressed alone, such as Left Control, is described when you release it, because it acts then. Escape or Control F1 turns key help off. The game goes on while key help is on, as it does on a server.
 
 The settings folder is `user` inside the data folder if that folder exists. Otherwise the settings folder is `%APPDATA%\SoundRTS`. It holds your settings in `settings.toml`, the campaign bookmarks and levels, and the log `tmp/client.log`. The game also reads your own mods, campaigns and maps from its `mods`, `single` and `multi` folders, wherever the settings folder is.

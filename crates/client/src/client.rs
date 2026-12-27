@@ -72,8 +72,6 @@ pub struct GameSettings {
 struct Help {
     /// Of the menus or of a game.
     context: String,
-    /// The mods that were on: they can say other words for the same names.
-    mods: String,
     /// The messages it is one of.
     table: Rc<[Msg]>,
     index: i64,
@@ -172,7 +170,6 @@ impl Client {
         }));
         let help = Help {
             context: String::new(),
-            mods: String::new(),
             table: Rc::default(),
             index: -1,
         };
@@ -298,8 +295,9 @@ impl Client {
     }
 
     /// The next (`incr` 1) or previous (-1) help message of "menu" or
-    /// "game". Another context, other mods or other help start again from
-    /// the first.
+    /// "game". It starts again from the first in another context, and when
+    /// the help is read again: other packages can say other words for the
+    /// same names.
     pub fn help_msg(&mut self, context: &str, incr: i64) -> Msg {
         let table = match context {
             "game" => self.res.game_help(),
@@ -307,10 +305,9 @@ impl Client {
         };
         let h = &mut self.help;
         // Other help starts from its first message.
-        if context != h.context || self.res.mods != h.mods || table != h.table {
+        if context != h.context || !Rc::ptr_eq(&table, &h.table) {
             *h = Help {
                 context: context.to_owned(),
-                mods: self.res.mods.clone(),
                 table: table.clone(),
                 index: -1,
             };
