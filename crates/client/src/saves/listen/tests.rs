@@ -44,10 +44,11 @@ fn record(h: &mut Harness, turns: u64) -> Record {
 
 fn jl1() -> SaveInfo {
     SaveInfo {
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
             of_mod: None,
-        },
+            file: None,
+        }),
         title: vec![MsgPart::literal("jl1")],
         mods: None,
     }

@@ -1536,3 +1536,22 @@ fn a_help_file_over_the_limit_is_ignored() {
         ["lands/ui/menu_help.txt: 2097152 bytes, more than 262144; it is ignored"]
     );
 }
+
+/// It took 22 seconds when each mention read the mod again.
+#[test]
+fn a_mod_that_needs_itself_many_times_is_read_once() {
+    let user = tempfile::tempdir().unwrap();
+    let lands = user.path().join("mods/lands");
+    std::fs::create_dir_all(&lands).unwrap();
+    std::fs::write(
+        lands.join("mod.txt"),
+        format!("mods {}", "lands,".repeat(16_000)),
+    )
+    .unwrap();
+    let config = Default::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let start = std::time::Instant::now();
+    h.client.res.set_mods("lands");
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    assert_eq!(h.client.res.loaded_mod_names(), ["lands"]);
+}

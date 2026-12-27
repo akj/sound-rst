@@ -474,9 +474,15 @@ fn a_save_loads_each_mod_once_and_only_those_installed() {
     h.client
         .res
         .set_mods_of_a_save(Some(&["parent".to_owned()]));
+    let offers_xisle = |h: &mut Harness| {
+        let maps = h.client.res.multiplayer_maps();
+        maps.iter().any(|m| m.name == "xisle")
+    };
     assert_eq!(h.client.res.loaded_mod_names(), ["parent"]);
+    assert!(!offers_xisle(&mut h));
     h.client.res.set_mods("parent");
     assert_eq!(h.client.res.loaded_mod_names(), ["lands", "parent"]);
+    assert!(offers_xisle(&mut h));
     for of_mod in ["", "/", ".", "lands/single", "../mods/lands"] {
         assert!(h.client.res.campaign(Some(of_mod), "saga").is_none());
     }
@@ -511,23 +517,35 @@ fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
     assert_eq!(names, ["map.txt", "text/en.txt"]);
 }
 
-/// A mod can bring a map of the game with words of its own.
+/// Two maps of a mod, one of another mod and one of the game can have the same
+/// text, and only one of them has these words.
 #[test]
 fn a_training_save_is_of_the_map_that_the_mod_brought() {
     use soundrts::saves::{InterfaceState, Slot, load::load_game, wall_now, write_save};
     let user = tempfile::tempdir().unwrap();
-    let isle = user.path().join("mods/lands/multi/jl1");
-    std::fs::create_dir_all(isle.join("text")).unwrap();
-    let text = std::fs::read(soundrts::testkit::game_root().join("res/multi/jl1.txt")).unwrap();
-    std::fs::write(isle.join("map.txt"), text).unwrap();
-    std::fs::write(isle.join("text/en.txt"), "footman = sentry\n").unwrap();
+    let text = std::fs::read_to_string(soundrts::testkit::game_root().join("res/multi/jl1.txt"));
+    let text = text.unwrap();
+    for (name, text) in [
+        ("lands/multi/jl1.txt", text.as_str()),
+        ("lands/multi/jl1/map.txt", &text),
+        ("lands/multi/jl1/text/en.txt", "footman = sentry\n"),
+        ("seas/multi/jl1/map.txt", &text),
+        ("seas/multi/jl1/text/en.txt", "footman = pirate\n"),
+    ] {
+        let path = user.path().join("mods").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let config = soundrts::config::Config {
-        mods: "lands".to_owned(),
+        mods: "lands,seas".to_owned(),
         ..Default::default()
     };
     let mut h = Harness::with_player_folder("en", Script::new(), config, user);
     let maps = h.client.res.multiplayer_maps();
-    let map = maps.iter().find(|m| m.of_mod.is_some()).unwrap().clone();
+    let map = maps
+        .iter()
+        .find(|m| m.of_mod.as_deref() == Some("lands") && m.file_name == "jl1");
+    let map = map.unwrap().clone();
     let seats = soundrts::testkit::training_players(&h.client, &["easy"]);
     let mut session = soundrts::session::Session::training(&h.client, map, seats);
     let game = session.start(&mut h.client).unwrap();
@@ -545,4 +563,9 @@ fn a_training_save_is_of_the_map_that_the_mod_brought() {
     }));
     let _ = load_game(&mut h.client, &save);
     assert_eq!(words.borrow().as_deref(), Some("sentry"));
+    // Without its map, it has the words of no other.
+    std::fs::remove_dir_all(h.user_dir.path().join("mods/lands")).unwrap();
+    h.client.res.update_packages();
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(words.borrow().as_deref(), Some("footman"));
 }

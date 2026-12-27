@@ -54,16 +54,36 @@ pub const MAX_SELECTION: usize = 10_000;
 /// The extension of a save's file.
 const EXTENSION: &str = "sav";
 
+/// A multiplayer map that a game was saved on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMap {
+    /// Its name.
+    pub map: String,
+    /// The mod that brings it, if one does.
+    #[serde(rename = "mod", default, skip_serializing_if = "Option::is_none")]
+    pub of_mod: Option<String>,
+    /// Its file or its folder: `isle.txt` and `isle` have one name. `None` in
+    /// a save made before saves had it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl SavedMap {
+    pub fn of(map: &crate::mapfile::Map) -> SavedMap {
+        SavedMap {
+            map: map.name.clone(),
+            of_mod: map.of_mod.clone(),
+            file: Some(map.file_name.clone()),
+        }
+    }
+}
+
 /// The kind of a single-player game, and where to find its map again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedGame {
     /// A training game on the multiplayer map of this name.
-    Training {
-        map: String,
-        #[serde(rename = "mod", default, skip_serializing_if = "Option::is_none")]
-        of_mod: Option<String>,
-    },
+    Training(SavedMap),
     /// A chapter of the campaign of this name, which the mod `of_mod`
     /// brings, if one does.
     Mission {
@@ -79,7 +99,7 @@ impl SavedGame {
     /// game of this kind: one for each kind.
     fn last_game_file(&self) -> &'static str {
         match self {
-            SavedGame::Training { .. } => "last-training.sav",
+            SavedGame::Training(_) => "last-training.sav",
             SavedGame::Mission { .. } => "last-mission.sav",
         }
     }
@@ -88,7 +108,7 @@ impl SavedGame {
     /// and the chapter's number, in characters any file system takes.
     fn file_stem(&self) -> String {
         let raw = match self {
-            SavedGame::Training { map, .. } => map.clone(),
+            SavedGame::Training(saved) => saved.map.clone(),
             SavedGame::Mission {
                 campaign, chapter, ..
             } => format!("{campaign}-{chapter}"),

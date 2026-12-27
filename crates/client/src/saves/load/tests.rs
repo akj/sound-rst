@@ -156,10 +156,11 @@ fn the_load_menu_lists_the_saves_newest_first_and_delete_asks_first() {
     let record = host.record().clone();
     let dir = h.client.paths.saves();
     let info = SaveInfo {
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
             of_mod: None,
-        },
+            file: None,
+        }),
         title: vec![MsgPart::literal("jl1")],
         mods: None,
     };
@@ -352,10 +353,11 @@ fn a_save_without_a_local_player_first_is_refused() {
     let mut host = Host::new(&setup).unwrap();
     host.step_seats(&[]);
     let info = SaveInfo {
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
             of_mod: None,
-        },
+            file: None,
+        }),
         title: vec![MsgPart::literal("jl1")],
         mods: None,
     };

@@ -49,10 +49,11 @@ fn save_game_in_the_game_menu_writes_a_save_and_the_game_goes_on() {
     let header = &list[0].header;
     assert_eq!(
         header.game,
-        SavedGame::Training {
+        SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
             of_mod: None,
-        }
+            file: Some("jl1.txt".to_owned())
+        })
     );
     assert_eq!(said(&mut h, &header.title), "jl1 1");
     assert!(!header.last_game);
@@ -152,10 +153,11 @@ fn header(title: Msg) -> SaveHeader {
     SaveHeader {
         format: SAVE_FORMAT.to_owned(),
         sim_version: SIM_VERSION,
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
             of_mod: None,
-        },
+            file: None,
+        }),
         title,
         mods: None,
         game_time_ms: 754_000,

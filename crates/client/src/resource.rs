@@ -27,6 +27,7 @@ use crate::mapfile::{Map, name_of, title_of};
 use crate::package::{Package, PackageStack, TextFile, name_of_folder};
 use crate::parameters::Parameters;
 use crate::saves::MAX_TITLE_WORD_CHARS;
+use crate::saves::SavedMap;
 use crate::sound_cache::{SoundCache, Sounds, TEXT_FOLDER};
 use crate::style::Style;
 
@@ -190,8 +191,9 @@ pub struct Resources {
     params: Arc<Parameters>,
     log: Log,
     on_change: Option<ChangeListener>,
-    /// The multiplayer maps, for these mods.
-    multi_maps: Option<(String, Vec<Arc<Map>>)>,
+    /// The multiplayer maps, for these mods, which are those of a save or not
+    /// (see `mods_of_a_save`).
+    multi_maps: Option<(String, bool, Vec<Arc<Map>>)>,
     /// What the titles of the rooms of a server became, by the hash of the
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
@@ -324,7 +326,10 @@ impl Resources {
     fn add_layer(&self, m: Package, added: &mut Vec<String>, layers: &mut Vec<Layer>) {
         added.push(m.name.clone());
         for required in &m.required_mods {
-            if let Some(r) = self.packages.find_mod(required)
+            // The name comes first: a list can repeat it many times, and to
+            // find a mod reads its files. Windows finds one by other capitals.
+            if !added.contains(required)
+                && let Some(r) = self.packages.find_mod(required)
                 && !added.contains(&r.name)
             {
                 self.add_layer(r, added, layers);
@@ -608,7 +613,10 @@ impl Resources {
         let Some(mods) = mods else {
             return;
         };
-        let installed: Vec<String> = self.packages.mods().into_iter().map(|m| m.name).collect();
+        let installed = self.packages.mods().into_iter().map(|m| m.name);
+        // Others cannot be in a list of mods.
+        let installed = installed.filter(|m| !m.contains(',') && m.trim() == m);
+        let installed: Vec<String> = installed.collect();
         let mut found: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
         for name in mods {
@@ -770,8 +778,8 @@ impl Resources {
     /// The multiplayer maps: official ones first, sorted by title, with
     /// the recommended maps (from style) copied to the top.
     pub fn multiplayer_maps(&mut self) -> Vec<Arc<Map>> {
-        if let Some((mods, maps)) = &self.multi_maps
-            && *mods == self.mods
+        if let Some((mods, of_a_save, maps)) = &self.multi_maps
+            && (mods, *of_a_save) == (&self.mods, self.mods_of_a_save)
         {
             return maps.clone();
         }
@@ -803,23 +811,19 @@ impl Resources {
                 }
             }
         }
-        self.multi_maps = Some((self.mods.clone(), maps.clone()));
+        self.multi_maps = Some((self.mods.clone(), self.mods_of_a_save, maps.clone()));
         maps
     }
 
-    /// The map of this text that a game was saved on: the one with this name
-    /// that the mod `of_mod` brings, or that no mod brings, comes before
-    /// others.
-    pub fn map_of_a_save(
-        &mut self,
-        of_mod: Option<&str>,
-        name: &str,
-        text: &str,
-    ) -> Option<Arc<Map>> {
-        let maps = self.multiplayer_maps().into_iter();
-        let maps: Vec<_> = maps.filter(|m| m.definition == text).collect();
-        let is_it = |m: &&Arc<Map>| m.of_mod.as_deref() == of_mod && m.name == name;
-        maps.iter().find(is_it).or_else(|| maps.first()).cloned()
+    /// The map that a training game was saved on, if it is still there with
+    /// this text. Another map of the same text can have other words.
+    pub fn map_of_a_save(&mut self, saved: &SavedMap, text: &str) -> Option<Arc<Map>> {
+        self.multiplayer_maps().into_iter().find(|m| {
+            m.of_mod == saved.of_mod
+                && m.name == saved.map
+                && saved.file.as_ref().is_none_or(|file| *file == m.file_name)
+                && m.definition == text
+        })
     }
 
     /// Forgets the multiplayer maps read before, so that the next call to

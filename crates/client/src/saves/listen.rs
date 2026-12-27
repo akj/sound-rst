@@ -256,7 +256,7 @@ pub fn listen(cx: &mut Client, entry: &Listenable) -> Result<(), Exit> {
         Some(SavedGame::Mission {
             campaign, of_mod, ..
         }) => cx.res.campaign(of_mod.as_deref(), campaign),
-        Some(SavedGame::Training { .. }) | None => None,
+        Some(SavedGame::Training(_)) | None => None,
     };
     let mods = read.mods.clone();
     let load = |res: &mut Resources| {
@@ -292,15 +292,19 @@ fn map_of(
     {
         return Some(map.clone());
     }
-    let (of_mod, name) = match &read.game {
-        Some(SavedGame::Training { map, of_mod }) => (of_mod.as_deref(), map.as_str()),
-        _ => (None, ""),
+    let map = match &read.game {
+        Some(SavedGame::Training(map)) => cx.res.map_of_a_save(map, text),
+        // It does not say which: any of the same text.
+        _ => {
+            let maps = cx.res.multiplayer_maps();
+            maps.into_iter().find(|m| &m.definition == text)
+        }
     };
-    if let Some(map) = cx.res.map_of_a_save(of_mod, name, text) {
-        return Some(map);
+    if map.is_some() {
+        return map;
     }
     let name = match &read.game {
-        Some(SavedGame::Training { map, .. }) => map.clone(),
+        Some(SavedGame::Training(saved)) => saved.map.clone(),
         Some(SavedGame::Mission {
             campaign, chapter, ..
         }) => format!("{campaign}-{chapter}"),
