@@ -761,6 +761,11 @@ impl Resources {
     /// read once, as downloaded.
     fn custom_multiplayer_maps(&self) -> Vec<Map> {
         let mut maps = Vec::new();
+        // A map that cannot be read is told by its folder.
+        let by_folder = |p: Package| match p.folder().map(|f| f.display().to_string()) {
+            Some(folder) => p.with_name(&folder),
+            None => p,
+        };
         let installed = self
             .packages
             .all
@@ -768,12 +773,12 @@ impl Resources {
             .skip(1)
             .filter(|p| p.folder() != Some(self.downloaded.as_path()))
             .cloned()
-            .map(|p| (p, None, false));
+            .map(|p| (by_folder(p), None, false));
         let of_mods = self.loaded_mods().into_iter();
         let of_mods = of_mods.map(|p| (p.clone(), Some(p.name), false));
         let downloaded = Package::from_path(&self.downloaded)
             .ok()
-            .map(|p| (p, None, true));
+            .map(|p| (by_folder(p), None, true));
         for (package, of_mod, is_downloaded) in installed.chain(of_mods).chain(downloaded) {
             let (of_the_package, wrong) = maps_of(&package);
             self.log.problems(&wrong);
