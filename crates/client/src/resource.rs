@@ -24,7 +24,7 @@ use crate::campaign::Campaign;
 use crate::layers::{GameFile, InterfaceFile, Layer, Layers};
 use crate::log::Log;
 use crate::mapfile::{Map, name_of, title_of};
-use crate::package::{Package, PackageStack, TextFile};
+use crate::package::{Package, PackageStack, TextFile, name_of_folder};
 use crate::parameters::Parameters;
 use crate::saves::MAX_TITLE_WORD_CHARS;
 use crate::sound_cache::{SoundCache, Sounds, TEXT_FOLDER};
@@ -323,9 +323,9 @@ impl Resources {
 
     fn add_layer(&self, m: Package, added: &mut Vec<String>, layers: &mut Vec<Layer>) {
         added.push(m.name.clone());
-        for required in m.required_mods.clone() {
-            if !added.contains(&required)
-                && let Some(r) = self.packages.find_mod(&required)
+        for required in &m.required_mods {
+            if let Some(r) = self.packages.find_mod(required)
+                && !added.contains(&r.name)
             {
                 self.add_layer(r, added, layers);
             }
@@ -612,9 +612,8 @@ impl Resources {
         let mut found: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
         for name in mods {
-            let same = installed.iter().find(|i| *i == name);
-            let on_windows = || installed.iter().find(|i| i.eq_ignore_ascii_case(name));
-            match same.or_else(on_windows) {
+            let name = name_of_folder(&installed, name);
+            match installed.iter().find(|i| *i == name) {
                 Some(i) if found.contains(&i.as_str()) => {}
                 Some(i) => found.push(i),
                 None => missing.push(name),

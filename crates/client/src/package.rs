@@ -703,6 +703,14 @@ pub struct PackageStack {
     lent: Option<Package>,
 }
 
+/// The name of the folder that is found as `name`: Windows finds `lands` as
+/// `Lands` too, and a mod has one name, for its bookmarks and saves.
+pub fn name_of_folder<'a>(folders: &'a [String], name: &'a str) -> &'a str {
+    let same = folders.iter().find(|f| *f == name);
+    let on_windows = || folders.iter().find(|f| f.eq_ignore_ascii_case(name));
+    same.or_else(on_windows).map_or(name, String::as_str)
+}
+
 impl PackageStack {
     /// Opens every path that can be opened, in order.
     pub fn new(paths: &[PathBuf]) -> PackageStack {
@@ -730,8 +738,12 @@ impl PackageStack {
             return Some(lent.clone());
         }
         let subdir = format!("mods/{name}");
-        let package = self.all.iter().rev().find_map(|p| p.subpackage(&subdir))?;
-        Some(package.into_mod(name))
+        let found = |p: &Package| {
+            let package = p.subpackage(&subdir)?;
+            let folders = p.subpackage("mods")?.dirnames();
+            Some(package.into_mod(name_of_folder(&folders, name)))
+        };
+        self.all.iter().rev().find_map(found)
     }
 
     /// Every mod and soundpack of every package.
@@ -775,6 +787,14 @@ mod tests {
         entry: 1000,
         total: 1500,
     };
+
+    /// No folder is found by other capitals on Linux, so this has no folder.
+    #[test]
+    fn a_mod_has_the_name_of_its_folder() {
+        let folders = ["Foo", "foo", "lands"].map(str::to_owned);
+        assert_eq!(name_of_folder(&folders, "foo"), "foo");
+        assert_eq!(name_of_folder(&folders, "Lands"), "lands");
+    }
 
     #[test]
     fn a_zip_file_within_the_limits_passes() {
