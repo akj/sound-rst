@@ -42,7 +42,15 @@ impl Chapter {
     /// chapter.
     pub fn title(&self, res: &Resources) -> Msg {
         match self {
-            Chapter::Mission { map, .. } => mission_title(res, map),
+            Chapter::Mission { map, number } => {
+                let title = mission_title(res, map);
+                // As a cut scene without a title.
+                if title.is_empty() {
+                    nb2msg(*number as i64)
+                } else {
+                    title
+                }
+            }
             Chapter::CutScene { title, .. } => title.clone(),
         }
     }

@@ -181,7 +181,7 @@ fn the_load_menu_says_a_save_in_the_words_of_its_map() {
             ("multi/xisle/map.txt", &title),
             (
                 "multi/xisle/text/fr.txt",
-                "my_isle = L'I\u{302}le de Skye & environs!\n",
+                "my_isle = L'I\u{302}le de\tSkye & environs!\n",
             ),
         ],
     );
@@ -350,6 +350,10 @@ fn a_save_of_a_mission_keeps_its_titles_when_the_mod_of_the_campaign_is_off() {
     unnamed.title = named("no_such_name");
     let title = h.client.res.campaign_title(&unnamed);
     assert_eq!(title, [MsgPart::literal("saga")]);
+    // A mission that names nothing is called by its number.
+    let map = Map::from_bytes(b"title no_such_name\n".to_vec(), "0.txt").unwrap();
+    let unnamed = Chapter::Mission { number: 0, map };
+    assert_eq!(unnamed.title(&h.client.res), [MsgPart::Count(0)]);
     h.client.res.set_mods("lands");
     h.client.res.set_campaign(Some(saga));
     let Chapter::Mission { map, .. } = &saga.chapters[0] else {

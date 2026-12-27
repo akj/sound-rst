@@ -21,7 +21,6 @@ use crate::campaign::Campaign;
 use crate::layers::{GameFile, InterfaceFile, Layer, Layers};
 use crate::log::Log;
 use crate::mapfile::{Map, name_of, title_of};
-use crate::net::lobby::MAX_LOBBY_ROOMS;
 use crate::package::{Package, PackageStack, TextFile};
 use crate::parameters::Parameters;
 use crate::saves::MAX_TITLE_WORD_CHARS;
@@ -649,10 +648,11 @@ impl Resources {
             None => {
                 let map = self.map_with_words_for(info);
                 let words = self.room_title(info, map.as_deref()).split_off(1);
-                if self.room_titles.len() >= MAX_LOBBY_ROOMS {
-                    self.room_titles.clear();
+                // Only for the maps that the player has: a server can name
+                // any others, and their titles are quick.
+                if map.is_some() {
+                    self.room_titles.insert(key, words.clone());
                 }
-                self.room_titles.insert(key, words.clone());
                 words
             }
         };
