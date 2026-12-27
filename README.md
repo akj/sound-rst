@@ -264,7 +264,7 @@ To hear every mistake in your files at once, without starting a game, run this c
 soundrts --check <package>
 ```
 
-`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a soundpack, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line. The mistakes of a file come together, from top to bottom, 100 at most, and then how many more there are:
+`<package>` is the path of a folder, of a zip file, or of the `.txt` file of a map. It can also be the name of a mod, a soundpack, a campaign or a map that is installed, for example `soundrts --check crazymod`. If a mod and a campaign have the same name, as orc has, the name means the mod: give the path to check the campaign. The first line says what was checked and how many mistakes there are. Then each mistake is one line, with its file and its line. The mistakes of a file come together: those of its lines from top to bottom, then those of the file as a whole, 100 of each at most, and then how many more there are:
 
 ```
 the mod orc: 2 mistakes.

@@ -93,13 +93,13 @@ fn the_numbers_of_a_title_that_goes_on_are_named_on_each_line() {
         ("2.txt", b"\\\ntitle 67\\\n68\\"),
         // The game takes no other blank for a blank line: the title ends.
         (
-            "one/campaign.txt",
+            "single/one/campaign.txt",
             "title 67 \\\n\u{a0}\nmods 68\n".as_bytes(),
         ),
     ]);
     assert_eq!(
-        text(&files, "one/campaign.txt"),
-        "title 67 \\\n\u{a0}\nmods 68\n"
+        text(&files, "single/one/campaign.txt"),
+        "title north \\\n\u{a0}\nmods 68\n"
     );
     assert_eq!(text(&files, "2.txt"), "\\\ntitle north\\\n68\\");
     assert_eq!(

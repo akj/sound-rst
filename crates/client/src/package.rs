@@ -80,7 +80,7 @@ pub fn read_keyword_file(
     unused.sort();
     let mut problems = FileProblems::of(&file.path);
     for (line, why) in unused {
-        problems.add(line, || format!("the game does not use it: {why}"));
+        problems.add(line, format!("the game does not use it: {why}"));
     }
     (lines.last, problems.list())
 }

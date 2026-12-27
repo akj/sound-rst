@@ -11,8 +11,10 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The largest rules, scripts or map text, all layers together, in bytes.
 /// The original's largest is a map of 15 KB.
@@ -125,12 +127,12 @@ impl fmt::Display for Problem {
     }
 }
 
-/// A line of a file in a problem that says after it what is wrong: a long
-/// one is cut, so that this stays.
-pub fn quoted(line: &str) -> String {
-    match line.char_indices().nth(200) {
-        Some((end, _)) => format!("\"{}...\"", line.get(..end).unwrap_or_default()),
-        None => format!("\"{line}\""),
+/// The start of a text that comes before what is wrong in a problem: a name
+/// or a line can fill its file, and what is wrong has to stay.
+pub fn start_of(text: &str, chars: usize) -> Cow<'_, str> {
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}...", text.get(..end).unwrap_or_default()).into(),
+        None => text.into(),
     }
 }
 
@@ -190,26 +192,37 @@ pub const MAX_PROBLEMS: usize = 100;
 pub struct FileProblems<'a> {
     file: &'a str,
     problems: Vec<Problem>,
+    /// A hash of each problem, so that it counts once.
+    seen: HashSet<u64>,
     more: usize,
 }
+
+/// The most problems of a file that are compared with the others. Past
+/// them, each counts.
+const MAX_SEEN: usize = 100_000;
 
 impl<'a> FileProblems<'a> {
     pub fn of(file: &'a str) -> FileProblems<'a> {
         FileProblems {
             file,
             problems: Vec::new(),
+            seen: HashSet::new(),
             more: 0,
         }
     }
 
-    /// Adds a problem of a line, once. `what` says it, only if it can be
-    /// kept.
-    pub fn add(&mut self, line: usize, what: impl FnOnce() -> String) {
-        if self.problems.len() < MAX_PROBLEMS {
-            let problem = Problem::new(FileLine::new(self.file, line), what());
-            if !self.problems.contains(&problem) {
-                self.problems.push(problem);
+    /// Adds a problem of a line, once.
+    pub fn add(&mut self, line: usize, what: String) {
+        if self.seen.len() < MAX_SEEN {
+            let mut hash = DefaultHasher::new();
+            (line, &what).hash(&mut hash);
+            if !self.seen.insert(hash.finish()) {
+                return;
             }
+        }
+        if self.problems.len() < MAX_PROBLEMS {
+            let at = FileLine::new(self.file, line);
+            self.problems.push(Problem::new(at, what));
         } else {
             self.more = self.more.saturating_add(1);
         }

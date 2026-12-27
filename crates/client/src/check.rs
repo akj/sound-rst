@@ -474,7 +474,7 @@ fn mistakes_of_map(
     if map.definition.len() <= MAX_TEXT_BYTES {
         let mut replaced = FileProblems::of(&file);
         for (line, what) in MapHeader::read(&map.definition).1 {
-            replaced.add(line, || what);
+            replaced.add(line, what);
         }
         mistakes.extend(replaced.list());
         mistakes.extend(res.words_that_name_nothing(&file, &map.definition));

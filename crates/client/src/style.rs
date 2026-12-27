@@ -19,7 +19,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
-use soundrts_world::defs::{FileLine, FileProblems, MAX_PROBLEMS, Problem, What, code_lines};
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_PROBLEMS, Problem, What, code_lines, start_of,
+};
 use soundrts_world::events::Reason;
 use soundrts_world::msg::{Msg, MsgPart, is_name};
 use soundrts_world::nofloat::py_float;
@@ -175,19 +177,18 @@ struct Reader<'a, 'f> {
 impl Reader<'_, '_> {
     /// Reports a word or an attribute that is refused, with its file and
     /// its line.
-    fn refuse(&mut self, what: impl FnOnce() -> String) {
-        self.problems.add(self.line, || {
-            format!("{}.{}: {}", self.object, self.attr, what())
-        });
+    fn refuse(&mut self, what: impl std::fmt::Display) {
+        let what = format!("{}.{}: {what}", self.object, self.attr);
+        self.problems.add(self.line, what);
     }
 
     /// Whether `word` is a name that exists. If not, it is refused.
     fn names(&mut self, word: &str) -> bool {
         if !is_name(word) {
-            self.refuse(|| format!("{word} is not a name"));
+            self.refuse(format!("{word} is not a name"));
             false
         } else if !(self.exists)(word) {
-            self.refuse(|| format!("{word} names no phrase and no sound"));
+            self.refuse(format!("{word} names no phrase and no sound"));
             false
         } else {
             true
@@ -208,7 +209,7 @@ impl Reader<'_, '_> {
                     }
                 }
                 Some(part) => said.push(part),
-                None => self.refuse(|| format!("{word} is not a name or a count")),
+                None => self.refuse(format!("{word} is not a name or a count")),
             }
         }
         said
@@ -248,7 +249,7 @@ impl Reader<'_, '_> {
             },
             Ok(noise) => noise,
             Err(e) => {
-                self.refuse(|| format!("problem with noise: {} ({e})", words.join(" ")));
+                self.refuse(format!("problem with noise: {} ({e})", words.join(" ")));
                 Noise::Invalid(words.to_vec())
             }
         }
@@ -735,8 +736,8 @@ fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> V
         };
         let mut r = Reader {
             line,
-            object: &name,
-            attr: first,
+            object: &start_of(&name, 100),
+            attr: &start_of(first, 100),
             exists,
             problems: &mut problems,
         };
@@ -749,24 +750,24 @@ fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> V
                     dict.entry(name.clone()).or_default();
                 }
                 Some(n) => {
-                    problems.add(line, || {
+                    problems.add(line, {
                         format!("more than {MAX_STYLE_OBJECTS} objects; {n} ignored")
                     });
                     refused = true;
                 }
-                None => r.refuse(|| "a definition without a name".to_owned()),
+                None => r.refuse("a definition without a name"),
             },
             _ if refused => {}
             _ => match dict.get_mut(&name) {
                 Some(object) => {
                     if !object.set(first, rest, &mut r) {
-                        r.refuse(|| "the game has no attribute of this name".to_owned());
+                        r.refuse("the game has no attribute of this name");
                     }
                     if first == "index" && rest.first().is_some_and(|w| py_float(w).is_err()) {
-                        r.refuse(|| "it is not a number".to_owned());
+                        r.refuse("it is not a number");
                     }
                 }
-                None => r.refuse(|| "an attribute before the first definition".to_owned()),
+                None => r.refuse("an attribute before the first definition"),
             },
         }
     }

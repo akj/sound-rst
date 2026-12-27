@@ -377,7 +377,7 @@ impl<C> Bindings<C> {
                 };
                 left = l;
                 let Some((line, _)) = expanded else {
-                    of_the_file.add(number, || {
+                    of_the_file.add(number, {
                         let start: String = raw.chars().take(80).collect();
                         format!(
                             "it is ignored (longer than {MAX_BINDING_LINE_BYTES} bytes once its definitions are applied): {start}"
@@ -397,7 +397,7 @@ impl<C> Bindings<C> {
                     Ok(())
                 };
                 if let Err(e) = result {
-                    of_the_file.add(number, || format!("it is ignored ({e}): {line}"));
+                    of_the_file.add(number, format!("it is ignored ({e}): {line}"));
                 }
             }
             problems.extend(of_the_file.list());
