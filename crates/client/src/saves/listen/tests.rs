@@ -48,6 +48,7 @@ fn jl1() -> SaveInfo {
             map: "jl1".to_owned(),
         },
         title: vec![MsgPart::literal("jl1")],
+        mods: None,
     }
 }
 

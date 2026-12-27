@@ -155,6 +155,7 @@ fn header(title: Msg) -> SaveHeader {
             map: "jl1".to_owned(),
         },
         title,
+        mods: None,
         game_time_ms: 754_000,
         saved_at: 1_000_000,
         last_game: false,
@@ -193,6 +194,7 @@ fn a_file_name_says_the_map_the_game_time_and_when() {
     let dir = tempfile::tempdir().unwrap();
     let game = SavedGame::Mission {
         campaign: "my campaign/../x".to_owned(),
+        of_mod: None,
         chapter: 2,
     };
     let path = new_file(dir.path(), &game, 125_000, 0);

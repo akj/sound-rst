@@ -676,30 +676,44 @@ fn zip_folder(dir: &Path) -> std::io::Result<Vec<u8>> {
 /// The packages of the game, in loading order, starting with the base
 /// package.
 #[derive(Clone, Debug, Default)]
-pub struct PackageStack(pub Vec<Package>);
+pub struct PackageStack {
+    pub all: Vec<Package>,
+    /// A mod to check, which counts as installed.
+    lent: Option<Package>,
+}
 
 impl PackageStack {
     /// Opens every path that can be opened, in order.
     pub fn new(paths: &[PathBuf]) -> PackageStack {
-        PackageStack(
-            paths
+        PackageStack {
+            all: paths
                 .iter()
                 .filter_map(|p| Package::from_path(p).ok())
                 .collect(),
-        )
+            lent: None,
+        }
     }
 
-    /// The mod called `name` in the last package that has it.
+    /// From now on, `package` is the mod of its name.
+    pub fn lend(&mut self, package: Package) {
+        self.lent = Some(package);
+    }
+
+    /// The mod called `name` in the last package that has it, or the one that
+    /// was lent.
     pub fn find_mod(&self, name: &str) -> Option<Package> {
+        if let Some(lent) = self.lent.as_ref().filter(|p| p.name == name) {
+            return Some(lent.clone());
+        }
         let subdir = format!("mods/{name}");
-        let package = self.0.iter().rev().find_map(|p| p.subpackage(&subdir))?;
+        let package = self.all.iter().rev().find_map(|p| p.subpackage(&subdir))?;
         Some(package.into_mod(name))
     }
 
     /// Every mod and soundpack of every package.
     pub fn mods(&self) -> Vec<Package> {
         let mut names: Vec<String> = Vec::new();
-        for package in self.0.iter().rev() {
+        for package in self.all.iter().rev() {
             if let Some(mods) = package.subpackage("mods") {
                 for name in mods.dirnames() {
                     if !names.contains(&name) {

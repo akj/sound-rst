@@ -60,8 +60,14 @@ const EXTENSION: &str = "sav";
 pub enum SavedGame {
     /// A training game on the multiplayer map of this name.
     Training { map: String },
-    /// A chapter of the campaign of this name.
-    Mission { campaign: String, chapter: usize },
+    /// A chapter of the campaign of this name, which the mod `of_mod`
+    /// brings, if one does.
+    Mission {
+        campaign: String,
+        #[serde(rename = "mod", default, skip_serializing_if = "Option::is_none")]
+        of_mod: Option<String>,
+        chapter: usize,
+    },
 }
 
 impl SavedGame {
@@ -79,7 +85,9 @@ impl SavedGame {
     fn file_stem(&self) -> String {
         let raw = match self {
             SavedGame::Training { map } => map.clone(),
-            SavedGame::Mission { campaign, chapter } => format!("{campaign}-{chapter}"),
+            SavedGame::Mission {
+                campaign, chapter, ..
+            } => format!("{campaign}-{chapter}"),
         };
         let safe: String = raw
             .chars()
@@ -101,6 +109,9 @@ pub struct SaveInfo {
     /// What the list of saves says first: the map's or the mission's
     /// title.
     pub title: Msg,
+    /// The mods that are on, as [`crate::resource::Resources::mods`].
+    /// `None` for a save made before saves had them.
+    pub mods: Option<String>,
 }
 
 /// Where a save goes.
@@ -121,6 +132,10 @@ pub struct SaveHeader {
     pub sim_version: u32,
     pub game: SavedGame,
     pub title: Msg,
+    /// The mods that were on. `None` in a save made before saves had them:
+    /// it loads with those that are on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<String>,
     /// The game time saved, in milliseconds.
     pub game_time_ms: u64,
     /// When the game was saved, in seconds since 1970 (UTC).
@@ -163,6 +178,7 @@ pub fn write_save(
         sim_version: SIM_VERSION,
         game: info.game.clone(),
         title: clean_title(&info.title),
+        mods: info.mods.clone(),
         game_time_ms: record.game_time_ms(),
         saved_at,
         last_game: slot == Slot::LastGame,

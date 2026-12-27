@@ -186,6 +186,8 @@ struct Read {
     completeness: Completeness,
     /// What a save says it is; `None` for a record without a save's line.
     game: Option<SavedGame>,
+    /// The mods of a save that has them.
+    mods: Option<String>,
     keep: Keep,
 }
 
@@ -198,6 +200,7 @@ fn read(entry: &Listenable) -> Result<Read, LoadError> {
             record,
             completeness,
             game: None,
+            mods: None,
             keep: Keep::AlreadyKept,
         }),
         // A save: its own line, then the record.
@@ -211,6 +214,7 @@ fn read(entry: &Listenable) -> Result<Read, LoadError> {
                     info: SaveInfo {
                         game: saved.header.game.clone(),
                         title: saved.header.title.clone(),
+                        mods: saved.header.mods.clone(),
                     },
                     saved_at: saved.header.saved_at,
                 },
@@ -219,6 +223,7 @@ fn read(entry: &Listenable) -> Result<Read, LoadError> {
                 record: saved.record,
                 completeness: saved.completeness,
                 game: Some(saved.header.game),
+                mods: saved.header.mods,
                 keep,
             })
         }
@@ -248,12 +253,14 @@ pub fn listen(cx: &mut Client, entry: &Listenable) -> Result<(), Exit> {
         ));
     }
     let campaign = match &read.game {
-        Some(SavedGame::Mission { campaign, .. }) => {
-            cx.res.campaigns().into_iter().find(|c| &c.name == campaign)
-        }
+        Some(SavedGame::Mission {
+            campaign, of_mod, ..
+        }) => cx.res.campaign(of_mod.as_deref(), campaign),
         Some(SavedGame::Training { .. }) | None => None,
     };
+    let mods = read.mods.clone();
     let load = |res: &mut Resources| {
+        res.set_mods_of_a_save(mods.as_deref());
         if let Some(c) = &campaign {
             res.enter_campaign(c);
         }
@@ -292,7 +299,9 @@ fn map_of(
     }
     let name = match &read.game {
         Some(SavedGame::Training { map }) => map.clone(),
-        Some(SavedGame::Mission { campaign, chapter }) => format!("{campaign}-{chapter}"),
+        Some(SavedGame::Mission {
+            campaign, chapter, ..
+        }) => format!("{campaign}-{chapter}"),
         None => path
             .file_stem()
             .map_or_else(|| "record".to_owned(), |s| s.to_string_lossy().into_owned()),

@@ -115,6 +115,36 @@ fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<P
     (lines, problems.list())
 }
 
+/// The campaigns in the `single` folder of a package.
+pub fn campaigns_of(package: &Package) -> Vec<Campaign> {
+    let Some(single) = package.subpackage("single") else {
+        return Vec::new();
+    };
+    let folders = single.dirnames().into_iter();
+    let campaigns = folders.filter_map(|n| Some(Campaign::new(single.subpackage(&n)?, &n)));
+    campaigns.collect()
+}
+
+/// The maps in the `multi` folder of a package, and why others cannot be
+/// read.
+pub fn maps_of(package: &Package) -> (Vec<Map>, Vec<Problem>) {
+    let Some(multi) = package.subpackage("multi") else {
+        return Default::default();
+    };
+    let mut maps = Vec::new();
+    let mut problems = Vec::new();
+    for n in multi.filenames().into_iter().chain(multi.dirnames()) {
+        match multi.open_binary(&n).and_then(|b| Map::from_bytes(b, &n)) {
+            Ok(m) => maps.push(m),
+            Err(e) => {
+                let at = FileLine::whole(format!("{}/multi/{n}", package.name));
+                problems.push(Problem::new(at, format!("couldn't load the map: {e}")));
+            }
+        }
+    }
+    (maps, problems)
+}
+
 /// Called with the new mods and soundpacks whenever the layers change.
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
@@ -150,7 +180,8 @@ pub struct Resources {
     params: Arc<Parameters>,
     log: Log,
     on_change: Option<ChangeListener>,
-    multi_maps: Option<(String, Vec<Arc<Map>>)>,
+    /// The multiplayer maps, for these mods and soundpacks.
+    multi_maps: Option<(String, String, Vec<Arc<Map>>)>,
     /// What the titles of the rooms of a server became, by the hash of the
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
@@ -317,7 +348,7 @@ impl Resources {
     ) -> (Layers, String, String) {
         let mut layers: Vec<Layer> = self
             .packages
-            .0
+            .all
             .iter()
             .take(1)
             .cloned()
@@ -537,6 +568,21 @@ impl Resources {
         Sounds::new(cache)
     }
 
+    /// Switches to the mods of a save. One that is no longer there is left
+    /// out: the record of the save has its rules, not its words and sounds.
+    pub fn set_mods_of_a_save(&mut self, mods: Option<&str>) {
+        let Some(mods) = mods else {
+            return;
+        };
+        self.set_mods(mods);
+        if self.mods != mods {
+            let (had, has) = (mods, &self.mods);
+            self.log.warning(format!(
+                "the save was made with the mods {had:?}, and only {has:?} are there"
+            ));
+        }
+    }
+
     /// Loads a campaign, with its mods.
     pub fn enter_campaign(&mut self, campaign: &Campaign) {
         if let Some(mods) = &campaign.mods {
@@ -558,12 +604,7 @@ impl Resources {
 
     /// Adds the campaign's resources as a layer, or removes them.
     pub fn set_campaign(&mut self, campaign: Option<&Campaign>) {
-        self.set_top(campaign.map(|c| c.resources.clone()));
-    }
-
-    /// Reads a package over the game and its mods, where a campaign is read.
-    pub fn set_top(&mut self, package: Option<Package>) {
-        self.campaign = package;
+        self.campaign = campaign.map(|c| c.resources.clone());
         self.reload();
     }
 
@@ -615,7 +656,12 @@ impl Resources {
 
     /// The official maps, from the base package's `multi` folder.
     pub fn official_multiplayer_maps(&self) -> Vec<Map> {
-        let Some(official) = self.packages.0.first().and_then(|p| p.subpackage("multi")) else {
+        let Some(official) = self
+            .packages
+            .all
+            .first()
+            .and_then(|p| p.subpackage("multi"))
+        else {
             return Vec::new();
         };
         let mut maps = Vec::new();
@@ -634,34 +680,30 @@ impl Resources {
         maps
     }
 
-    /// The maps of the other packages, then those downloaded from servers.
+    /// The maps of the other packages and of the mods that are on, then
+    /// those downloaded from servers.
     /// The folder of downloaded maps can also be one of the packages; it is
     /// read once, as downloaded.
     fn custom_multiplayer_maps(&self) -> Vec<Map> {
         let mut maps = Vec::new();
         let installed = self
             .packages
-            .0
+            .all
             .iter()
             .skip(1)
             .filter(|p| p.folder() != Some(self.downloaded.as_path()))
+            .chain(self.layers.mods())
             .map(|p| (p.clone(), false));
         let downloaded = Package::from_path(&self.downloaded).ok().map(|p| (p, true));
         for (package, is_downloaded) in installed.chain(downloaded) {
-            let Some(multi) = package.subpackage("multi") else {
-                continue;
-            };
-            for n in multi.filenames().into_iter().chain(multi.dirnames()) {
-                match multi.open_binary(&n).and_then(|b| Map::from_bytes(b, &n)) {
-                    Ok(mut m) => {
-                        // The heal sound tells the player this map is not official.
-                        m.title
-                            .insert(0, soundrts_world::msg::Cue::CustomMap.into());
-                        m.downloaded = is_downloaded;
-                        maps.push(m);
-                    }
-                    Err(e) => self.log.warning(format!("couldn't load map {n}: {e}")),
-                }
+            let (of_the_package, wrong) = maps_of(&package);
+            self.log.problems(&wrong);
+            for mut m in of_the_package {
+                // The heal sound tells the player this map is not official.
+                m.title
+                    .insert(0, soundrts_world::msg::Cue::CustomMap.into());
+                m.downloaded = is_downloaded;
+                maps.push(m);
             }
         }
         maps
@@ -670,8 +712,8 @@ impl Resources {
     /// The multiplayer maps: official ones first, sorted by title, with
     /// the recommended maps (from style) copied to the top.
     pub fn multiplayer_maps(&mut self) -> Vec<Arc<Map>> {
-        if let Some((mods, maps)) = &self.multi_maps
-            && *mods == self.mods
+        if let Some((mods, soundpacks, maps)) = &self.multi_maps
+            && (mods, soundpacks) == (&self.mods, &self.soundpacks)
         {
             return maps.clone();
         }
@@ -703,7 +745,7 @@ impl Resources {
                 }
             }
         }
-        self.multi_maps = Some((self.mods.clone(), maps.clone()));
+        self.multi_maps = Some((self.mods.clone(), self.soundpacks.clone(), maps.clone()));
         maps
     }
 
@@ -770,19 +812,28 @@ impl Resources {
         soundrts_protocol::ContentHash::new(hash.as_str()).expect("64 hex digits")
     }
 
-    /// The campaigns: the folders of every package's `single` folder.
+    /// The campaigns: the folders of every package's `single` folder, then
+    /// those of the mods that are on.
     pub fn campaigns(&self) -> Vec<Campaign> {
         let mut result = Vec::new();
-        for package in &self.packages.0 {
-            if let Some(single) = package.subpackage("single") {
-                for n in single.dirnames() {
-                    if let Some(p) = single.subpackage(&n) {
-                        result.push(Campaign::new(p, &n));
-                    }
-                }
-            }
+        for package in &self.packages.all {
+            result.extend(campaigns_of(package));
+        }
+        for package in self.layers.mods() {
+            let of_the_mod = campaigns_of(package).into_iter();
+            result.extend(of_the_mod.map(|c| c.in_mod(&package.name)));
         }
         result
+    }
+
+    /// The campaign `name` that the mod `of_mod` brings, on or not, or one
+    /// that no mod brings.
+    pub fn campaign(&self, of_mod: Option<&str>, name: &str) -> Option<Campaign> {
+        let found = |package: &Package| campaigns_of(package).into_iter().find(|c| c.name == name);
+        match of_mod {
+            Some(of_mod) => Some(found(&self.packages.find_mod(of_mod)?)?.in_mod(of_mod)),
+            None => self.packages.all.iter().find_map(found),
+        }
     }
 }
 

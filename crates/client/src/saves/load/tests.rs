@@ -160,6 +160,7 @@ fn the_load_menu_lists_the_saves_newest_first_and_delete_asks_first() {
             map: "jl1".to_owned(),
         },
         title: vec![MsgPart::literal("jl1")],
+        mods: None,
     };
     let now = wall_now();
     let ui = InterfaceState::default();
@@ -313,6 +314,7 @@ fn a_mission_saved_loads_in_its_campaign_with_its_resources() {
         header.game,
         SavedGame::Mission {
             campaign: "campaign".to_owned(),
+            of_mod: None,
             chapter: number
         }
     );
@@ -353,6 +355,7 @@ fn a_save_without_a_local_player_first_is_refused() {
             map: "jl1".to_owned(),
         },
         title: vec![MsgPart::literal("jl1")],
+        mods: None,
     };
     let dir = h.client.paths.saves();
     let ui = InterfaceState::default();

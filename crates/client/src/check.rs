@@ -34,7 +34,7 @@ use crate::options::Options;
 use crate::package::Package;
 use crate::paths::Paths;
 use crate::probe::read_config;
-use crate::resource::Resources;
+use crate::resource::{Resources, campaigns_of, maps_of};
 use crate::sound_cache::{Kept, SOUNDS_FOLDER};
 
 /// The most ways in which a map with a `#random_choice` is built.
@@ -94,8 +94,6 @@ pub fn check_with(
     }
     let target = find(&mut res, package)?;
     let mut mistakes: Vec<Problem> = Vec::new();
-    // The words of the title, as the menu of campaigns has them.
-    let mut in_the_menus = Vec::new();
     let what = match &target {
         Target::Mod(p) => {
             let mut below = Below::default();
@@ -116,6 +114,7 @@ pub fn check_with(
             mistakes.extend(p.read_mod_file().1);
             let required = below.mods.get(of_the_player..).unwrap_or_default();
             res.set_mods(&format!("{},{}", res.mods, required.join(",")));
+            base_is_right(&res)?;
             let kind = if p.is_a_soundpack() {
                 "soundpack"
             } else {
@@ -123,24 +122,12 @@ pub fn check_with(
             };
             format!("the {kind} {}", p.name)
         }
-        Target::Campaign(c) => {
-            let file = c.resources.text_file("campaign.txt");
-            in_the_menus = title_words(&res, file.as_ref().map_or("", |f| &f.text));
-            if let Some(needed) = &c.mods {
-                let mut below = Below::default();
-                for name in names(needed) {
-                    below.add(&res, name, &c.name);
-                }
-                mistakes.append(&mut below.missing);
-                res.set_mods(needed);
-            }
-            format!("the campaign {}", c.name)
+        Target::Campaign(c) => format!("the campaign {}", c.name),
+        Target::Map(m) => {
+            base_is_right(&res)?;
+            format!("the map {}", m.name)
         }
-        Target::Map(m) => format!("the map {}", m.name),
     };
-    if let Err(e) = Rules::load(&[res.rules_text()]) {
-        return Err(format!("the mods that it is read over have a mistake: {e}"));
-    }
 
     // What is wrong without the package is not its mistake.
     let mut known = Known::default();
@@ -149,31 +136,31 @@ pub fn check_with(
     let mut not_built = Vec::new();
     match &target {
         Target::Mod(p) => {
-            res.set_top(Some(p.clone()));
+            res.packages.lend(p.clone());
+            res.set_mods(&format!("{},{}", res.mods, p.name));
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
+            for c in campaigns_of(p) {
+                let c = c.in_mod(&p.name);
+                // The rules of the mod are told: its campaigns wait for them.
+                match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built) {
+                    Ok(of_the_campaign) => mistakes.extend(of_the_campaign),
+                    Err(_) => not_built.push(c.name),
+                }
+            }
+            let (maps, wrong) = maps_of(p);
+            mistakes.extend(wrong);
+            for m in &maps {
+                mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built));
+            }
         }
         Target::Campaign(c) => {
-            res.set_campaign(Some(c));
-            mistakes.extend(mistakes_of_layers(&mut res, &mut known));
-            mistakes.extend(mistakes_of_recordings(&res, &c.resources));
-            let file = format!("{}/campaign.txt", c.name);
-            mistakes.extend(recordings_in_the_title(&res, &file, &in_the_menus));
-            mistakes.extend(c.problems.clone());
-            let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
-                Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
-                Chapter::Mission { .. } => None,
-            });
-            for file in std::iter::once("campaign.txt".to_owned()).chain(cut_scenes) {
-                if let Some(file) = c.resources.text_file(&file) {
-                    mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
-                }
-            }
-            for chapter in &c.chapters {
-                if let Chapter::Mission { map, .. } = chapter {
-                    mistakes.extend(mistakes_of_map(&mut res, map, &mut known, &mut not_built));
-                }
-            }
+            mistakes.extend(mistakes_of_campaign(
+                &mut res,
+                c,
+                &mut known,
+                &mut not_built,
+            )?);
         }
         Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built)),
     }
@@ -198,6 +185,63 @@ pub fn check_with(
         mistakes: count,
         text,
     })
+}
+
+/// Whether the rules that a package is read over have no mistake.
+fn base_is_right(res: &Resources) -> Result<(), String> {
+    let read = Rules::load(&[res.rules_text()]);
+    let told = |e| format!("the mods that it is read over have a mistake: {e}");
+    read.map(|_| ()).map_err(told)
+}
+
+/// Every mistake in a campaign and its missions, read over the mods that it
+/// needs. The error says why it cannot be checked.
+fn mistakes_of_campaign(
+    res: &mut Resources,
+    c: &Campaign,
+    known: &mut Known,
+    not_built: &mut Vec<String>,
+) -> Result<Vec<Problem>, String> {
+    let before = res.loaded();
+    let file = c.resources.text_file("campaign.txt");
+    let in_the_menus = title_words(res, file.as_ref().map_or("", |f| &f.text));
+    let mut mistakes = Vec::new();
+    if let Some(needed) = &c.mods {
+        let mut below = Below::default();
+        for name in names(needed) {
+            below.add(res, name, &c.name);
+        }
+        mistakes.append(&mut below.missing);
+        res.set_mods(needed);
+    }
+    if let Err(e) = base_is_right(res) {
+        res.restore(before);
+        return Err(e);
+    }
+    // What is wrong without the campaign is not its mistake.
+    mistakes_of_layers(res, known);
+    res.set_campaign(Some(c));
+    mistakes.extend(mistakes_of_layers(res, known));
+    mistakes.extend(mistakes_of_recordings(res, &c.resources));
+    let file = format!("{}/campaign.txt", c.name);
+    mistakes.extend(recordings_in_the_title(res, &file, &in_the_menus));
+    mistakes.extend(c.problems.clone());
+    let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
+        Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
+        Chapter::Mission { .. } => None,
+    });
+    for file in std::iter::once("campaign.txt".to_owned()).chain(cut_scenes) {
+        if let Some(file) = c.resources.text_file(&file) {
+            mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
+        }
+    }
+    for chapter in &c.chapters {
+        if let Chapter::Mission { map, .. } = chapter {
+            mistakes.extend(mistakes_of_map(res, map, known, not_built));
+        }
+    }
+    res.restore(before);
+    Ok(mistakes)
 }
 
 /// The names of a list of mods, separated by commas.

@@ -402,3 +402,32 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
         ]
     );
 }
+
+/// The campaigns and the maps that a mod brings are checked over it, though
+/// it is not installed.
+#[test]
+fn a_mod_is_checked_with_its_campaigns_and_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let lands = dir.path().join("lands");
+    let start = |unit: &str| format!("title my_word\n{MAP}player 10 10 a1 {unit}\n");
+    write(
+        &lands,
+        &[
+            ("rules.txt", "def dragoon\nis_a knight\n"),
+            ("text/en.txt", "my_word = the lands\n"),
+            ("single/saga/campaign.txt", "title my_word no_such\n"),
+            ("single/saga/0.txt", &start("dragoon")),
+            ("single/saga/1.txt", &start("dragon_rider")),
+            ("multi/isle.txt", &start("dragoon goblin")),
+            ("multi/bad.zip", "not a zip file"),
+        ],
+    );
+    assert_eq!(
+        check(lands.to_str().unwrap()),
+        "the mod lands: 4 mistakes.\n\
+         saga/campaign.txt, line 1: no_such names no phrase and no sound\n\
+         map saga/1: unknown: dragon_rider (in \"player 10 10 a1 dragon_rider\")\n\
+         lands/multi/bad.zip: couldn't load the map: invalid Zip archive: Could not find EOCD\n\
+         map isle: unknown: goblin (in \"player 10 10 a1 dragoon goblin\")\n"
+    );
+}

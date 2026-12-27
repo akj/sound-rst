@@ -287,6 +287,14 @@ impl Layers {
         self.package_layers().filter_map(Layer::package)
     }
 
+    /// The mods and the soundpacks, lowest first.
+    pub fn mods(&self) -> impl Iterator<Item = &Package> {
+        self.0.iter().filter_map(|layer| match layer {
+            Layer::Mod(package) => Some(package),
+            _ => None,
+        })
+    }
+
     /// The same layers without the map.
     pub fn without_map(&self) -> Layers {
         let layers = self

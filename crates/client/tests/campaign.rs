@@ -349,3 +349,93 @@ fn the_help_starts_again_in_a_game_and_with_other_mods() {
         ["footman", "footman", "footman", "sailor", "knight"]
     );
 }
+
+const ISLE: &str = "title my_word\nobjective my_word\nsquare_width 12\nnb_columns 2\nnb_lines 1\n\
+                    west_east_paths a1\nnb_players_min 1\nnb_players_max 2\n\
+                    player 10 10 a1 townhall peasant\nplayer 10 10 b1 townhall peasant\n";
+
+/// A client whose player installed the mod `lands`, which brings a campaign
+/// and a map, and another campaign of the same name.
+fn with_a_mod_that_brings_a_campaign(script: Script, mods: &str) -> Harness {
+    let user = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("mods/lands/rules.txt", "def footman\nhp_max 1\n"),
+        ("mods/lands/text/en.txt", "my_word = the lands\n"),
+        ("mods/lands/single/saga/campaign.txt", "title my_word\n"),
+        ("mods/lands/single/saga/0.txt", ISLE),
+        ("mods/lands/multi/xisle.txt", ISLE),
+        ("single/saga/0.txt", "title chapter\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config {
+        mods: mods.to_owned(),
+        ..Default::default()
+    };
+    Harness::with_player_folder("en", script, config, user)
+}
+
+#[test]
+fn a_mod_brings_its_campaigns_and_maps_while_it_is_on() {
+    let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
+    let mut offered = |mods: &str| {
+        h.client.res.set_mods(mods);
+        let campaigns = h.client.res.campaigns().into_iter();
+        let campaigns: Vec<_> = campaigns.map(|c| (c.of_mod, c.name)).collect();
+        let maps = h.client.res.multiplayer_maps();
+        (campaigns, maps.iter().any(|m| m.name == "xisle"))
+    };
+    let of_no_mod = |name: &str| (None, name.to_owned());
+    let game = [of_no_mod("campaign"), of_no_mod("orc"), of_no_mod("saga")];
+    assert_eq!(offered(""), (game.to_vec(), false));
+    let of_lands = (Some("lands".to_owned()), "saga".to_owned());
+    let with_lands = [game.to_vec(), vec![of_lands]].concat();
+    assert_eq!(offered("lands"), (with_lands, true));
+    assert_eq!(offered(""), (game.to_vec(), false));
+}
+
+/// The save knows its mod: it does not load as the campaign of the same name,
+/// and the mods of the player come back after it.
+#[test]
+fn a_save_of_a_campaign_of_a_mod_loads_with_the_mod_that_is_off_now() {
+    use soundrts::saves::{InterfaceState, Slot, load::load_game, wall_now, write_save};
+    let script = Script::new().at(400.0).tap(Key::F1);
+    let mut h = with_a_mod_that_brings_a_campaign(script, "lands");
+    let saga = h.client.res.campaign(Some("lands"), "saga").unwrap();
+    h.client.res.enter_campaign(&saga);
+    let soundrts::campaign::Chapter::Mission { map, .. } = &saga.chapters[0] else {
+        panic!("a mission");
+    };
+    let map = std::sync::Arc::new(map.clone());
+    let skill = soundrts_world::Skill::NORMAL;
+    let mut session = soundrts::session::Session::mission(&h.client, map, &saga, 0, skill);
+    let game = session.start(&mut h.client).unwrap();
+    let record = game.host().record().clone();
+    drop(game);
+    let dir = h.client.paths.saves();
+    let ui = InterfaceState::default();
+    let save = write_save(&dir, &session.save, &record, &ui, wall_now(), Slot::New).unwrap();
+    h.client.res.set_map(None);
+    h.client.res.set_campaign(None);
+    h.client.res.set_mods("");
+    let mods = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = mods.clone();
+    h.client.game.hook = Some(std::rc::Rc::new(move |_, cx| {
+        let layers = cx.res.layers();
+        let layers: Vec<String> = layers.iter().map(|p| p.name.clone()).collect();
+        if seen.borrow().last() != Some(&layers) {
+            seen.borrow_mut().push(layers);
+        }
+    }));
+    let from = h.utterances().len();
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(mods.borrow()[..], [["default", "lands", "saga"]]);
+    let said = h.said_since(from);
+    assert!(
+        said.contains(&"objective: the lands".to_owned()),
+        "{said:?}"
+    );
+    assert_eq!(h.client.res.mods, "");
+}

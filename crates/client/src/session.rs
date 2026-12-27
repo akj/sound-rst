@@ -81,6 +81,7 @@ impl Session {
                 map: map.name.clone(),
             },
             title: cx.res.map_title(&map),
+            mods: Some(cx.res.mods.clone()),
         };
         Session {
             kind: SessionKind::Training,
@@ -107,6 +108,7 @@ impl Session {
         let save = SaveInfo {
             game: SavedGame::Mission {
                 campaign: campaign.name.clone(),
+                of_mod: campaign.of_mod.clone(),
                 chapter,
             },
             title: [
@@ -115,6 +117,7 @@ impl Session {
                 mission_title(&cx.res, &map),
             ]
             .concat(),
+            mods: Some(cx.res.mods.clone()),
         };
         Session {
             kind: SessionKind::Mission,

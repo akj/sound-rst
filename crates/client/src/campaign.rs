@@ -82,6 +82,9 @@ pub fn mission_title(res: &Resources, map: &Map) -> Msg {
 #[derive(Clone, Debug)]
 pub struct Campaign {
     pub name: String,
+    /// The mod that brings it, if one does: two mods can each bring a
+    /// campaign of the same name.
+    pub of_mod: Option<String>,
     pub resources: Package,
     pub title: Msg,
     /// The mods the campaign switches to; `None` keeps the player's mods.
@@ -130,6 +133,7 @@ impl Campaign {
         let mods = mods.or_else(|| lines.get("mods").map(|(_, mods)| mods.clone()));
         let mut campaign = Campaign {
             name,
+            of_mod: None,
             resources,
             title,
             mods,
@@ -140,6 +144,22 @@ impl Campaign {
         campaign.chapters = chapters;
         campaign.problems.extend(problems);
         campaign
+    }
+
+    /// The campaign that the mod `of_mod` brings. It plays with the mods that
+    /// are on, or with those that it names and this one.
+    pub fn in_mod(mut self, of_mod: &str) -> Campaign {
+        if let Some(mods) = &mut self.mods
+            && !mods.split(',').any(|m| m.trim() == of_mod)
+        {
+            let named = mods.trim();
+            *mods = match named {
+                "" => of_mod.to_owned(),
+                _ => format!("{named},{of_mod}"),
+            };
+        }
+        self.of_mod = Some(of_mod.to_owned());
+        self
     }
 
     /// The chapters from 0 to the last before a number without a file, or a
@@ -234,12 +254,18 @@ impl Campaign {
     }
 
     /// The name in `campaigns.ini`: the campaign's name with only letters,
-    /// digits and underscores.
+    /// digits and underscores, after its mod's and a slash if a mod brings
+    /// it.
     fn ini_id(&self) -> String {
-        self.name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect()
+        let id = |name: &str| -> String {
+            name.chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect()
+        };
+        match &self.of_mod {
+            Some(of_mod) => format!("{}/{}", id(of_mod), id(&self.name)),
+            None => id(&self.name),
+        }
     }
 
     /// The value of `key` in the campaign's section of `ini`.
