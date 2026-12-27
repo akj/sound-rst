@@ -62,6 +62,10 @@ pub trait SpeechBackend {
 const REPORT_WAIT_FACTOR: i64 = 3;
 const REPORT_WAIT_EXTRA_US: i64 = 2_000_000;
 
+/// Speech that the backend no longer follows is given this long past the
+/// estimate: the letter of the key that it answers may be said before it.
+const UNSURE_EXTRA_US: i64 = 500_000;
+
 /// The utterance in progress, in whole microseconds of the clock.
 #[derive(Clone, Copy)]
 struct Said {
@@ -168,7 +172,8 @@ impl Tts {
         };
         let now = microseconds(self.clock.now());
         match self.backend.progress() {
-            Progress::Unknown | Progress::Ended(SpeechEnd::Unsure) => said.end_us > now,
+            Progress::Unknown => said.end_us > now,
+            Progress::Ended(SpeechEnd::Unsure) => said.end_us + UNSURE_EXTRA_US > now,
             Progress::Speaking => said.limit_us > now,
             Progress::Ended(SpeechEnd::Finished | SpeechEnd::Cancelled) => false,
         }
@@ -455,7 +460,17 @@ mod tests {
         log.report(Progress::Ended(SpeechEnd::Cancelled));
         assert!(!tts.is_speaking());
         assert!(tts.was_cancelled());
+        // Lost sight of: half a second past the estimate of 0.3 s.
+        tts.speak("abc");
+        log.report(Progress::Ended(SpeechEnd::Unsure));
+        clock.advance(0.7);
+        assert!(tts.is_speaking());
+        clock.advance(0.2);
+        assert!(!tts.is_speaking());
+        assert!(tts.may_be_unheard());
         // A stop by the game is not a cancel at the screen reader.
+        tts.speak("abc");
+        log.report(Progress::Ended(SpeechEnd::Cancelled));
         tts.stop();
         assert!(!tts.was_cancelled());
     }

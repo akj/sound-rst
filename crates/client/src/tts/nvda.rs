@@ -113,11 +113,13 @@ pub struct DirectSpeaker {
     calling: Option<Call>,
     /// The utterance to say once the current call has returned.
     next: Option<(u64, String)>,
-    /// The fallback was the last to speak: no call waits for its end.
-    fallback_spoke: bool,
+    /// The game's last words may still be being said although no call waits
+    /// for their end: the fallback said them, or their call was cancelled
+    /// too early to tell why.
+    untracked: bool,
     /// Cancel what NVDA says by itself before each call: true since a call
     /// never returned, as in older NVDA, until a call is cancelled as soon
-    /// as it is made, as in newer NVDA.
+    /// as it is made and no message follows at once, as in newer NVDA.
     cancels_first: bool,
     /// When a call was last cancelled as soon as it was made, if the game
     /// did not want that.
@@ -168,7 +170,7 @@ impl DirectSpeaker {
             direct: true,
             calling: None,
             next: None,
-            fallback_spoke: false,
+            untracked: false,
             cancels_first: false,
             ended_early: None,
             unconfirmed: None,
@@ -179,9 +181,10 @@ impl DirectSpeaker {
         }
     }
 
-    /// Cancels what the game is saying: the call that waits, or else what
-    /// the fallback said, maybe through another screen reader. With neither,
-    /// NVDA has nothing of the game's to cancel, and nothing is sent.
+    /// Cancels what the game is saying: the call that waits, or else the
+    /// words no call waits for, which the fallback may be saying through
+    /// another screen reader. With neither, NVDA has nothing of the game's to
+    /// cancel, and nothing is sent.
     fn cancel(&mut self) {
         if let Some(call) = &mut self.calling {
             let now = Instant::now();
@@ -189,14 +192,15 @@ impl DirectSpeaker {
                 since: now,
                 due: now.max(call.made + self.settle),
             });
-        } else if std::mem::take(&mut self.fallback_spoke) {
+        } else if std::mem::take(&mut self.untracked) {
             self.fallback.stop();
             self.send_cancel();
         }
     }
 
+    /// A cancel cannot end the next call of older NVDA, which waits for none.
     fn send_cancel(&mut self) {
-        if self.nvda.cancel_speech() == ERROR_SUCCESS {
+        if self.nvda.cancel_speech() == ERROR_SUCCESS && !self.cancels_first {
             self.unconfirmed = Some(Instant::now());
         }
     }
@@ -209,7 +213,7 @@ impl DirectSpeaker {
     }
 
     fn fall_back(&mut self, id: u64, text: &str) {
-        self.fallback_spoke = true;
+        self.untracked = true;
         self.fallback.speak(id, text);
     }
 
@@ -320,8 +324,9 @@ impl Speaker for DirectSpeaker {
             // about to say the answer.
             ERROR_CANCELLED if call.made.elapsed() < self.settle => {
                 let _ = self.link.reports.send((id, Some(SpeechEnd::Unsure)));
+                self.untracked = true;
                 if call.cancel.is_some() {
-                    self.send_cancel();
+                    self.cancel();
                 } else {
                     self.ended_early = Some(Instant::now());
                 }
@@ -880,39 +885,49 @@ mod tests {
     }
 
     #[test]
-    fn a_message_whose_own_key_cancels_its_call_is_cut_only_if_it_was_replaced() {
-        for replaced_first in [false, true] {
-            let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
-            s.nvda.says("notification");
-            s.nvda.key_pressed();
-            s.say("a");
-            s.nvda_is_asked(&["a"]);
-            if replaced_first {
-                s.say("b");
-                std::thread::sleep(Duration::from_millis(20));
-                s.nvda.run_queue();
-                s.nvda_is_asked(&["a", "(cancel)"]);
-                s.nvda.run_queue();
-            } else {
-                s.nvda.run_queue();
-                // NVDA says "a", and nothing will tell when it ends.
-                s.ends(SpeechEnd::Unsure);
-                s.say("b");
-            }
-            assert!(eventually(|| s.nvda.asked().contains(&"b".to_owned())));
-            s.nvda.run_queue();
-            s.nvda.finish();
-            let last = if replaced_first {
-                [("a", false), ("b", true)].as_slice()
-            } else {
-                // "b" comes after it.
-                &[("a", true)]
-            };
-            let said = s.nvda.said();
-            let said: Vec<_> = said.iter().map(|(w, end)| (w.as_str(), *end)).collect();
-            assert_eq!(said[0], ("notification", false));
-            assert_eq!(said[1..], *last);
-        }
+    fn a_message_whose_own_key_ends_its_call_can_still_be_cut() {
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
+        s.nvda.says("notification");
+        s.nvda.key_pressed();
+        s.say("a");
+        s.nvda_is_asked(&["a"]);
+        s.nvda.run_queue();
+        // NVDA says "a", and nothing will tell when it ends.
+        s.ends(SpeechEnd::Unsure);
+        s.say("b");
+        s.nvda_is_asked(&["a", "(cancel)"]);
+        s.nvda.run_queue();
+        s.nvda_is_asked(&["a", "(cancel)", "b"]);
+        assert_eq!(
+            s.nvda.said(),
+            [("notification".to_owned(), false), ("a".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn a_message_replaced_before_its_own_key_ends_its_call_is_cut() {
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
+        s.nvda.says("notification");
+        s.nvda.key_pressed();
+        s.say("a");
+        s.nvda_is_asked(&["a"]);
+        s.say("b");
+        std::thread::sleep(Duration::from_millis(20));
+        s.nvda.run_queue();
+        s.nvda_is_asked(&["a", "(cancel)"]);
+        s.nvda.run_queue();
+        s.nvda_is_asked(&["a", "(cancel)", "b"]);
+    }
+
+    #[test]
+    fn a_stop_just_before_the_game_closes_reaches_nvda() {
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
+        s.say("a");
+        s.nvda_is_asked(&["a"]);
+        s.speech.stop().unwrap();
+        let Setup { speech, nvda, .. } = s;
+        drop(speech);
+        assert!(eventually(|| nvda.asked() == ["a", "(cancel)"]));
     }
 
     #[test]
@@ -959,12 +974,24 @@ mod tests {
         s.ends(SpeechEnd::Unsure);
         // As the answer to a key held down.
         s.say("b");
-        s.nvda_is_asked(&["stalled", "(cancel)", "a", "(cancel)", "b"]);
+        assert!(eventually(|| s.nvda.asked().contains(&"b".to_owned())));
         s.nvda.run_queue();
         s.ends(SpeechEnd::Unsure);
         std::thread::sleep(SLOWLY);
         s.say("c");
-        s.nvda_is_asked(&["stalled", "(cancel)", "a", "(cancel)", "b", "c"]);
+        assert!(eventually(|| s
+            .nvda
+            .asked()
+            .ends_with(&["(cancel)".to_owned()])));
+        s.nvda.run_queue();
+        assert!(eventually(|| s.nvda.asked().contains(&"c".to_owned())));
+        // Each cancel cut a message: none goes before "d".
+        s.nvda.run_queue();
+        s.nvda.finish();
+        s.ends(SpeechEnd::Finished);
+        s.say("d");
+        assert!(eventually(|| s.nvda.asked().contains(&"d".to_owned())));
+        assert!(s.nvda.asked().ends_with(&["c".to_owned(), "d".to_owned()]));
     }
 
     #[test]
