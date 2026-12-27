@@ -40,7 +40,7 @@ You need Windows with the MSVC build tools, [rustup](https://rustup.rs), and Git
    cargo run -p soundrts -- --root vendor/game-data
    ```
 
-In a new Git worktree, run `python3 scripts/share-dependencies.py` before step 1 (`python` on Windows). It needs Python 3.9 or later. It takes the third-party crates that your main checkout has compiled, most of them as hard links, so the worktree compiles only this repository's crates and the rest takes little space. It works when both have the same `Cargo.lock`, Rust version and build settings. What differs is compiled as usual.
+In a new Git worktree, run `python3 scripts/share-dependencies.py` before step 1 (`python` on Windows). It needs Python 3.9 or later. It takes the third-party crates that your main checkout has compiled, most of them as hard links, so the worktree compiles only this repository's crates and the rest takes little space. It works when both have the same `Cargo.lock`, Rust version and build settings. What differs is compiled as usual. On Windows the worktree also compiles Tolk, whose build puts the screen reader DLLs next to the program.
 
 The game data stays outside this repository because the original does not state a license for it. `vendor/` is ignored by Git.
 
