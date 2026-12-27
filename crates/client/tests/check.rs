@@ -425,7 +425,7 @@ fn a_mod_is_checked_with_its_campaigns_and_maps() {
     assert_eq!(
         check(lands.to_str().unwrap()),
         "the mod lands: 4 mistakes.\n\
-         saga/campaign.txt, line 1: no_such names no phrase and no sound\n\
+         lands/single/saga/campaign.txt, line 1: no_such names no phrase and no sound\n\
          map saga/1: unknown: dragon_rider (in \"player 10 10 a1 dragon_rider\")\n\
          lands/multi/bad.zip: couldn't load the map: invalid Zip archive: Could not find EOCD\n\
          map isle: unknown: goblin (in \"player 10 10 a1 dragoon goblin\")\n"
@@ -460,6 +460,7 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
             ("lands/single/saga/0.txt", &start),
             ("lands/single/tale/mods.txt", "broken"),
             ("lands/single/tale/0.txt", &start),
+            ("lands/single/tale/2.txt", &start),
             ("broken/rules.txt", "def footman\nhp_max fourty\n"),
             (
                 "isles/multi/isle.txt",
@@ -478,11 +479,18 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
     };
     let told = check("", &mods.join("lands")).unwrap();
     let lines: Vec<&str> = told.lines().collect();
-    assert_eq!(lines[0], "the mod lands: 1 mistake.");
-    assert!(
-        lines[1]
-            .starts_with("tale: it is not checked: the mods that it is read over have a mistake: "),
-        "{told}"
+    assert_eq!(
+        lines[..2],
+        [
+            "the mod lands: 2 mistakes.",
+            "lands/single/tale: there is no chapter 1, so chapter 2 is not in the campaign",
+        ]
+    );
+    assert_eq!(
+        lines[2],
+        "lands/single/tale: it is not checked: the mods that it is read over have a mistake: \
+         the rules are refused: broken/rules.txt, line 2: error in footman.hp_max: fourty is \
+         not a number"
     );
     assert_eq!(
         check("lands", &mods.join("lands/single/saga")).unwrap(),

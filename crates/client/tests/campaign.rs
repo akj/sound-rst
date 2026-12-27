@@ -441,7 +441,10 @@ fn a_save_of_a_campaign_of_a_mod_loads_with_the_mod_that_is_off_now() {
     }));
     let from = h.utterances().len();
     let _ = load_game(&mut h.client, &save);
-    assert_eq!(mods.borrow()[..], [["default", "lands", "saga"]]);
+    assert_eq!(
+        mods.borrow()[..],
+        [["default", "lands", "lands/single/saga"]]
+    );
     let said = h.said_since(from);
     assert!(
         said.contains(&"objective: the lands".to_owned()),

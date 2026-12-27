@@ -116,13 +116,13 @@ impl Campaign {
     pub fn new(package: Package, path: &str) -> Campaign {
         let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
         let name = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
-        Campaign::named(package, name)
+        Campaign::named(package.with_name(name), name)
     }
 
-    /// The campaign of a package, with exactly this name.
-    fn named(package: Package, name: &str) -> Campaign {
+    /// The campaign of a package, with exactly this name. The package has the
+    /// name that its files are told by.
+    fn named(resources: Package, name: &str) -> Campaign {
         let name = name.to_owned();
-        let resources = package.with_name(&name);
         let mut problems = Vec::new();
         let mut lines = Keywords::new();
         if let Some(file) = resources.text_file("campaign.txt") {
@@ -153,6 +153,8 @@ impl Campaign {
     /// plays with the mods that are on, or with those that it names and this
     /// one.
     pub fn in_mod(package: Package, name: &str, of_mod: &str) -> Campaign {
+        // A campaign can have the name of its mod.
+        let package = package.with_name(&format!("{of_mod}/single/{name}"));
         let mut campaign = Campaign::named(package, name);
         if let Some(mods) = &mut campaign.mods
             && !mods.split(',').any(|m| m.trim() == of_mod)
@@ -175,7 +177,10 @@ impl Campaign {
         // The files and the folders that are no chapter.
         let mut lost: Vec<Problem> = Vec::new();
         let of = |file: &str, what: String| {
-            Problem::new(FileLine::whole(format!("{}/{file}", self.name)), what)
+            Problem::new(
+                FileLine::whole(format!("{}/{file}", self.resources.name)),
+                what,
+            )
         };
         let mut read = Vec::new();
         for number in 0_i64.. {
@@ -188,7 +193,7 @@ impl Campaign {
                         let what = format!(
                             "there is no chapter {number}, so chapter {later} is not in the campaign"
                         );
-                        lost.push(Problem::new(FileLine::whole(&self.name), what));
+                        lost.push(Problem::new(FileLine::whole(&self.resources.name), what));
                     }
                     break;
                 }

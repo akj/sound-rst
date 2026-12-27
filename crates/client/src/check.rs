@@ -151,11 +151,12 @@ pub fn check_with(
                 match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built) {
                     Ok(of_the_campaign) => mistakes.extend(of_the_campaign),
                     Err(e) if mod_is_right => {
-                        let at = FileLine::whole(c.name);
+                        mistakes.extend(c.problems);
+                        let at = FileLine::whole(c.resources.name);
                         mistakes.push(Problem::new(at, format!("it is not checked: {e}")));
                     }
                     // The rules of the mod are told: it waits for them.
-                    Err(_) => not_built.push(c.name),
+                    Err(_) => not_built.push(c.resources.name),
                 }
             }
             let (maps, wrong) = maps_of(p);
@@ -219,7 +220,7 @@ fn mistakes_of_campaign(
     if let Some(needed) = &c.mods {
         let mut below = Below::default();
         for name in names(needed) {
-            below.add(res, name, &c.name);
+            below.add(res, name, &c.resources.name);
         }
         mistakes.append(&mut below.missing);
         res.set_mods(needed);
@@ -233,7 +234,7 @@ fn mistakes_of_campaign(
     res.set_campaign(Some(c));
     mistakes.extend(mistakes_of_layers(res, known));
     mistakes.extend(mistakes_of_recordings(res, &c.resources));
-    let file = format!("{}/campaign.txt", c.name);
+    let file = format!("{}/campaign.txt", c.resources.name);
     mistakes.extend(recordings_in_the_title(res, &file, &in_the_menus));
     mistakes.extend(c.problems.clone());
     let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
