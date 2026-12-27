@@ -152,13 +152,7 @@ pub fn check_with(
             }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             // A soundpack can hide its help.
-            let mut readings = Vec::new();
-            for language in res.available_languages() {
-                res.set_language(&language);
-                readings.push(res.mistakes_of_help(p));
-            }
-            res.set_language("en");
-            mistakes.extend(known.new_of(readings));
+            mistakes.extend(mistakes_of_help(&mut res, p, None, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
             let mod_is_right = base_is_right(&res).is_ok();
             let single = p.subpackage("single");
@@ -172,7 +166,7 @@ pub fn check_with(
                 match mistakes_of_campaign(
                     &mut res,
                     &c,
-                    Some(&p.name),
+                    Some(p),
                     &mut known,
                     &mut not_built,
                     &mut mistakes,
@@ -229,13 +223,30 @@ fn base_is_right(res: &Resources) -> Result<(), String> {
     read.map(|_| ()).map_err(told)
 }
 
+/// Every mistake in the help of a mod that is not `known` yet, in every
+/// language. A soundpack can hide this help from the layers.
+fn mistakes_of_help(
+    res: &mut Resources,
+    p: &Package,
+    campaign: Option<&Package>,
+    known: &mut Known,
+) -> Vec<Problem> {
+    let mut readings = Vec::new();
+    for language in res.available_languages() {
+        res.set_language(&language);
+        readings.push(res.mistakes_of_help(p, campaign));
+    }
+    res.set_language("en");
+    known.new_of(readings)
+}
+
 /// Adds every mistake in a campaign and its missions, read over the mods that
 /// it needs. `checked` is the mod that brings it, if that is checked. The error
 /// says why the rest cannot be checked.
 fn mistakes_of_campaign(
     res: &mut Resources,
     c: &Campaign,
-    checked: Option<&str>,
+    checked: Option<&Package>,
     known: &mut Known,
     not_built: &mut Vec<String>,
     mistakes: &mut Vec<Problem>,
@@ -265,11 +276,14 @@ fn mistakes_of_campaign(
     // its mod, if this is checked, since other mods are below it now: then it
     // is told below, if the campaign does not put it right.
     let below = mistakes_of_layers(res, known);
-    if let Some(start) = checked.map(|name| format!("{name}/")) {
+    if let Some(start) = checked.map(|p| format!("{}/", p.name)) {
         known.forget(below.iter().filter(|m| m.at.file.starts_with(&start)));
     }
     res.set_campaign(Some(c));
     mistakes.extend(mistakes_of_layers(res, known));
+    if let Some(p) = checked {
+        mistakes.extend(mistakes_of_help(res, p, Some(&c.resources), known));
+    }
     mistakes.extend(mistakes_of_recordings(res, &c.resources));
     let file = format!("{}/campaign.txt", c.resources.name);
     mistakes.extend(recordings_in_the_title(res, &file, &in_the_menus));

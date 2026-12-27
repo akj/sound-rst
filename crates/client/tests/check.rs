@@ -494,6 +494,11 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
         checked.map(|c| c.text)
     };
     // The help of the mod is right over `others`, but not in its campaign.
+    // Also if a soundpack hides it.
+    write(&mods, &[("sounds/ui/menu_help.txt", "footman\n")]);
+    let lands = mods.join("lands");
+    let hidden = check_with(&paths, "others", "sounds", lands.to_str().unwrap()).unwrap();
+    assert!(hidden.text.contains("of_others names"), "{}", hidden.text);
     let told = check("others", &mods.join("lands")).unwrap();
     let lines: Vec<&str> = told.lines().collect();
     assert_eq!(

@@ -285,10 +285,13 @@ impl Resources {
     }
 
     /// What is wrong with the help files of a package, which another can
-    /// hide, over what is loaded.
-    pub fn mistakes_of_help(&self, package: &Package) -> Vec<Problem> {
+    /// hide, over what is loaded. Those that `campaign` has too are left out:
+    /// they take their place.
+    pub fn mistakes_of_help(&self, package: &Package, campaign: Option<&Package>) -> Vec<Problem> {
         let files = [InterfaceFile::MENU_HELP, InterfaceFile::GAME_HELP];
-        let files = files.iter().filter_map(|f| package.text_file(&f.path()));
+        let files = files.iter().map(|f| f.path());
+        let files = files.filter(|f| !campaign.is_some_and(|c| c.isfile(f)));
+        let files = files.filter_map(|f| package.text_file(&f));
         let problems = files.map(|file| read_help(&file, &|name| self.sounds.has(name)).1);
         problems.flatten().collect()
     }
@@ -867,13 +870,14 @@ impl Resources {
         maps.sort_by_key(key);
         let recommended = self.style.get("parameters").recommended_maps.clone();
         let recommended = recommended.unwrap_or_default();
-        for n in recommended.iter().rev() {
-            for m in maps.clone().iter().rev() {
-                if m.name == *n {
-                    maps.insert(0, m.clone());
-                }
-            }
+        // Each once: the names come from a mod, which can repeat one.
+        let mut named = HashSet::new();
+        let recommended = recommended.iter().filter(|n| named.insert(n.as_str()));
+        let mut top: Vec<Arc<Map>> = Vec::new();
+        for n in recommended {
+            top.extend(maps.iter().filter(|m| m.name == *n).cloned());
         }
+        maps.splice(0..0, top);
         self.multi_maps = Some((self.mods.clone(), self.mods_of_a_save, maps.clone()));
         maps
     }
@@ -887,15 +891,16 @@ impl Resources {
             of_mod.map_or_else(|| name.clone(), |m| m.name)
         });
         let maps = self.multiplayer_maps().into_iter();
-        let is_it =
-            |m: &Arc<Map>| m.of_mod == of_mod && m.name == saved.map && m.definition == text;
+        let is_it = |m: &Arc<Map>| m.of_mod == of_mod && m.definition == text;
         let maps: Vec<Arc<Map>> = maps.filter(is_it).collect();
-        let is_the_file = |m: &&Arc<Map>| Some(&m.file_name) == saved.file.as_ref();
-        // It can be a folder now that was a zip file.
-        let first = maps.first()?;
-        let is_the_only_one = maps.iter().all(|m| m.file_name == first.file_name);
-        let other = (saved.file.is_none() || is_the_only_one).then_some(first);
-        maps.iter().find(is_the_file).or(other).cloned()
+        let Some(file) = &saved.file else {
+            return maps.into_iter().find(|m| m.name == saved.map);
+        };
+        let same = maps.iter().find(|m| m.file_name == *file);
+        // It can be a folder now that was a zip file, or the other way.
+        let folder = |file: &str| file.strip_suffix(".zip").unwrap_or(file).to_owned();
+        let unpacked = || maps.iter().find(|m| folder(&m.file_name) == folder(file));
+        same.or_else(unpacked).cloned()
     }
 
     /// Forgets the multiplayer maps read before, so that the next call to

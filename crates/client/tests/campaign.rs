@@ -380,6 +380,20 @@ fn with_a_mod_that_brings_a_campaign(script: Script, mods: &str) -> Harness {
     Harness::with_player_folder("en", script, config, user)
 }
 
+/// The menu has it once more on top, however often it is recommended.
+#[test]
+fn a_map_that_a_mod_recommends_many_times_is_on_top_once() {
+    let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
+    let ui = h.user_dir.path().join("mods/lands/ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    let style = format!("def parameters\nrecommended_maps {}\n", "xisle ".repeat(40));
+    std::fs::write(ui.join("style.txt"), style).unwrap();
+    h.client.res.set_mods("lands");
+    let maps = h.client.res.multiplayer_maps();
+    assert_eq!(maps[0].name, "xisle");
+    assert_eq!(maps.iter().filter(|m| m.name == "xisle").count(), 2);
+}
+
 #[test]
 fn a_mod_brings_its_campaigns_and_maps_while_it_is_on() {
     let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
@@ -611,10 +625,9 @@ fn a_training_save_is_of_the_map_that_the_mod_brought() {
     }));
     let _ = load_game(&mut h.client, &save);
     assert_eq!(words.borrow().as_deref(), Some("sentry"));
-    // Under another file name, it is still the only one.
+    // Packed, or unpacked, it is still the same one.
     let multi = h.user_dir.path().join("mods/lands/multi");
     std::fs::rename(multi.join("jl1"), multi.join("jl1.zip")).unwrap();
-    std::fs::remove_file(multi.join("jl1.txt")).unwrap();
     h.client.res.update_packages();
     let _ = load_game(&mut h.client, &save);
     assert_eq!(words.borrow().as_deref(), Some("sentry"));
