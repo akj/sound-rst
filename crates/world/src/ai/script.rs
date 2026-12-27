@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::defs::{FileLine, Problem};
+use crate::defs::{FileLine, Problem, quoted};
 use crate::nofloat::py_int;
 use crate::rules::{Rules, TypeId};
 
@@ -116,7 +116,7 @@ impl Script {
                 let line = lines.get(i).map_or("", |l| l.trim());
                 for mistake in mistakes {
                     let place = places.get(i).cloned().unwrap_or_default();
-                    let what = format!("in {name}, \"{line}\": {mistake}");
+                    let what = format!("in {name}, {}: {mistake}", quoted(line));
                     warnings.push(Problem::new(place, what));
                 }
                 step
@@ -153,9 +153,9 @@ impl Script {
                             let t = unit(name);
                             if t.is_none() {
                                 let what = format!(
-                                    "in {}, \"{}\": get: unknown unit: '{name}'",
+                                    "in {}, {}: get: unknown unit: '{name}'",
                                     self.name,
-                                    line.trim()
+                                    quoted(line.trim())
                                 );
                                 warnings.push(Problem::new(place.clone(), what));
                             }

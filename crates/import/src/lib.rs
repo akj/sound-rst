@@ -398,6 +398,8 @@ fn rewrite(
 /// and the code without such a backslash. The last line of a text goes on
 /// nowhere, and keeps its backslash.
 fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> String {
+    // What the game takes for a blank as it joins lines.
+    let is_blank = |c: char| c == ' ' || c == '\t';
     let mut out = String::with_capacity(text.len());
     let mut continues = false;
     let mut lines = text.split('\n').enumerate().peekable();
@@ -409,12 +411,12 @@ fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> S
             Some(at) => whole.split_at(at),
             None => (whole, ""),
         };
-        if code.trim().is_empty() {
+        if code.chars().all(is_blank) {
             // A comment or a blank line does not end a continued line.
             out.push_str(whole);
             continue;
         }
-        let goes_on = code.trim_end().strip_suffix('\\');
+        let goes_on = code.trim_end_matches(is_blank).strip_suffix('\\');
         let goes_on = goes_on.filter(|_| lines.peek().is_some());
         let (code, end) = code.split_at(goes_on.map_or(code.len(), str::len));
         out.push_str(&line(i.saturating_add(1), continues, code));

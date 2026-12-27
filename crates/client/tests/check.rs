@@ -347,3 +347,49 @@ fn the_mistakes_of_a_file_are_told_together_and_a_hundred_of_them() {
         ]
     );
 }
+
+/// The words of a campaign are read again for each mission with files of its
+/// own, and each mission can have the same mistake as another.
+#[test]
+fn the_files_of_a_campaign_and_of_each_mission_count_once() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let saga = dir.path().join("saga");
+    let gets = format!("def easy\nget {}typo_a typo_b\n", "footman ".repeat(125));
+    write(
+        &saga,
+        &[("text/en.txt", &"oops\n".repeat(102)), ("ai.txt", &gets)],
+    );
+    for mission in ["0.zip", "1.zip"] {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(saga.join(mission)).unwrap());
+        let map = format!("{MAP}player 10 10 a1 peasant\n");
+        for (name, text) in [
+            ("map.txt", map.as_str()),
+            ("rules.txt", "def footman\nhp_max x\n"),
+        ] {
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(text.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let answer = check(saga.to_str().unwrap());
+    let lines: Vec<&str> = answer.lines().collect();
+    assert_eq!(lines[0], "the campaign saga: 106 mistakes.");
+    assert_eq!(lines[101], "saga/text/en.txt: 2 more mistakes");
+    let quoted = format!("get {}", "footman ".repeat(24));
+    assert_eq!(
+        lines[102..],
+        [
+            format!(
+                "saga/ai.txt, line 2: in easy, \"{quoted}foot...\": get: unknown unit: 'typo_a'"
+            ),
+            format!(
+                "saga/ai.txt, line 2: in easy, \"{quoted}foot...\": get: unknown unit: 'typo_b'"
+            ),
+            "saga/0/rules.txt, line 2: error in footman.hp_max: x is not a number".to_owned(),
+            "saga/1/rules.txt, line 2: error in footman.hp_max: x is not a number".to_owned(),
+            "Correct the rules, then check again. Not built until then: saga/0, saga/1".to_owned(),
+        ]
+    );
+}

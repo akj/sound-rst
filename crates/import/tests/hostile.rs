@@ -91,7 +91,16 @@ fn the_numbers_of_a_title_that_goes_on_are_named_on_each_line() {
         // The backslash of the first line goes on without a word, and that
         // of the last line goes on nowhere.
         ("2.txt", b"\\\ntitle 67\\\n68\\"),
+        // The game takes no other blank for a blank line: the title ends.
+        (
+            "one/campaign.txt",
+            "title 67 \\\n\u{a0}\nmods 68\n".as_bytes(),
+        ),
     ]);
+    assert_eq!(
+        text(&files, "one/campaign.txt"),
+        "title 67 \\\n\u{a0}\nmods 68\n"
+    );
     assert_eq!(text(&files, "2.txt"), "\\\ntitle north\\\n68\\");
     assert_eq!(
         text(&files, "campaign.txt"),

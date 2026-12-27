@@ -11,7 +11,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 
 /// The largest rules, scripts or map text, all layers together, in bytes.
@@ -125,9 +125,18 @@ impl fmt::Display for Problem {
     }
 }
 
+/// A line of a file in a problem that says after it what is wrong: a long
+/// one is cut, so that this stays.
+pub fn quoted(line: &str) -> String {
+    match line.char_indices().nth(200) {
+        Some((end, _)) => format!("\"{}...\"", line.get(..end).unwrap_or_default()),
+        None => format!("\"{line}\""),
+    }
+}
+
 /// The problems of each file together, each once: those of its lines from
-/// top to bottom, [`MAX_PROBLEMS`] at most, then those of the file as a
-/// whole, then how many more there are. The files stay in the order in which
+/// top to bottom, then those of the file as a whole, [`MAX_PROBLEMS`] of
+/// each at most, then how many more there are. The files stay in the order in which
 /// they come.
 pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
     #[derive(Default)]
@@ -136,6 +145,7 @@ pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
         whole: Vec<Problem>,
         more: usize,
     }
+    let mut seen = HashSet::new();
     let mut names: Vec<String> = Vec::new();
     let mut files: BTreeMap<String, OfAFile> = BTreeMap::new();
     for problem in problems {
@@ -144,16 +154,13 @@ pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
             names.push(name.clone());
         }
         let file = files.entry(name.clone()).or_default();
-        let same = match (&problem.what, problem.at.line) {
+        match (&problem.what, problem.at.line) {
             (What::More(n), _) => {
                 file.more = file.more.saturating_add(*n);
-                continue;
             }
-            (What::Mistake(_), Some(line)) => file.lines.entry(line).or_default(),
-            (What::Mistake(_), None) => &mut file.whole,
-        };
-        if !same.contains(&problem) {
-            same.push(problem);
+            (What::Mistake(_), _) if !seen.insert(problem.clone()) => {}
+            (What::Mistake(_), Some(line)) => file.lines.entry(line).or_default().push(problem),
+            (What::Mistake(_), None) => file.whole.push(problem),
         }
     }
     let mut all = Vec::new();
@@ -161,8 +168,10 @@ pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
         let file = files.remove(&name).unwrap_or_default();
         let mut lines = file.lines.into_values().flatten();
         all.extend(lines.by_ref().take(MAX_PROBLEMS));
-        all.extend(file.whole);
+        let mut whole = file.whole.into_iter();
+        all.extend(whole.by_ref().take(MAX_PROBLEMS));
         let more = file.more.saturating_add(lines.count());
+        let more = more.saturating_add(whole.count());
         if more > 0 {
             all.push(Problem {
                 at: FileLine::whole(name),
@@ -193,11 +202,14 @@ impl<'a> FileProblems<'a> {
         }
     }
 
-    /// Adds a problem of a line. `what` says it, only if it is kept.
+    /// Adds a problem of a line, once. `what` says it, only if it can be
+    /// kept.
     pub fn add(&mut self, line: usize, what: impl FnOnce() -> String) {
         if self.problems.len() < MAX_PROBLEMS {
-            let at = FileLine::new(self.file, line);
-            self.problems.push(Problem::new(at, what()));
+            let problem = Problem::new(FileLine::new(self.file, line), what());
+            if !self.problems.contains(&problem) {
+                self.problems.push(problem);
+            }
         } else {
             self.more = self.more.saturating_add(1);
         }
@@ -492,6 +504,8 @@ pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLin
             lines.replaced.push((earlier, what));
         }
     }
+    // Told from top to bottom.
+    lines.replaced.sort();
     Ok(lines)
 }
 

@@ -122,8 +122,8 @@ pub fn check_with(
             format!("the {kind} {}", p.name)
         }
         Target::Campaign(c) => {
-            let text = c.resources.read_text("campaign.txt").unwrap_or_default();
-            in_the_menus = title_words(&res, &text);
+            let file = c.resources.text_file("campaign.txt");
+            in_the_menus = title_words(&res, file.as_ref().map_or("", |f| &f.text));
             if let Some(needed) = &c.mods {
                 let mut below = Below::default();
                 for name in names(needed) {
@@ -141,19 +141,19 @@ pub fn check_with(
     }
 
     // What is wrong without the package is not its mistake.
-    let below = mistakes_of_layers(&mut res);
-    let below: HashSet<Problem> = below.into_iter().collect();
+    let mut known = HashSet::new();
+    mistakes_of_layers(&mut res, &mut known);
     // Which maps wait for rules without a mistake.
     let mut not_built = Vec::new();
     match &target {
         Target::Mod(p) => {
             res.set_top(Some(p.clone()));
-            mistakes.extend(mistakes_of_layers(&mut res));
+            mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
         }
         Target::Campaign(c) => {
             res.set_campaign(Some(c));
-            mistakes.extend(mistakes_of_layers(&mut res));
+            mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, &c.resources));
             let file = format!("{}/campaign.txt", c.name);
             mistakes.extend(recordings_in_the_title(&res, &file, &in_the_menus));
@@ -169,14 +169,13 @@ pub fn check_with(
             }
             for chapter in &c.chapters {
                 if let Chapter::Mission { map, .. } = chapter {
-                    mistakes.extend(mistakes_of_map(&mut res, map, &mut not_built));
+                    mistakes.extend(mistakes_of_map(&mut res, map, &mut known, &mut not_built));
                 }
             }
         }
-        Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut not_built)),
+        Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built)),
     }
 
-    mistakes.retain(|m| !below.contains(m));
     let mistakes = by_file(mistakes);
     let count = mistakes.iter().map(Problem::count).sum();
     let mut text = match count {
@@ -308,9 +307,10 @@ fn open(path: &Path) -> Result<Target, String> {
     Err("it holds no file that the game reads".to_owned())
 }
 
-/// Every mistake in the files of the layers: the phrases, the style and the
-/// keys in every language, the help, the rules and the computer players.
-fn mistakes_of_layers(res: &mut Resources) -> Vec<Problem> {
+/// Every mistake in the files of the layers that is not `known` yet: the
+/// phrases, the style and the keys in every language, the help, the rules
+/// and the computer players.
+fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<Problem> {
     let mut mistakes = Vec::new();
     for language in res.available_languages() {
         for file in res.files_of_language(&language) {
@@ -339,9 +339,8 @@ fn mistakes_of_layers(res: &mut Resources) -> Vec<Problem> {
             mistakes.extend(ai.warnings);
         }
     }
-    // A file that counts in each language is read for each.
-    let mut seen = HashSet::new();
-    mistakes.retain(|m| seen.insert(m.clone()));
+    // A file is read again in each language, and for each map over it.
+    mistakes.retain(|m| known.insert(m.clone()));
     mistakes
 }
 
@@ -443,7 +442,12 @@ fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<Problem> {
 /// Every mistake in a map and in the files it has of its own. It is built
 /// from them as a game builds it, with a player at every start. If its rules
 /// have a mistake, it goes to `not_built`.
-fn mistakes_of_map(res: &mut Resources, map: &Map, not_built: &mut Vec<String>) -> Vec<Problem> {
+fn mistakes_of_map(
+    res: &mut Resources,
+    map: &Map,
+    known: &mut HashSet<Problem>,
+    not_built: &mut Vec<String>,
+) -> Vec<Problem> {
     let name = &map.name;
     // A mission is called by its number in the campaign.
     let mut map = map.clone();
@@ -464,12 +468,14 @@ fn mistakes_of_map(res: &mut Resources, map: &Map, not_built: &mut Vec<String>) 
     if let Some(package) = &map.resources {
         // A game calls every map `map`, so that players of a game have the
         // same rules.
-        for mut mistake in mistakes_of_layers(res) {
+        for mut mistake in mistakes_of_layers(res, known) {
             if let Some(rest) = mistake.at.file.strip_prefix("map/") {
                 mistake.at.file = format!("{name}/{rest}");
             }
             mistakes.push(mistake);
         }
+        // The next map can have the same.
+        known.retain(|m| !m.at.file.starts_with("map/"));
         mistakes.extend(mistakes_of_recordings(res, package));
     }
     match Rules::load(&[res.rules_text()]) {
