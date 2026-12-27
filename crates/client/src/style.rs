@@ -837,13 +837,13 @@ impl Style {
         let more = no_parent.len().saturating_sub(MAX_PROBLEMS);
         let told = no_parent.into_iter().take(MAX_PROBLEMS);
         let mut problems: Vec<Problem> = told.map(of_the_style).collect();
+        problems.extend(stopped.map(of_the_style));
         if more > 0 {
             problems.push(Problem {
                 at: FileLine::whole("style"),
                 what: What::More(more),
             });
         }
-        problems.extend(stopped.map(of_the_style));
         problems
     }
 

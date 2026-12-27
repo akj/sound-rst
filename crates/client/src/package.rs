@@ -68,7 +68,10 @@ pub fn read_keyword_file(
 ) -> (Keywords, Vec<Problem>) {
     let lines = match keyword_lines(&file.text, keywords) {
         Ok(lines) => lines,
-        Err(limit) => return (Keywords::new(), vec![file.problem(limit)]),
+        Err(limit) => {
+            let what = format!("{limit}; it is ignored");
+            return (Keywords::new(), vec![file.problem(what)]);
+        }
     };
     let what = format!("it does not start with {}", keywords.join(" or "));
     let others = lines.others.into_iter().filter(|line| *line > skip);
@@ -353,6 +356,10 @@ impl Package {
     /// The text of a file, decoded and with `\n` line ends, or `None` if it
     /// cannot be read.
     pub fn read_text(&self, name: &str) -> Option<String> {
+        // A folder can have the name of a text file.
+        if !self.isfile(name) {
+            return None;
+        }
         let bytes = self.open_binary(name).ok()?;
         Some(decode_text(&bytes))
     }
@@ -509,11 +516,8 @@ impl Package {
         (mods.map(str::to_owned).collect(), problems)
     }
 
-    /// The text file at `path`, named by this package. None for a folder.
+    /// The text file at `path`, named by this package.
     pub fn text_file(&self, path: &str) -> Option<TextFile> {
-        if !self.isfile(path) {
-            return None;
-        }
         Some(TextFile {
             text: self.read_text(path)?,
             path: format!("{}/{path}", self.name),

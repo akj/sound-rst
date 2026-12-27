@@ -10,10 +10,12 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use soundrts_world::defs::{FileLine, FileProblems, MAX_TEXT_BYTES, Problem, by_file, code_lines};
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_TEXT_BYTES, Problem, What, by_file, code_lines,
+};
 use soundrts_world::map::random_ways;
 use soundrts_world::msg::is_name;
 use soundrts_world::{
@@ -341,6 +343,18 @@ fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<
     }
     // A file is read again in each language, and for each map over it.
     mistakes.retain(|m| known.insert(m.clone()));
+    // One language can leave out what another tells: the most is the nearest.
+    let mut most: HashMap<String, usize> = HashMap::new();
+    for m in &mistakes {
+        if let What::More(n) = m.what {
+            let most = most.entry(m.at.file.clone()).or_default();
+            *most = n.max(*most);
+        }
+    }
+    mistakes.retain(|m| match m.what {
+        What::More(n) => most.get(&m.at.file) == Some(&n),
+        What::Mistake(_) => true,
+    });
     mistakes
 }
 
