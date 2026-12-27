@@ -136,21 +136,19 @@ pub fn check_with(
     let mut not_built = Vec::new();
     match &target {
         Target::Mod(p) => {
-            res.packages.lend(p.clone());
-            // On top of the others of its kind, as nothing else hides it.
-            let with_it = |others: &str| format!("{others},{}", p.name);
-            let read = if p.is_a_soundpack() {
-                res.set_soundpacks(&with_it(&res.soundpacks));
-                &res.soundpacks
-            } else {
-                res.set_mods(&with_it(&res.mods));
-                &res.mods
-            };
-            if !read.split(',').any(|m| m == p.name) {
+            if p.name.is_empty() || p.name.contains(',') || p.name.trim() != p.name {
                 return Err(format!(
                     "{:?} cannot be the name of a mod: it has a comma, or a blank at an end",
                     p.name
                 ));
+            }
+            res.packages.lend(p.clone());
+            // On top of the others of its kind, as nothing else hides it.
+            let with_it = |others: &str| format!("{others},{}", p.name);
+            if p.is_a_soundpack() {
+                res.set_soundpacks(&with_it(&res.soundpacks));
+            } else {
+                res.set_mods(&with_it(&res.mods));
             }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
@@ -314,7 +312,7 @@ impl Below {
             return self.missing.push(what);
         };
         self.add_required(res, &package);
-        self.mods.push(name.to_owned());
+        self.mods.push(package.name);
     }
 
     /// Adds the mods that `package` needs. One that names itself needs

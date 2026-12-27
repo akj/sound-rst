@@ -1546,7 +1546,7 @@ fn a_mod_that_is_named_many_times_is_read_once() {
     std::fs::create_dir_all(&lands).unwrap();
     std::fs::write(
         lands.join("mod.txt"),
-        format!("mods {}", "lands,".repeat(16_000)),
+        format!("mods {}", "lands,gone,Lands,".repeat(15_000)),
     )
     .unwrap();
     let config = Default::default();
@@ -1555,4 +1555,14 @@ fn a_mod_that_is_named_many_times_is_read_once() {
     h.client.res.set_mods(&"lands,".repeat(16_000));
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     assert_eq!(h.client.res.loaded_mod_names(), ["lands"]);
+    let saga = lands.join("single/saga");
+    std::fs::create_dir_all(&saga).unwrap();
+    std::fs::write(saga.join("mods.txt"), "lands,".repeat(50_000)).unwrap();
+    let saga = h.client.res.campaign(Some("lands"), "saga").unwrap();
+    assert_eq!(saga.mods, None);
+    let problems: Vec<String> = saga.problems.iter().map(|p| p.to_string()).collect();
+    assert_eq!(
+        problems,
+        ["lands/single/saga/mods.txt: 300000 bytes, more than 262144; it is ignored"]
+    );
 }

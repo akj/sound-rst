@@ -153,6 +153,22 @@ pub fn maps_of(package: &Package) -> (Vec<Map>, Vec<Problem>) {
     (maps, problems)
 }
 
+/// The mods found by name, as layers are added. To find one reads its files,
+/// and a list can repeat a name many times, so each name is asked for once.
+#[derive(Default)]
+struct FoundMods(HashMap<String, Option<Rc<Package>>>);
+
+impl FoundMods {
+    fn find(&mut self, packages: &PackageStack, name: &str) -> Option<Rc<Package>> {
+        if let Some(found) = self.0.get(name) {
+            return found.clone();
+        }
+        let found = packages.find_mod(name).map(Rc::new);
+        self.0.insert(name.to_owned(), found.clone());
+        found
+    }
+}
+
 /// Called with the new mods and soundpacks whenever the layers change.
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
@@ -328,19 +344,22 @@ impl Resources {
         self.layers.languages()
     }
 
-    fn add_layer(&self, m: Package, added: &mut Vec<String>, layers: &mut Vec<Layer>) {
+    fn add_layer(
+        &self,
+        m: &Package,
+        found: &mut FoundMods,
+        added: &mut Vec<String>,
+        layers: &mut Vec<Layer>,
+    ) {
         added.push(m.name.clone());
         for required in &m.required_mods {
-            // The name comes first: a list can repeat it many times, and to
-            // find a mod reads its files. Windows finds one by other capitals.
-            if !added.contains(required)
-                && let Some(r) = self.packages.find_mod(required)
+            if let Some(r) = found.find(&self.packages, required)
                 && !added.contains(&r.name)
             {
-                self.add_layer(r, added, layers);
+                self.add_layer(&r, found, added, layers);
             }
         }
-        layers.push(Layer::Mod(m));
+        layers.push(Layer::Mod(m.clone()));
     }
 
     /// Adds the existing mods of the list as layers; returns the list of
@@ -348,18 +367,18 @@ impl Resources {
     fn add_layers(&self, mods: &str, whole: bool, layers: &mut Vec<Layer>) -> String {
         let mut actual = Vec::new();
         let mut added = Vec::new();
-        // To find a mod reads its files, and a list can repeat a name.
-        let mut asked = HashSet::new();
+        let mut found = FoundMods::default();
+        let mut named = HashSet::new();
         for name in mods.split(',').map(str::trim) {
-            if name.is_empty() || !asked.insert(name) {
+            if name.is_empty() || !named.insert(name) {
                 continue;
             }
-            if let Some(m) = self.packages.find_mod(name) {
+            if let Some(m) = found.find(&self.packages, name) {
                 // Another can need it, and it is a layer once.
                 if whole {
-                    layers.push(Layer::Mod(m));
+                    layers.push(Layer::Mod(Package::clone(&m)));
                 } else if !added.contains(&m.name) {
-                    self.add_layer(m, &mut added, layers);
+                    self.add_layer(&m, &mut found, &mut added, layers);
                 }
                 actual.push(name.to_owned());
             }

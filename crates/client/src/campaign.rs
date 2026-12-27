@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use soundrts_world::Skill;
-use soundrts_world::defs::{FileLine, Problem};
+use soundrts_world::defs::{FileLine, Problem, check_size};
 use soundrts_world::msg::{Msg, MsgPart, Phrase, comma, msg, nb2msg};
 
 use crate::client::Client;
@@ -132,7 +132,16 @@ impl Campaign {
         let title = title.unwrap_or_else(|| vec![MsgPart::literal(name.as_str())]);
         // `mods.txt` is no file of lines: it holds the names, separated by
         // commas.
-        let mods = resources.text_file("mods.txt").map(|file| file.text);
+        let mods =
+            resources
+                .text_file("mods.txt")
+                .and_then(|file| match check_size(file.text.len()) {
+                    Ok(()) => Some(file.text),
+                    Err(limit) => {
+                        problems.push(file.problem(format!("{limit}; it is ignored")));
+                        None
+                    }
+                });
         let mods = mods.or_else(|| lines.get("mods").map(|(_, mods)| mods.clone()));
         let mut campaign = Campaign {
             name,
