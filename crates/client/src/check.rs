@@ -155,10 +155,9 @@ pub fn check_with(
             mistakes.extend(known.new_of(vec![res.mistakes_of_help(p)]));
             mistakes.extend(mistakes_of_recordings(&res, p));
             let mod_is_right = base_is_right(&res).is_ok();
-            for file in p
-                .subpackage("single")
-                .map_or_else(Vec::new, |s| s.filenames())
-            {
+            let single = p.subpackage("single");
+            let files = single.map_or_else(Vec::new, |s| s.filenames());
+            for file in files.iter().filter(|f| !f.starts_with('.')) {
                 let at = FileLine::whole(format!("{}/single/{file}", p.name));
                 let what = "the game does not read it: a campaign is a folder";
                 mistakes.push(Problem::new(at, what));
@@ -278,8 +277,10 @@ fn mistakes_of_campaign(
         }
     }
     for chapter in &c.chapters {
-        if let Chapter::Mission { map, .. } = chapter {
-            mistakes.extend(mistakes_of_map(res, map, known, not_built));
+        if let Chapter::Mission { map, number } = chapter {
+            let mut map = Map::clone(map);
+            map.name = format!("{}/{number}", c.resources.name);
+            mistakes.extend(mistakes_of_map(res, &map, known, not_built));
         }
     }
     res.restore(before);

@@ -141,7 +141,9 @@ pub fn maps_of(package: &Package) -> (Vec<Map>, Vec<Problem>) {
     };
     let mut maps = Vec::new();
     let mut problems = Vec::new();
-    for n in multi.filenames().into_iter().chain(multi.dirnames()) {
+    let names = multi.filenames().into_iter().chain(multi.dirnames());
+    // A system can leave hidden files in a folder.
+    for n in names.filter(|n| !n.starts_with('.')) {
         match multi.open_binary(&n).and_then(|b| Map::from_bytes(b, &n)) {
             Ok(m) => maps.push(m),
             Err(e) => {
@@ -944,8 +946,11 @@ impl Resources {
         );
         let mods = self.loaded_mods();
         if mods.iter().any(|m| m.isdir("multi")) {
-            for package in &mods {
-                text.push_str(&format!("\nmod {}", package.name));
+            // In any order: with each of them, no word is missing.
+            let mut names: Vec<&str> = mods.iter().map(|m| m.name.as_str()).collect();
+            names.sort_unstable();
+            for name in names {
+                text.push_str(&format!("\nmod {name}"));
             }
         }
         let hash = soundrts_protocol::MapHash::of(text.as_bytes());

@@ -617,5 +617,8 @@ fn a_mod_that_brings_maps_counts_when_players_meet_on_a_server() {
     let needs = h.user_dir.path().join("mods/isles/mod.txt");
     std::fs::write(needs, "mods words").unwrap();
     h.client.res.update_packages();
-    assert_ne!(h.client.res.content_hash(), isles);
+    let both = h.client.res.content_hash();
+    assert_ne!(both, isles);
+    h.client.res.set_mods("isles,words");
+    assert_eq!(h.client.res.content_hash(), both);
 }
