@@ -290,18 +290,17 @@ fn map_of(
         && let Some(crate::campaign::Chapter::Mission { map, .. }) = c.chapters.get(*chapter)
         && &map.definition == text
     {
-        return Some(Arc::new(map.clone()));
+        return Some(map.clone());
     }
-    if let Some(map) = cx
-        .res
-        .multiplayer_maps()
-        .into_iter()
-        .find(|m| &m.definition == text)
-    {
+    let (of_mod, name) = match &read.game {
+        Some(SavedGame::Training { map, of_mod }) => (of_mod.as_deref(), map.as_str()),
+        _ => (None, ""),
+    };
+    if let Some(map) = cx.res.map_of_a_save(of_mod, name, text) {
         return Some(map);
     }
     let name = match &read.game {
-        Some(SavedGame::Training { map }) => map.clone(),
+        Some(SavedGame::Training { map, .. }) => map.clone(),
         Some(SavedGame::Mission {
             campaign, chapter, ..
         }) => format!("{campaign}-{chapter}"),

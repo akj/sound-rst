@@ -22,7 +22,7 @@ use crate::session::{Session, SessionKind};
 #[derive(Clone, Debug)]
 pub enum Chapter {
     /// A game on a map.
-    Mission { number: usize, map: Map },
+    Mission { number: usize, map: Arc<Map> },
     /// Sounds and texts said in order, between missions.
     CutScene {
         number: usize,
@@ -234,7 +234,7 @@ impl Campaign {
                     map.name = format!("{}/{number}", self.name);
                     chapters.push(Chapter::Mission {
                         number: number as usize,
-                        map,
+                        map: map.into(),
                     });
                 }
             }
@@ -498,7 +498,7 @@ pub fn run_chapter(cx: &mut Client, campaign: &Rc<Campaign>, number: usize) -> R
         }
         Chapter::Mission { map, .. } => {
             let skill = campaign.skill(&cx.paths.campaigns_config());
-            let game = Session::mission(cx, Arc::new(map.clone()), campaign, number, skill);
+            let game = Session::mission(cx, map.clone(), campaign, number, skill);
             play_mission(cx, campaign, number, game)?;
         }
     }
@@ -557,7 +557,7 @@ pub fn resume_mission(
                 Some(Chapter::Mission { map, .. })
                     if map.definition == saved.record.setup().map =>
                 {
-                    Some(Arc::new(map.clone()))
+                    Some(map.clone())
                 }
                 _ => crate::saves::load::map_of(&saved),
             };

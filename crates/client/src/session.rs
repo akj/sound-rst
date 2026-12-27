@@ -79,6 +79,7 @@ impl Session {
         let save = SaveInfo {
             game: SavedGame::Training {
                 map: map.name.clone(),
+                of_mod: map.of_mod.clone(),
             },
             title: cx.res.map_title(&map),
             mods: Some(cx.res.loaded_mod_names()),

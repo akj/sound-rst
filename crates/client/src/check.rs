@@ -162,8 +162,10 @@ pub fn check_with(
             }
             let (maps, wrong) = maps_of(p);
             mistakes.extend(wrong);
-            for m in &maps {
-                mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built));
+            for mut m in maps {
+                // `isle.txt` and the folder `isle` have one name.
+                m.name = format!("{}/multi/{}", p.name, m.file_name);
+                mistakes.extend(mistakes_of_map(&mut res, &m, &mut known, &mut not_built));
             }
         }
         Target::Campaign(c) => {

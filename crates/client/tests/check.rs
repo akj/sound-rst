@@ -428,7 +428,7 @@ fn a_mod_is_checked_with_its_campaigns_and_maps() {
          lands/single/saga/campaign.txt, line 1: no_such names no phrase and no sound\n\
          map saga/1: unknown: dragon_rider (in \"player 10 10 a1 dragon_rider\")\n\
          lands/multi/bad.zip: couldn't load the map: invalid Zip archive: Could not find EOCD\n\
-         map isle: unknown: goblin (in \"player 10 10 a1 dragoon goblin\")\n"
+         map lands/multi/isle.txt: unknown: goblin (in \"player 10 10 a1 dragoon goblin\")\n"
     );
 }
 

@@ -50,7 +50,8 @@ fn save_game_in_the_game_menu_writes_a_save_and_the_game_goes_on() {
     assert_eq!(
         header.game,
         SavedGame::Training {
-            map: "jl1".to_owned()
+            map: "jl1".to_owned(),
+            of_mod: None,
         }
     );
     assert_eq!(said(&mut h, &header.title), "jl1 1");
@@ -153,6 +154,7 @@ fn header(title: Msg) -> SaveHeader {
         sim_version: SIM_VERSION,
         game: SavedGame::Training {
             map: "jl1".to_owned(),
+            of_mod: None,
         },
         title,
         mods: None,

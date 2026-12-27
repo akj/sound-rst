@@ -158,6 +158,7 @@ fn the_load_menu_lists_the_saves_newest_first_and_delete_asks_first() {
     let info = SaveInfo {
         game: SavedGame::Training {
             map: "jl1".to_owned(),
+            of_mod: None,
         },
         title: vec![MsgPart::literal("jl1")],
         mods: None,
@@ -295,7 +296,7 @@ fn a_mission_saved_loads_in_its_campaign_with_its_resources() {
         .expect("a mission");
     h.client.res.set_campaign(Some(&campaign));
     let skill = soundrts_world::Skill::NORMAL;
-    let mut session = Session::mission(&h.client, Arc::new(map), &campaign, number, skill);
+    let mut session = Session::mission(&h.client, map, &campaign, number, skill);
     let mut g = TestGame {
         game: session.start(&mut h.client).expect("started"),
         session: Some(session),
@@ -353,6 +354,7 @@ fn a_save_without_a_local_player_first_is_refused() {
     let info = SaveInfo {
         game: SavedGame::Training {
             map: "jl1".to_owned(),
+            of_mod: None,
         },
         title: vec![MsgPart::literal("jl1")],
         mods: None,

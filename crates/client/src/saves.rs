@@ -59,7 +59,11 @@ const EXTENSION: &str = "sav";
 #[serde(rename_all = "snake_case")]
 pub enum SavedGame {
     /// A training game on the multiplayer map of this name.
-    Training { map: String },
+    Training {
+        map: String,
+        #[serde(rename = "mod", default, skip_serializing_if = "Option::is_none")]
+        of_mod: Option<String>,
+    },
     /// A chapter of the campaign of this name, which the mod `of_mod`
     /// brings, if one does.
     Mission {
@@ -84,7 +88,7 @@ impl SavedGame {
     /// and the chapter's number, in characters any file system takes.
     fn file_stem(&self) -> String {
         let raw = match self {
-            SavedGame::Training { map } => map.clone(),
+            SavedGame::Training { map, .. } => map.clone(),
             SavedGame::Mission {
                 campaign, chapter, ..
             } => format!("{campaign}-{chapter}"),

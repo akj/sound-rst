@@ -123,12 +123,9 @@ pub fn load_game(cx: &mut Client, path: &Path) -> Result<(), Exit> {
 /// Plays a save to its end, with its mods on.
 fn play_saved(cx: &mut Client, saved: Saved) -> Result<(), Exit> {
     match saved.header.game.clone() {
-        SavedGame::Training { map } => {
-            let found = cx
-                .res
-                .multiplayer_maps()
-                .into_iter()
-                .find(|m| m.name == map && m.definition == saved.record.setup().map);
+        SavedGame::Training { map, of_mod } => {
+            let text = &saved.record.setup().map;
+            let found = cx.res.map_of_a_save(of_mod.as_deref(), &map, text);
             let Some(map) = found.or_else(|| map_of(&saved)) else {
                 return cannot_load(cx);
             };
@@ -179,7 +176,7 @@ fn cannot_load_msg() -> Msg {
 /// longer have it: the map's text, without its own sounds.
 pub fn map_of(saved: &Saved) -> Option<Arc<Map>> {
     let name = match &saved.header.game {
-        SavedGame::Training { map } => map.clone(),
+        SavedGame::Training { map, .. } => map.clone(),
         SavedGame::Mission {
             campaign, chapter, ..
         } => format!("{campaign}-{chapter}"),

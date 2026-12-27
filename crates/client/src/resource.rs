@@ -156,7 +156,7 @@ pub fn maps_of(package: &Package) -> (Vec<Map>, Vec<Problem>) {
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
 /// The mods, the campaign and the map of [`Resources::loaded`].
-pub struct Loaded(String, Option<Package>, Option<Layer>);
+pub struct Loaded(String, bool, Option<Package>, Option<Layer>);
 
 /// The resource stack.
 pub struct Resources {
@@ -173,6 +173,9 @@ pub struct Resources {
     previous_layers: Option<Layers>,
     /// The active mods, as a comma separated list of those that exist.
     pub mods: String,
+    /// `mods` are those of a save, which holds each one that was loaded: what
+    /// they need now is not added.
+    mods_of_a_save: bool,
     pub soundpacks: String,
     campaign: Option<Package>,
     /// The map's layer: [`Layer::Map`] or [`Layer::MapFromServer`].
@@ -235,6 +238,7 @@ impl Resources {
             params,
             log,
             on_change: None,
+            mods_of_a_save: false,
             multi_maps: None,
             room_titles: HashMap::new(),
             problems: Vec::new(),
@@ -290,6 +294,7 @@ impl Resources {
         self.packages = PackageStack::new(&self.package_paths);
         self.previous_layers = None;
         self.reload();
+        self.forget_multiplayer_maps();
     }
 
     pub fn available_mods(&self) -> Vec<String> {
@@ -339,7 +344,9 @@ impl Resources {
             }
             if let Some(m) = self.packages.find_mod(name) {
                 // Another can need it, and it is a layer once.
-                if !added.contains(&m.name) {
+                if self.mods_of_a_save && mods == self.mods {
+                    layers.push(Layer::Mod(m));
+                } else if !added.contains(&m.name) {
                     self.add_layer(m, &mut added, layers);
                 }
                 actual.push(name.to_owned());
@@ -452,8 +459,9 @@ impl Resources {
     }
 
     pub fn set_mods(&mut self, mods: &str) {
-        if mods != self.mods {
+        if mods != self.mods || self.mods_of_a_save {
             self.mods = mods.to_owned();
+            self.mods_of_a_save = false;
             self.reload();
         }
     }
@@ -604,8 +612,9 @@ impl Resources {
         let mut found: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
         for name in mods {
-            // The same name on Windows.
-            match installed.iter().find(|i| i.eq_ignore_ascii_case(name)) {
+            let same = installed.iter().find(|i| *i == name);
+            let on_windows = || installed.iter().find(|i| i.eq_ignore_ascii_case(name));
+            match same.or_else(on_windows) {
                 Some(i) if found.contains(&i.as_str()) => {}
                 Some(i) => found.push(i),
                 None => missing.push(name),
@@ -617,25 +626,33 @@ impl Resources {
                 "the save was made with mods that are not there: {missing}"
             ));
         }
-        self.set_mods(&found.join(","));
+        self.mods = found.join(",");
+        self.mods_of_a_save = true;
+        self.reload();
     }
 
     /// Loads a campaign, with its mods.
     pub fn enter_campaign(&mut self, campaign: &Campaign) {
         if let Some(mods) = &campaign.mods {
             self.mods = mods.clone();
+            self.mods_of_a_save = false;
         }
         self.set_campaign(Some(campaign));
     }
 
     /// The mods, the campaign and the map that are loaded.
     pub fn loaded(&self) -> Loaded {
-        Loaded(self.mods.clone(), self.campaign.clone(), self.map.clone())
+        Loaded(
+            self.mods.clone(),
+            self.mods_of_a_save,
+            self.campaign.clone(),
+            self.map.clone(),
+        )
     }
 
     /// Loads them again, if others are loaded since.
     pub fn restore(&mut self, loaded: Loaded) {
-        Loaded(self.mods, self.campaign, self.map) = loaded;
+        Loaded(self.mods, self.mods_of_a_save, self.campaign, self.map) = loaded;
         self.reload();
     }
 
@@ -730,10 +747,13 @@ impl Resources {
             .skip(1)
             .filter(|p| p.folder() != Some(self.downloaded.as_path()))
             .cloned()
-            .chain(self.loaded_mods())
-            .map(|p| (p, false));
-        let downloaded = Package::from_path(&self.downloaded).ok().map(|p| (p, true));
-        for (package, is_downloaded) in installed.chain(downloaded) {
+            .map(|p| (p, None, false));
+        let of_mods = self.loaded_mods().into_iter();
+        let of_mods = of_mods.map(|p| (p.clone(), Some(p.name), false));
+        let downloaded = Package::from_path(&self.downloaded)
+            .ok()
+            .map(|p| (p, None, true));
+        for (package, of_mod, is_downloaded) in installed.chain(of_mods).chain(downloaded) {
             let (of_the_package, wrong) = maps_of(&package);
             self.log.problems(&wrong);
             for mut m in of_the_package {
@@ -741,6 +761,7 @@ impl Resources {
                 m.title
                     .insert(0, soundrts_world::msg::Cue::CustomMap.into());
                 m.downloaded = is_downloaded;
+                m.of_mod = of_mod.clone();
                 maps.push(m);
             }
         }
@@ -785,6 +806,21 @@ impl Resources {
         }
         self.multi_maps = Some((self.mods.clone(), maps.clone()));
         maps
+    }
+
+    /// The map of this text that a game was saved on: the one with this name
+    /// that the mod `of_mod` brings, or that no mod brings, comes before
+    /// others.
+    pub fn map_of_a_save(
+        &mut self,
+        of_mod: Option<&str>,
+        name: &str,
+        text: &str,
+    ) -> Option<Arc<Map>> {
+        let maps = self.multiplayer_maps().into_iter();
+        let maps: Vec<_> = maps.filter(|m| m.definition == text).collect();
+        let is_it = |m: &&Arc<Map>| m.of_mod.as_deref() == of_mod && m.name == name;
+        maps.iter().find(is_it).or_else(|| maps.first()).cloned()
     }
 
     /// Forgets the multiplayer maps read before, so that the next call to

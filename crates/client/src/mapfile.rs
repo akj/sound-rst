@@ -38,6 +38,8 @@ pub struct Map {
     /// resources may add to the interface but not change it (see
     /// [`crate::resource::Resources::set_map`]).
     pub downloaded: bool,
+    /// The mod that brings it, if one does.
+    pub of_mod: Option<String>,
     /// The name with its extension (`.txt` or `.zip`) for a map file; just
     /// the name for a folder.
     pub file_name: String,
@@ -192,6 +194,7 @@ impl Map {
             downloaded: false,
             file_name: String::new(),
             bytes: None,
+            of_mod: None,
             hash: OnceLock::new(),
         }
     }

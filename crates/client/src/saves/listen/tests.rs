@@ -46,6 +46,7 @@ fn jl1() -> SaveInfo {
     SaveInfo {
         game: SavedGame::Training {
             map: "jl1".to_owned(),
+            of_mod: None,
         },
         title: vec![MsgPart::literal("jl1")],
         mods: None,
