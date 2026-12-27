@@ -51,6 +51,7 @@ Most features reach several of the places below. Before you call a change to the
 
 ## Verifying
 
+- In a new worktree, run `python3 scripts/share-dependencies.py` before the first build, so you do not compile the third-party crates again. Do not point two checkouts at one build folder with `CARGO_TARGET_DIR` or `build.build-dir`: Cargo can take the other checkout's programs for yours, run its tests, and report that they passed.
 - A new worktree has no `vendor/`. Run `cargo fetch-upstream` once. It fetches the original into `vendor/soundrts-upstream` and imports it into `vendor/game-data`, which the tests read. Run it again after a change to `crates/import/src/original_names.txt`: the game reads only data that its own table imported. The folder of the original holds no `.git` folder, because tools that clean up worktrees refuse to delete a nested Git repository. Do not clone the original into a checkout by hand.
 - Before you push, run what CI checks:
 

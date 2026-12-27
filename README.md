@@ -40,6 +40,8 @@ You need Windows with the MSVC build tools, [rustup](https://rustup.rs), and Git
    cargo run -p soundrts -- --root vendor/game-data
    ```
 
+In a new Git worktree, run `python3 scripts/share-dependencies.py` before step 1 (`python` on Windows). It needs Python 3.9 or later. It takes the third-party crates that your main checkout has compiled, most of them as hard links, so the worktree compiles only this repository's crates and the rest takes little space. It works when both have the same `Cargo.lock`, Rust version and build settings. What differs is compiled as usual.
+
 The game data stays outside this repository because the original does not state a license for it. `vendor/` is ignored by Git.
 
 To check what the game found on your machine without starting it, run the probe. The probe prints the data folder, the program's `data` folder, which holds the mods that come with the game, the settings folder, the language, the audio device, and the screen reader, and then exits. It does not speak or open a window.
@@ -567,6 +569,7 @@ The check speaks nothing and opens no window. It fetches the data into a tempora
 - `crates/listening-room` is the listening room.
 - `cargo fetch-upstream`, a program of `crates/import` with a short name in `.cargo/config.toml`, fetches the original game and imports it. `scripts/upstream-commit.txt` names its pinned commit, which the game also downloads and imports when it has no data.
 - `scripts/name-numbers.ps1` keeps `crates/import/src/original_names.txt`, which gives a name to each numbered phrase and sound of the original. It adds a row for a number that has none and keeps every name that the table has.
+- `scripts/share-dependencies.py` gives a new worktree the third-party crates that the main checkout has compiled.
 - `scripts/fetch-nvda-controller.ps1` fetches NVDA's controller client, for the `nvda_direct` setting.
 - `scripts/stage-release.ps1` gathers the files of the Windows download, `scripts/check-release.ps1` checks them, and `packaging/` holds the installer's script and the download's README.
 
