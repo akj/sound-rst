@@ -717,7 +717,8 @@ fn parse(files: &[TextFile], exists: &dyn Fn(&str) -> bool) -> (Objects, Vec<Pro
             && parents.len() > MAX_STYLE_PARENTS
         {
             problems.push(of_the_style(format!(
-                "{name} has more than {MAX_STYLE_PARENTS} parents; the others are ignored"
+                "{} has more than {MAX_STYLE_PARENTS} parents; the others are ignored",
+                start_of(name, 100)
             )));
             parents.truncate(MAX_STYLE_PARENTS);
         }
@@ -820,7 +821,8 @@ impl Style {
         for (name, attributes) in dict {
             if !self.dict.contains_key(&name) && self.dict.len() >= MAX_STYLE_OBJECTS {
                 problems.push(of_the_style(format!(
-                    "more than {MAX_STYLE_OBJECTS} objects; {name} ignored"
+                    "more than {MAX_STYLE_OBJECTS} objects; {} ignored",
+                    start_of(&name, 100)
                 )));
                 continue;
             }
@@ -875,7 +877,11 @@ impl Style {
                 for p in &parents {
                     let (Some(parent), Some(object)) = (self.dict.get(p), self.dict.get(&ko))
                     else {
-                        let what = format!("{ko}.is_a: {p} doesn't exist");
+                        let what = format!(
+                            "{}.is_a: {} doesn't exist",
+                            start_of(&ko, 100),
+                            start_of(p, 100)
+                        );
                         no_parent.insert(what);
                         continue;
                     };
