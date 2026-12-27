@@ -885,12 +885,16 @@ impl Resources {
             let of_mod = self.packages.find_mod(name);
             of_mod.map_or_else(|| name.clone(), |m| m.name)
         });
-        self.multiplayer_maps().into_iter().find(|m| {
-            m.of_mod == of_mod
-                && m.name == saved.map
-                && saved.file.as_ref().is_none_or(|file| *file == m.file_name)
-                && m.definition == text
-        })
+        let maps = self.multiplayer_maps().into_iter();
+        let is_it =
+            |m: &Arc<Map>| m.of_mod == of_mod && m.name == saved.map && m.definition == text;
+        let maps: Vec<Arc<Map>> = maps.filter(is_it).collect();
+        let is_the_file = |m: &&Arc<Map>| Some(&m.file_name) == saved.file.as_ref();
+        // It can be a folder now that was a zip file.
+        let first = maps.first()?;
+        let is_the_only_one = maps.iter().all(|m| m.file_name == first.file_name);
+        let other = (saved.file.is_none() || is_the_only_one).then_some(first);
+        maps.iter().find(is_the_file).or(other).cloned()
     }
 
     /// Forgets the multiplayer maps read before, so that the next call to

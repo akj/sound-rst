@@ -611,6 +611,13 @@ fn a_training_save_is_of_the_map_that_the_mod_brought() {
     }));
     let _ = load_game(&mut h.client, &save);
     assert_eq!(words.borrow().as_deref(), Some("sentry"));
+    // Under another file name, it is still the only one.
+    let multi = h.user_dir.path().join("mods/lands/multi");
+    std::fs::rename(multi.join("jl1"), multi.join("jl1.zip")).unwrap();
+    std::fs::remove_file(multi.join("jl1.txt")).unwrap();
+    h.client.res.update_packages();
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(words.borrow().as_deref(), Some("sentry"));
     // Without its map, it has the words of no other.
     std::fs::remove_dir_all(h.user_dir.path().join("mods/lands")).unwrap();
     h.client.res.update_packages();
