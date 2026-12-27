@@ -355,10 +355,16 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let saga = dir.path().join("saga");
+    // Each mission names the first word of the help.
+    let helps: String = (0..104).map(|n| format!("word_{n}\n")).collect();
     let gets = format!("def easy\nget {}typo_a typo_b\n", "footman ".repeat(125));
     write(
         &saga,
-        &[("text/en.txt", &"oops\n".repeat(102)), ("ai.txt", &gets)],
+        &[
+            ("text/fr.txt", &"oops\n".repeat(102)),
+            ("ai.txt", &gets),
+            ("ui/menu_help.txt", &helps),
+        ],
     );
     for mission in ["0.zip", "1.zip"] {
         let mut w = zip::ZipWriter::new(std::fs::File::create(saga.join(mission)).unwrap());
@@ -375,11 +381,12 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
     }
     let answer = check(saga.to_str().unwrap());
     let lines: Vec<&str> = answer.lines().collect();
-    assert_eq!(lines[0], "the campaign saga: 106 mistakes.");
-    assert_eq!(lines[101], "saga/text/en.txt: 2 more mistakes");
+    assert_eq!(lines[0], "the campaign saga: 210 mistakes.");
+    assert_eq!(lines[101], "saga/text/fr.txt: 2 more mistakes");
+    assert_eq!(lines[202], "saga/ui/menu_help.txt: 4 more mistakes");
     let quoted = format!("get {}", "footman ".repeat(24));
     assert_eq!(
-        lines[102..],
+        lines[203..],
         [
             format!(
                 "saga/ai.txt, line 2: in easy, \"{quoted}foot...\": get: unknown unit: 'typo_a'"

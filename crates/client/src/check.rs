@@ -342,8 +342,9 @@ fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<
         }
     }
     // A file is read again in each language, and for each map over it.
-    mistakes.retain(|m| known.insert(m.clone()));
-    // One language can leave out what another tells: the most is the nearest.
+    mistakes.retain(|m| matches!(m.what, What::More(_)) || known.insert(m.clone()));
+    // One language, or the words of a mission, can leave out what another
+    // tells. A file has one count: the most of the first time it is read.
     let mut most: HashMap<String, usize> = HashMap::new();
     for m in &mistakes {
         if let What::More(n) = m.what {
@@ -352,7 +353,13 @@ fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<
         }
     }
     mistakes.retain(|m| match m.what {
-        What::More(n) => most.get(&m.at.file) == Some(&n),
+        What::More(n) => {
+            let counted = Problem {
+                at: m.at.clone(),
+                what: What::More(0),
+            };
+            most.get(&m.at.file) == Some(&n) && known.insert(counted)
+        }
         What::Mistake(_) => true,
     });
     mistakes

@@ -138,8 +138,8 @@ pub fn start_of(text: &str, chars: usize) -> Cow<'_, str> {
 
 /// The problems of each file together, each once: those of its lines from
 /// top to bottom, then those of the file as a whole, [`MAX_PROBLEMS`] of
-/// each at most, then how many more there are. The files stay in the order in which
-/// they come.
+/// each at most, then how many more there are. The files stay in the order
+/// in which they come.
 pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
     #[derive(Default)]
     struct OfAFile {
@@ -488,8 +488,8 @@ pub struct KeywordLines {
 /// The lines of `keywords` in a text. A text of more than
 /// [`MAX_TEXT_BYTES`] has none, and is the error.
 ///
-/// Of the choices of a `#random_choice` of a map, only one is in a game: a
-/// line there replaces none, and none replaces it.
+/// Of the choices of a `#random_choice` of a map, only one is in a game, so
+/// `replaced` leaves out their lines, though the last line still counts.
 pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLines, String> {
     check_size(text.len())?;
     let mut lines = KeywordLines::default();

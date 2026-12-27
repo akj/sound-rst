@@ -249,7 +249,10 @@ impl Reader<'_, '_> {
             },
             Ok(noise) => noise,
             Err(e) => {
-                self.refuse(format!("problem with noise: {} ({e})", words.join(" ")));
+                self.refuse(format!(
+                    "problem with noise: {} ({e})",
+                    start_of(&words.join(" "), 200)
+                ));
                 Noise::Invalid(words.to_vec())
             }
         }
