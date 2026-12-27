@@ -70,8 +70,12 @@ pub struct GameSettings {
 /// The help message said last: those of the menus or of a game are said one
 /// after the other.
 struct Help {
+    /// Of the menus or of a game.
+    context: String,
+    /// The mods that were on: they can say other words for the same names.
+    mods: String,
     /// The messages it is one of.
-    table: Vec<Msg>,
+    table: Rc<[Msg]>,
     index: i64,
 }
 
@@ -167,7 +171,9 @@ impl Client {
             title_desktop.set_title(&app_title(mods, soundpacks));
         }));
         let help = Help {
-            table: Vec::new(),
+            context: String::new(),
+            mods: String::new(),
+            table: Rc::default(),
             index: -1,
         };
         Client {
@@ -300,9 +306,13 @@ impl Client {
         };
         let h = &mut self.help;
         // Other help starts from its first message.
-        if table != h.table {
-            h.index = -1;
-            h.table = table.to_vec();
+        if context != h.context || self.res.mods != h.mods || table != h.table {
+            *h = Help {
+                context: context.to_owned(),
+                mods: self.res.mods.clone(),
+                table: table.clone(),
+                index: -1,
+            };
         }
         if table.is_empty() {
             return Vec::new();

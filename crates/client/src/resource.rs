@@ -11,10 +11,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use soundrts_protocol::{MapHash, MapInfo};
-use soundrts_world::defs::{FileLine, FileProblems, MAX_TEXT_BYTES, Problem, code_lines};
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_TEXT_BYTES, Problem, code_lines_within_limits,
+};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
@@ -79,12 +82,22 @@ fn languages_read(language: &str) -> Vec<&str> {
     }
 }
 
-/// The lines of a help file, and the words that are left out: each word
-/// names a phrase or a sound, or is a count.
+/// The lines of a help file that say something, and the words that are left
+/// out: each word names a phrase or a sound, or is a count. A file over the
+/// limits has none.
 fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<Problem>) {
+    let code = match code_lines_within_limits(&file.text) {
+        Ok(code) => code,
+        Err(limit) => {
+            return (
+                Vec::new(),
+                vec![file.problem(format!("{limit}; it is ignored"))],
+            );
+        }
+    };
     let mut problems = FileProblems::of(&file.path);
     let mut lines = Vec::new();
-    for (number, line) in code_lines(&file.text) {
+    for (number, line) in code {
         let mut msg = Vec::new();
         for word in line.split_whitespace() {
             match MsgPart::named(word) {
@@ -95,7 +108,9 @@ fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<P
                 None => problems.add(number, format!("{word} is not a name or a count")),
             }
         }
-        lines.push(msg);
+        if !msg.is_empty() {
+            lines.push(msg);
+        }
     }
     (lines, problems.list())
 }
@@ -129,8 +144,8 @@ pub struct Resources {
     pub language: String,
     preferred_language: Option<String>,
     style: Style,
-    menu_help: Vec<Msg>,
-    game_help: Vec<Msg>,
+    menu_help: Rc<[Msg]>,
+    game_help: Rc<[Msg]>,
     sounds: Sounds,
     params: Arc<Parameters>,
     log: Log,
@@ -176,8 +191,8 @@ impl Resources {
             language: "en".to_owned(),
             preferred_language,
             style: Style::default(),
-            menu_help: Vec::new(),
-            game_help: Vec::new(),
+            menu_help: Rc::default(),
+            game_help: Rc::default(),
             sounds: Sounds::new(empty),
             params,
             log,
@@ -201,13 +216,13 @@ impl Resources {
     }
 
     /// The messages of `ui/menu_help.txt`.
-    pub fn menu_help(&self) -> &[Msg] {
-        &self.menu_help
+    pub fn menu_help(&self) -> Rc<[Msg]> {
+        self.menu_help.clone()
     }
 
     /// The messages of `ui/game_help.txt`.
-    pub fn game_help(&self) -> &[Msg] {
-        &self.game_help
+    pub fn game_help(&self) -> Rc<[Msg]> {
+        self.game_help.clone()
     }
 
     /// What is wrong with the files of the style, the help, the phrases and
@@ -362,7 +377,7 @@ impl Resources {
             let file = self.layers.interface(file, language).pop();
             let read = file.map(|file| read_help(&file, &|name| cache.has(name)));
             let (lines, wrong) = read.unwrap_or_default();
-            *table = lines;
+            *table = lines.into();
             problems.extend(wrong);
         }
         let (ignored_sounds, wrong) = cache.add_downloaded(&phrases.add_only, &sounds.add_only);

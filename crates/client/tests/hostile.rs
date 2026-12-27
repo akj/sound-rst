@@ -1510,3 +1510,29 @@ fn a_damaged_recording_that_a_message_repeats_is_opened_once() {
     h.client.voice.previous();
     assert_eq!(failures(&h), 2);
 }
+
+/// Each line of a help file takes many times its size once it is read.
+#[test]
+fn a_help_file_over_the_limit_is_ignored() {
+    let user = tempfile::tempdir().unwrap();
+    let ui = user.path().join("mods/lands/ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::write(ui.join("menu_help.txt"), "1\n".repeat(1 << 20)).unwrap();
+    let config = soundrts::config::Config {
+        mods: "lands".to_owned(),
+        ..Default::default()
+    };
+    let h = Harness::with_player_folder("en", Script::new(), config, user);
+    assert!(h.client.res.menu_help().is_empty());
+    let problems: Vec<String> = h
+        .client
+        .res
+        .problems()
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(
+        problems,
+        ["lands/ui/menu_help.txt: 2097152 bytes, more than 262144; it is ignored"]
+    );
+}

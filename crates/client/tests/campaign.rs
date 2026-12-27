@@ -241,7 +241,7 @@ fn with_a_mod(script: Script) -> Harness {
     let user = tempfile::tempdir().unwrap();
     for (name, text) in [
         ("mods/lands/rules.txt", "def footman\nhp_max 1\n"),
-        ("mods/lands/ui/menu_help.txt", "my_help no_such\n"),
+        ("mods/lands/ui/menu_help.txt", "no_such\nmy_help no_such\n"),
         ("mods/lands/text/en.txt", "my_help = the lands have a sea\n"),
         ("single/saga/mods.txt", ""),
         ("single/saga/0.txt", "title chapter\n"),
@@ -315,4 +315,37 @@ fn a_map_from_a_server_adds_no_word_to_the_help() {
     let message = h.client.help_msg("menu", 1);
     h.client.voice.item(&message);
     assert_eq!(h.said_since(0), ["the lands have a sea"]);
+}
+
+/// The same names in the help can have other words in a mod, and the menus
+/// and a game can have the same help.
+#[test]
+fn the_help_starts_again_in_a_game_and_with_other_mods() {
+    let user = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("mods/lands/ui/menu_help.txt", "footman\nknight\n"),
+        ("mods/lands/ui/game_help.txt", "footman\nknight\n"),
+        ("mods/seas/ui/menu_help.txt", "footman\nknight\n"),
+        ("mods/seas/text/en.txt", "footman = sailor\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let mut help = |mods: &str, context: &str| {
+        h.client.res.set_mods(mods);
+        let message = h.client.help_msg(context, 1);
+        h.client.voice.item(&message);
+    };
+    help("lands", "menu");
+    help("lands", "game");
+    help("lands", "menu");
+    help("seas", "menu");
+    help("seas", "menu");
+    assert_eq!(
+        h.said_since(0),
+        ["footman", "footman", "footman", "sailor", "knight"]
+    );
 }
