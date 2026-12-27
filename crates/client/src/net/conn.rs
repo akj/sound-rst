@@ -500,6 +500,11 @@ fn start(dialer: Dialer) -> Opening {
     let timeout = dialer.timeout;
     let address = dialer.address.clone();
     let closing = take_closing(|a| *a == address);
+    let first_closes = if closing.is_empty() {
+        Duration::ZERO
+    } else {
+        CLOSE_TIMEOUT
+    };
     let (events_tx, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
     let (out_tx, out_rx) = tokio_mpsc::channel(OUT_QUEUE);
     let (connected_tx, connected_rx) = mpsc::channel();
@@ -530,7 +535,7 @@ fn start(dialer: Dialer) -> Opening {
         connected: connected_rx,
         // The thread gives up on its own at the timeout; the margin covers
         // a slow thread start.
-        deadline: Instant::now() + timeout + Duration::from_secs(1),
+        deadline: Instant::now() + first_closes + timeout + Duration::from_secs(1),
     })
 }
 
@@ -803,8 +808,9 @@ where
     };
     let hello = Message::Text(dialer.hello.to_json().into());
     let said = tokio::select! {
-        s = tokio::time::timeout(timeout, ws.send(hello)) => s,
+        biased;
         _ = events.closed() => return,
+        s = tokio::time::timeout(timeout, ws.send(hello)) => s,
     };
     match said {
         Ok(Ok(())) => {}
