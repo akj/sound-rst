@@ -88,7 +88,11 @@ fn the_numbers_of_a_title_that_goes_on_are_named_on_each_line() {
     let (files, _) = imported(&[
         ("campaign.txt", b"title 67 \\\n68\\ ; south\n67\nmods 68\n"),
         ("1.txt", b"title 67\\\n68\nnb_players_min 2\n"),
+        // The backslash of the first line goes on without a word, and that
+        // of the last line goes on nowhere.
+        ("2.txt", b"\\\ntitle 67\\\n68\\"),
     ]);
+    assert_eq!(text(&files, "2.txt"), "\\\ntitle north\\\n68\\");
     assert_eq!(
         text(&files, "campaign.txt"),
         "title north \\\nsouth\\ ; south\nnorth\nmods 68\n"

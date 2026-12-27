@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use soundrts_protocol::{MapHash, MapInfo};
-use soundrts_world::defs::{FileProblems, Problem};
+use soundrts_world::defs::{FileLine, FileProblems, Problem};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
@@ -322,20 +322,20 @@ impl Resources {
             .style
             .add_downloaded(&style.add_only, &|name| cache.has(name));
         problems.extend(wrong);
-        self.log.problems(&problems);
-        self.problems = problems;
         if ignored_style > 0 || ignored_sounds > 0 {
             let layer = self.map.as_ref().map_or("", Layer::describe);
             let map = self.map.as_ref().and_then(Layer::package);
             let map = map.map_or("", |m| m.name.as_str());
-            self.log.warning(format!(
-                "{layer} {map}: ignored {ignored_style} style attributes and {ignored_sounds} phrases or sounds the game already has"
-            ));
+            let what = format!(
+                "it is {layer}: {ignored_style} style attributes and {ignored_sounds} phrases or sounds that the game already has are ignored"
+            );
+            problems.push(Problem::new(FileLine::whole(map), what));
         }
         for (layer, file) in self.layers.refused(language) {
-            self.log
-                .warning(format!("{}: {} ignored", layer.describe(), file.path));
+            problems.push(file.problem(format!("it is ignored: it is of {}", layer.describe())));
         }
+        self.log.problems(&problems);
+        self.problems = problems;
         self.sounds.replace(cache);
         self.room_titles.clear();
     }

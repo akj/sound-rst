@@ -33,7 +33,7 @@ pub const MAX_LINE_BYTES: usize = 4096;
 pub const MAX_NUMBER: i64 = i32::MAX as i64;
 
 /// Where something is in the files: a line, or a file as a whole.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FileLine {
     /// The file's name, with its layer: `orc/rules.txt`. Empty if it has
     /// none.
@@ -73,10 +73,18 @@ impl fmt::Display for FileLine {
 /// What is wrong with a file that a person wrote. A reader of a file gives
 /// what it read and its problems, and its caller refuses the file, logs the
 /// problems or prints them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Problem {
     pub at: FileLine,
-    pub what: String,
+    pub what: What,
+}
+
+/// What a [`Problem`] is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Mistake(String),
+    /// So many more mistakes of the file, which are not told.
+    More(usize),
 }
 
 /// The most characters of what is wrong: it can quote a name or a line, and
@@ -90,7 +98,16 @@ impl Problem {
             what.truncate(end);
             what.shrink_to_fit();
         }
+        let what = What::Mistake(what);
         Problem { at, what }
+    }
+
+    /// How many mistakes it tells of.
+    pub fn count(&self) -> usize {
+        match self.what {
+            What::Mistake(_) => 1,
+            What::More(n) => n,
+        }
     }
 }
 
@@ -100,8 +117,60 @@ impl fmt::Display for Problem {
         if self.at != FileLine::default() {
             write!(f, "{}: ", self.at)?;
         }
-        f.write_str(&self.what)
+        match &self.what {
+            What::Mistake(what) => f.write_str(what),
+            What::More(1) => f.write_str("1 more mistake"),
+            What::More(n) => write!(f, "{n} more mistakes"),
+        }
     }
+}
+
+/// The problems of each file together, each once: those of its lines from
+/// top to bottom, [`MAX_PROBLEMS`] at most, then those of the file as a
+/// whole, then how many more there are. The files stay in the order in which
+/// they come.
+pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
+    #[derive(Default)]
+    struct OfAFile {
+        lines: BTreeMap<usize, Vec<Problem>>,
+        whole: Vec<Problem>,
+        more: usize,
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut files: BTreeMap<String, OfAFile> = BTreeMap::new();
+    for problem in problems {
+        let name = &problem.at.file;
+        if !files.contains_key(name) {
+            names.push(name.clone());
+        }
+        let file = files.entry(name.clone()).or_default();
+        let same = match (&problem.what, problem.at.line) {
+            (What::More(n), _) => {
+                file.more = file.more.saturating_add(*n);
+                continue;
+            }
+            (What::Mistake(_), Some(line)) => file.lines.entry(line).or_default(),
+            (What::Mistake(_), None) => &mut file.whole,
+        };
+        if !same.contains(&problem) {
+            same.push(problem);
+        }
+    }
+    let mut all = Vec::new();
+    for name in names {
+        let file = files.remove(&name).unwrap_or_default();
+        let mut lines = file.lines.into_values().flatten();
+        all.extend(lines.by_ref().take(MAX_PROBLEMS));
+        all.extend(file.whole);
+        let more = file.more.saturating_add(lines.count());
+        if more > 0 {
+            all.push(Problem {
+                at: FileLine::whole(name),
+                what: What::More(more),
+            });
+        }
+    }
+    all
 }
 
 /// The most problems that a reader gives of one file. A file can have a bad
@@ -137,12 +206,10 @@ impl<'a> FileProblems<'a> {
     /// The first [`MAX_PROBLEMS`], then how many more there are.
     pub fn list(mut self) -> Vec<Problem> {
         if self.more > 0 {
-            let what = match self.more {
-                1 => "1 more mistake".to_owned(),
-                n => format!("{n} more mistakes"),
-            };
-            self.problems
-                .push(Problem::new(FileLine::whole(self.file), what));
+            self.problems.push(Problem {
+                at: FileLine::whole(self.file),
+                what: What::More(self.more),
+            });
         }
         self.problems
     }
@@ -395,18 +462,32 @@ pub struct KeywordLines {
 
 /// The lines of `keywords` in a text. A text of more than
 /// [`MAX_TEXT_BYTES`] has none, and is the error.
+///
+/// Of the choices of a `#random_choice` of a map, only one is in a game: a
+/// line there replaces none, and none replaces it.
 pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLines, String> {
     check_size(text.len())?;
     let mut lines = KeywordLines::default();
+    let mut in_a_choice = false;
+    let mut always: BTreeMap<&str, usize> = BTreeMap::new();
     for (number, line) in code_lines(text) {
         let line = line.trim();
+        match line {
+            "#random_choice" => in_a_choice = true,
+            "#end_random_choice" => in_a_choice = false,
+            _ => {}
+        }
         let (first, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let Some(&keyword) = keywords.iter().find(|k| **k == first) else {
             lines.others.push(number);
             continue;
         };
         let value = value.trim_start().to_owned();
-        if let Some((earlier, _)) = lines.last.insert(keyword, (number, value)) {
+        lines.last.insert(keyword, (number, value));
+        if in_a_choice {
+            continue;
+        }
+        if let Some(earlier) = always.insert(keyword, number) {
             let what = format!("the {keyword} line below, line {number}, replaces it");
             lines.replaced.push((earlier, what));
         }

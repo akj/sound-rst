@@ -394,12 +394,14 @@ fn rewrite(
 
 /// Applies `line` to the code of each line of a definition file, and keeps
 /// its comments. `line` gets the number of the line, from 1, whether the
-/// line continues the one before (which ended with a backslash), and the
-/// code without such a backslash.
+/// line continues words of the one before (which ended with a backslash),
+/// and the code without such a backslash. The last line of a text goes on
+/// nowhere, and keeps its backslash.
 fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut continues = false;
-    for (i, whole) in text.split('\n').enumerate() {
+    let mut lines = text.split('\n').enumerate().peekable();
+    while let Some((i, whole)) = lines.next() {
         if i > 0 {
             out.push('\n');
         }
@@ -413,11 +415,13 @@ fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> S
             continue;
         }
         let goes_on = code.trim_end().strip_suffix('\\');
+        let goes_on = goes_on.filter(|_| lines.peek().is_some());
         let (code, end) = code.split_at(goes_on.map_or(code.len(), str::len));
         out.push_str(&line(i.saturating_add(1), continues, code));
         out.push_str(end);
         out.push_str(comment);
-        continues = goes_on.is_some();
+        // A backslash alone starts a line without a word.
+        continues = goes_on.is_some() && (continues || !code.trim().is_empty());
     }
     out
 }
@@ -458,7 +462,7 @@ fn convert_style(text: &str, namer: &Namer, file: &str, report: &mut Report) -> 
             }
             let plain = matches!(attribute.as_str(), "def" | "clear")
                 || STYLE_PLAIN.contains(&attribute.as_str());
-            if plain || word == "\\" || word.starts_with('$') {
+            if plain || word.starts_with('$') {
                 return None;
             }
             if STYLE_SYNTAX.contains(&word) {
@@ -504,7 +508,7 @@ fn map_words(text: &str, mut name: impl FnMut(usize, &str) -> Option<String>) ->
             keyword = code.split_whitespace().next().unwrap_or("").to_owned();
             saying = None;
         }
-        let mut name = |word: &str| (word != "\\").then(|| name(number, word)).flatten();
+        let mut name = |word: &str| name(number, word);
         let named = match keyword.as_str() {
             "title" => true,
             "sequence" => cut_scene,

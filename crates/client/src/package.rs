@@ -59,15 +59,20 @@ impl TextFile {
 /// The last line of each keyword.
 pub type Keywords = BTreeMap<&'static str, (usize, String)>;
 
-/// The lines of a file that holds only lines of `keywords`, and the lines
-/// that the game does not use.
-pub fn read_keyword_file(file: &TextFile, keywords: &[&'static str]) -> (Keywords, Vec<Problem>) {
+/// The lines of a file that holds only lines of `keywords` after the first
+/// `skip` lines, and the lines that the game does not use.
+pub fn read_keyword_file(
+    file: &TextFile,
+    keywords: &[&'static str],
+    skip: usize,
+) -> (Keywords, Vec<Problem>) {
     let lines = match keyword_lines(&file.text, keywords) {
         Ok(lines) => lines,
         Err(limit) => return (Keywords::new(), vec![file.problem(limit)]),
     };
     let what = format!("it does not start with {}", keywords.join(" or "));
-    let others = lines.others.into_iter().map(|line| (line, what.clone()));
+    let others = lines.others.into_iter().filter(|line| *line > skip);
+    let others = others.map(|line| (line, what.clone()));
     let mut unused: Vec<(usize, String)> = lines.replaced.into_iter().chain(others).collect();
     unused.sort();
     let mut problems = FileProblems::of(&file.path);
@@ -498,7 +503,7 @@ impl Package {
         let Some(file) = self.text_file("mod.txt") else {
             return (Vec::new(), Vec::new());
         };
-        let (lines, problems) = read_keyword_file(&file, &["mods"]);
+        let (lines, problems) = read_keyword_file(&file, &["mods"], 0);
         let mods = lines.get("mods").map_or("", |(_, mods)| mods);
         let mods = mods.split(',').map(str::trim).filter(|m| !m.is_empty());
         (mods.map(str::to_owned).collect(), problems)

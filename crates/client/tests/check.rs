@@ -86,8 +86,8 @@ fn a_faction_that_names_a_script_that_is_not_there_is_told() {
     assert_eq!(
         check(elves.to_str().unwrap()),
         "the mod elves: 2 mistakes.\n\
-         elves/rules.txt, line 5: error in elves.agressive: ai.txt has no script agressive\n\
-         elves/rules.txt, line 4: error in elves.easy: ai.txt has no script elf_easy\n"
+         elves/rules.txt, line 4: error in elves.easy: ai.txt has no script elf_easy\n\
+         elves/rules.txt, line 5: error in elves.agressive: ai.txt has no script agressive\n"
     );
 }
 
@@ -112,7 +112,8 @@ fn a_campaign_is_checked_with_its_missions() {
             ),
             (
                 "0.txt",
-                "cut_scene_chapter\ntitle Capital\nsequence prologue ; the start\nsequnce prologue\n",
+                "cut_scene_chapter\ntitle Capital\nsequence prologue ; the start\nsequnce \
+                 prologue\nsequence prologue\\",
             ),
             ("1.txt", &mission),
             ("2.txt", &format!("{MAP}player 10 10 z9 peasant\n")),
@@ -124,18 +125,21 @@ fn a_campaign_is_checked_with_its_missions() {
     );
     assert_eq!(
         check(story.to_str().unwrap()),
-        "the campaign story: 12 mistakes.\n\
+        "the campaign story: 14 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
-         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          story: there is no chapter 3, so chapter 4 is not in the campaign\n\
-         story/0.txt, line 2: Capital is not a name or a count\n\
-         story/0.txt, line 4: the game does not use it: it does not start with title or \
-         sequence\n\
-         story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
-         story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
+         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
          story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
          replaces it\n\
+         story/0.txt, line 2: Capital is not a name or a count\n\
+         story/0.txt, line 3: the game does not use it: the sequence line below, line 5, \
+         replaces it\n\
+         story/0.txt, line 4: the game does not use it: it does not start with title or \
+         sequence\n\
+         story/0.txt, line 5: prologue\\ is not a name or a count\n\
+         story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
+         story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
          map story/2: no square z9\n"
@@ -297,5 +301,49 @@ fn a_title_that_the_menus_cannot_say_is_told() {
          map isle, line 5: the title line below, line 7, replaces it\n\
          map isle, line 7: the menu cannot play song/saga: a recording of the package, or of a \
          mod that it needs, is not loaded there, so write the title in words\n"
+    );
+}
+
+/// The replaced titles and the words that name nothing count together, and
+/// a file that a map from a server cannot change is told.
+#[test]
+fn the_mistakes_of_a_file_are_told_together_and_a_hundred_of_them() {
+    let user = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let titles: String = (0..70).map(|n| format!("title no_such_{n}\n")).collect();
+    let map = format!("{titles}{MAP}player 10 10 a1 peasant\n");
+    let folder = user.path().join("downloaded/multi/isle");
+    write(
+        &folder,
+        &[
+            ("map.txt", &map),
+            ("ui/bindings.txt", "a: escape\n"),
+            ("text/en.txt", "footman = joe\n"),
+        ],
+    );
+    let checked = check_with(&paths, "", "", "isle").unwrap();
+    let lines: Vec<&str> = checked.text.lines().collect();
+    assert_eq!(checked.mistakes, 141);
+    assert_eq!(
+        lines[..3],
+        [
+            "the map isle: 141 mistakes.",
+            "map isle, line 1: the title line below, line 2, replaces it",
+            "map isle, line 1: no_such_0 names no phrase and no sound",
+        ]
+    );
+    assert_eq!(
+        lines[100..],
+        [
+            "map isle, line 50: no_such_49 names no phrase and no sound",
+            "map isle: 39 more mistakes",
+            "isle: it is a map from a server: 0 style attributes and 1 phrases or sounds that the \
+             game already has are ignored",
+            "isle/ui/bindings.txt: it is ignored: it is of a map from a server",
+        ]
     );
 }

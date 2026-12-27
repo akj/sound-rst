@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
-use soundrts_world::defs::{FileLine, FileProblems, Problem, code_lines};
+use soundrts_world::defs::{FileProblems, Problem, code_lines};
 
 use crate::input::{Key, KeyDown, Mods};
 use crate::package::TextFile;
@@ -368,11 +368,11 @@ impl<C> Bindings<C> {
                     .max(1);
                 let Some(l) = left.checked_sub(cost) else {
                     let what = format!(
-                        "the bindings hold more than {MAX_BINDINGS_BYTES} bytes; this line and the rest are ignored"
+                        "the bindings hold more than {MAX_BINDINGS_BYTES} bytes; line {number} and the rest are ignored"
                     );
                     // Told even after the most problems of a file.
                     problems.extend(of_the_file.list());
-                    problems.push(Problem::new(FileLine::new(&file.path, number), what));
+                    problems.push(file.problem(what));
                     return problems;
                 };
                 left = l;

@@ -113,7 +113,7 @@ impl Campaign {
         let mut problems = Vec::new();
         let mut lines = Keywords::new();
         if let Some(file) = resources.text_file("campaign.txt") {
-            (lines, problems) = read_keyword_file(&file, &["title", "mods"]);
+            (lines, problems) = read_keyword_file(&file, &["title", "mods"], 0);
         }
         let title = said(&lines, "title");
         let title = title.unwrap_or_else(|| vec![MsgPart::literal(name.as_str())]);
@@ -169,10 +169,8 @@ impl Campaign {
                 .filter(|file| file.text.split('\n').next() == Some("cut_scene_chapter"));
             match cutscene {
                 Some(file) => {
-                    let (lines, wrong) = read_keyword_file(&file, &["title", "sequence"]);
-                    // The line that makes it a cut scene is right.
-                    let is_first = |p: &Problem| p.at.line == Some(1);
-                    let wrong = wrong.into_iter().filter(|p| !is_first(p));
+                    // After the line that makes it a cut scene.
+                    let (lines, wrong) = read_keyword_file(&file, &["title", "sequence"], 1);
                     problems.extend(wrong);
                     let title = said(&lines, "title").unwrap_or_default();
                     // A word that names nothing silences only itself.
