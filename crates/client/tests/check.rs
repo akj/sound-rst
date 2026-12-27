@@ -57,10 +57,10 @@ fn a_mod_with_a_mistake_in_each_file_is_told_all_of_them() {
          broken/mod.txt: it needs the mod missing, which is not installed\n\
          broken/ui/style.txt, line 2: footman.titel: the game has no attribute of this name\n\
          broken/ui/style.txt, line 3: footman.title: no_such names no phrase and no sound\n\
+         broken/ui/game_help.txt, line 1: no_such names no phrase and no sound\n\
          broken/ui/bindings.txt, line 1: it is ignored ('no_such' is not a command): q: no_such\n\
          broken/text/fr.txt, line 2: not 'name = words', so the whole file is refused\n\
          broken/text/fr.txt, line 3: no words after '=', so the whole file is refused\n\
-         broken/ui/game_help.txt, line 1: no_such names no phrase and no sound\n\
          broken/rules.txt, line 3: error in footman.hp_max: fourty is not a number\n\
          broken/rules.txt, line 5: error in knight.cost: it gives 1 amount, and the number of \
          resource types is 2\n\
@@ -384,8 +384,8 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
     let answer = check(saga.to_str().unwrap());
     let lines: Vec<&str> = answer.lines().collect();
     assert_eq!(lines[0], "the campaign saga: 210 mistakes.");
-    assert_eq!(lines[101], "saga/text/fr.txt: 2 more mistakes");
-    assert_eq!(lines[202], "saga/ui/menu_help.txt: 4 more mistakes");
+    assert_eq!(lines[101], "saga/ui/menu_help.txt: 4 more mistakes");
+    assert_eq!(lines[202], "saga/text/fr.txt: 2 more mistakes");
     let quoted = format!("get {}", "footman ".repeat(24));
     assert_eq!(
         lines[203..],

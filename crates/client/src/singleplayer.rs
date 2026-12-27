@@ -196,20 +196,20 @@ fn players_menu(cx: &mut Client, map: Arc<Map>) -> Result<(), Exit> {
         players: vec![seat(SlotPlayer::Human(login), 1)],
         changed: false,
     }));
-    cx.res.set_map(Some(&map));
-    let result = (|| {
-        let mut menu = build_players_menu(cx, &t);
-        loop {
-            menu.run(cx)?;
-            if menu.ended() {
-                return Ok(());
+    cx.with_loaded(
+        |res| res.set_map(Some(&map)),
+        |cx| {
+            let mut menu = build_players_menu(cx, &t);
+            loop {
+                menu.run(cx)?;
+                if menu.ended() {
+                    return Ok(());
+                }
+                if std::mem::take(&mut t.borrow_mut().changed) {
+                    let new = build_players_menu(cx, &t);
+                    menu.update_menu(cx, new);
+                }
             }
-            if std::mem::take(&mut t.borrow_mut().changed) {
-                let new = build_players_menu(cx, &t);
-                menu.update_menu(cx, new);
-            }
-        }
-    })();
-    cx.res.set_map(None);
-    result
+        },
+    )
 }

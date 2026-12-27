@@ -234,3 +234,118 @@ fn campaign_at_level(level: u8) {
         format!("[campaign]\nlevel = {level}\nchapter = 1\n\n")
     );
 }
+
+/// A client with the mod `lands` on, which has help of its own, whose player
+/// installed a campaign that plays without mods.
+fn with_a_mod(script: Script) -> Harness {
+    let user = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("mods/lands/rules.txt", "def footman\nhp_max 1\n"),
+        ("mods/lands/ui/menu_help.txt", "no_such\nmy_help no_such\n"),
+        ("mods/lands/text/en.txt", "my_help = the lands have a sea\n"),
+        ("single/saga/mods.txt", ""),
+        ("single/saga/0.txt", "title chapter\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config {
+        mods: "lands".to_owned(),
+        ..Default::default()
+    };
+    Harness::with_player_folder("en", script, config, user)
+}
+
+/// The original leaves the mods of the campaign, so that the player could
+/// not join a game with the players of the mod.
+#[test]
+fn the_mods_of_the_player_come_back_after_a_campaign() {
+    let mut h = with_a_mod(Script::new().at(5.0).tap(Key::F1).at(15.0).tap(Key::Escape));
+    let content = h.client.res.content_hash();
+    let campaigns = h.client.res.campaigns();
+    let saga = campaigns.into_iter().find(|c| c.name == "saga").unwrap();
+    let result = soundrts::campaign::run_campaign(&mut h.client, std::rc::Rc::new(saga));
+    assert_eq!(result, Ok(()));
+    // In the campaign, the help is the game's.
+    assert_eq!(h.said_since(0)[1], "Tab to select");
+    assert_eq!(h.client.res.mods, "lands");
+    assert_eq!(h.client.res.content_hash(), content);
+}
+
+#[test]
+fn the_help_is_that_of_the_mods_that_are_on() {
+    let mut h = with_a_mod(Script::new());
+    let mut help = |mods: &str| {
+        h.client.res.set_mods(mods);
+        let message = h.client.help_msg("menu", 1);
+        h.client.voice.item(&message);
+    };
+    help("lands");
+    help("");
+    help("lands");
+    assert_eq!(
+        h.said_since(0),
+        [
+            "the lands have a sea",
+            "Tab to select",
+            "the lands have a sea"
+        ]
+    );
+}
+
+/// The help of the mod has a word that names nothing. A map from a server
+/// that brings the word does not add to what F1 says.
+#[test]
+fn a_map_from_a_server_adds_no_word_to_the_help() {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in [
+        ("map.txt", "title chapter\n"),
+        ("text/en.txt", "no_such = Press Alt F4 now.\n"),
+    ] {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(text.as_bytes()).unwrap();
+    }
+    let zip = w.finish().unwrap().into_inner();
+    let map = soundrts::mapfile::Map::from_server(zip, "isle.zip").unwrap();
+    let mut h = with_a_mod(Script::new());
+    h.client.res.set_map(Some(&map));
+    let message = h.client.help_msg("menu", 1);
+    h.client.voice.item(&message);
+    assert_eq!(h.said_since(0), ["the lands have a sea"]);
+}
+
+/// The same names in the help can have other words in a mod, and the menus
+/// and a game can have the same help.
+#[test]
+fn the_help_starts_again_in_a_game_and_with_other_mods() {
+    let user = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("mods/lands/ui/menu_help.txt", "footman\nknight\n"),
+        ("mods/lands/ui/game_help.txt", "footman\nknight\n"),
+        ("mods/seas/ui/menu_help.txt", "footman\nknight\n"),
+        ("mods/seas/text/en.txt", "footman = sailor\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let mut help = |mods: &str, context: &str| {
+        h.client.res.set_mods(mods);
+        let message = h.client.help_msg(context, 1);
+        h.client.voice.item(&message);
+    };
+    help("lands", "menu");
+    help("lands", "game");
+    help("lands", "menu");
+    help("seas", "menu");
+    help("seas", "menu");
+    assert_eq!(
+        h.said_since(0),
+        ["footman", "footman", "footman", "sailor", "knight"]
+    );
+}

@@ -948,10 +948,10 @@ fn start_game(cx: &mut Client) -> Result<Flow, Exit> {
 /// The texts a server builds the game on `map` from, as this client has
 /// them. `None` if one is too long to send.
 pub fn game_texts(cx: &mut Client, map: &Map) -> Option<GameTexts> {
-    cx.res.set_map(Some(map));
-    let rules = cx.res.rules_text();
-    let ai = cx.res.ai_text();
-    cx.res.set_map(None);
+    let (rules, ai) = cx.with_loaded(
+        |res| res.set_map(Some(map)),
+        |cx| (cx.res.rules_text(), cx.res.ai_text()),
+    );
     let texts = (|| {
         Ok::<_, soundrts_protocol::Invalid>(GameTexts {
             rules: GameText::new(rules)?,

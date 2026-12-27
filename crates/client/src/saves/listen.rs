@@ -34,6 +34,7 @@ use crate::game::replay::{Keep, Replay};
 use crate::mapfile::Map;
 use crate::menu::{Action, Exit, Flow, Menu};
 use crate::package::read_file;
+use crate::resource::Resources;
 
 /// The extension of a record a server writes.
 const RECORD_EXTENSION: &str = "jsonl";
@@ -252,25 +253,18 @@ pub fn listen(cx: &mut Client, entry: &Listenable) -> Result<(), Exit> {
         }
         Some(SavedGame::Training { .. }) | None => None,
     };
-    if let Some(c) = &campaign {
-        if let Some(mods) = &c.mods {
-            cx.res.set_mods(mods);
+    let load = |res: &mut Resources| {
+        if let Some(c) = &campaign {
+            res.enter_campaign(c);
         }
-        cx.res.set_campaign(Some(c));
-    }
-    let result = match map_of(cx, &read, campaign.as_ref(), path) {
-        Some(map) => {
-            cx.res.set_map(Some(&map));
-            let result = play(cx, read);
-            cx.res.set_map(None);
-            result
-        }
-        None => super::load::cannot_load(cx),
     };
-    if campaign.is_some() {
-        cx.res.set_campaign(None);
-    }
-    result
+    cx.with_loaded(load, |cx| {
+        let Some(map) = map_of(cx, &read, campaign.as_ref(), path) else {
+            return super::load::cannot_load(cx);
+        };
+        cx.res.set_map(Some(&map));
+        play(cx, read)
+    })
 }
 
 /// The map of a game to listen to: the game's own, if its files have it

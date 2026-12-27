@@ -11,10 +11,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use soundrts_protocol::{MapHash, MapInfo};
-use soundrts_world::defs::{FileLine, FileProblems, MAX_TEXT_BYTES, Problem};
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_TEXT_BYTES, Problem, code_lines_within_limits,
+};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
@@ -79,8 +82,44 @@ fn languages_read(language: &str) -> Vec<&str> {
     }
 }
 
+/// The lines of a help file that say something, and the words that are left
+/// out: each word names a phrase or a sound, or is a count. A file over the
+/// limits has none.
+fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<Problem>) {
+    let code = match code_lines_within_limits(&file.text) {
+        Ok(code) => code,
+        Err(limit) => {
+            return (
+                Vec::new(),
+                vec![file.problem(format!("{limit}; it is ignored"))],
+            );
+        }
+    };
+    let mut problems = FileProblems::of(&file.path);
+    let mut lines = Vec::new();
+    for (number, line) in code {
+        let mut msg = Vec::new();
+        for word in line.split_whitespace() {
+            match MsgPart::named(word) {
+                Some(MsgPart::Name(n)) if !exists(&n) => {
+                    problems.add(number, format!("{n} names no phrase and no sound"));
+                }
+                Some(part) => msg.push(part),
+                None => problems.add(number, format!("{word} is not a name or a count")),
+            }
+        }
+        if !msg.is_empty() {
+            lines.push(msg);
+        }
+    }
+    (lines, problems.list())
+}
+
 /// Called with the new mods and soundpacks whenever the layers change.
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
+
+/// The mods, the campaign and the map of [`Resources::loaded`].
+pub struct Loaded(String, Option<Package>, Option<Layer>);
 
 /// The resource stack.
 pub struct Resources {
@@ -105,6 +144,8 @@ pub struct Resources {
     pub language: String,
     preferred_language: Option<String>,
     style: Style,
+    menu_help: Rc<[Msg]>,
+    game_help: Rc<[Msg]>,
     sounds: Sounds,
     params: Arc<Parameters>,
     log: Log,
@@ -114,8 +155,8 @@ pub struct Resources {
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
     room_titles: HashMap<(MapHash, Msg), Msg>,
-    /// What is wrong with the files of the style, the phrases and the sounds
-    /// that are loaded.
+    /// What is wrong with the files of the style, the help, the phrases and
+    /// the sounds that are loaded.
     problems: Vec<Problem>,
 }
 
@@ -150,6 +191,8 @@ impl Resources {
             language: "en".to_owned(),
             preferred_language,
             style: Style::default(),
+            menu_help: Rc::default(),
+            game_help: Rc::default(),
             sounds: Sounds::new(empty),
             params,
             log,
@@ -172,8 +215,18 @@ impl Resources {
         &self.style
     }
 
-    /// What is wrong with the files of the style, the phrases and the sounds
-    /// that are loaded.
+    /// The messages of `ui/menu_help.txt`.
+    pub fn menu_help(&self) -> Rc<[Msg]> {
+        self.menu_help.clone()
+    }
+
+    /// The messages of `ui/game_help.txt`.
+    pub fn game_help(&self) -> Rc<[Msg]> {
+        self.game_help.clone()
+    }
+
+    /// What is wrong with the files of the style, the help, the phrases and
+    /// the sounds that are loaded.
     pub fn problems(&self) -> &[Problem] {
         &self.problems
     }
@@ -299,16 +352,16 @@ impl Resources {
         }
     }
 
-    /// Reads the style and the sound cache again, for the current language,
-    /// and logs what is wrong with their files.
+    /// Reads the style, the help and the sound cache again, for the current
+    /// language, and logs what is wrong with their files.
     fn load_style_and_sounds(&mut self) {
         let language = self.language.as_str();
         let phrases = self.layers.phrases(&languages_read(language));
         let sounds = self.layers.sounds(language);
         let style = self.layers.style(language);
-        // The phrases and the sounds come first: the style is refused each
-        // word that names none of them. A layer that only adds names adds
-        // them after, so the style below it names only its own.
+        // The phrases and the sounds come first: the style and the help are
+        // refused each word that names none of them. A layer that only adds
+        // names adds them after, so what is below it names only its own.
         let (mut cache, mut problems) = SoundCache::new(
             &phrases.replace,
             &sounds.replace,
@@ -316,6 +369,17 @@ impl Resources {
             self.log.clone(),
         );
         problems.extend(self.style.load(&style.replace, &|name| cache.has(name)));
+        for (table, file) in [
+            (&mut self.menu_help, InterfaceFile::MENU_HELP),
+            (&mut self.game_help, InterfaceFile::GAME_HELP),
+        ] {
+            // The last file is the one read.
+            let file = self.layers.interface(file, language).pop();
+            let read = file.map(|file| read_help(&file, &|name| cache.has(name)));
+            let (lines, wrong) = read.unwrap_or_default();
+            *table = lines.into();
+            problems.extend(wrong);
+        }
         let (ignored_sounds, wrong) = cache.add_downloaded(&phrases.add_only, &sounds.add_only);
         problems.extend(wrong);
         let (ignored_style, wrong) = self
@@ -473,6 +537,25 @@ impl Resources {
         Sounds::new(cache)
     }
 
+    /// Loads a campaign, with its mods.
+    pub fn enter_campaign(&mut self, campaign: &Campaign) {
+        if let Some(mods) = &campaign.mods {
+            self.mods = mods.clone();
+        }
+        self.set_campaign(Some(campaign));
+    }
+
+    /// The mods, the campaign and the map that are loaded.
+    pub fn loaded(&self) -> Loaded {
+        Loaded(self.mods.clone(), self.campaign.clone(), self.map.clone())
+    }
+
+    /// Loads them again, if others are loaded since.
+    pub fn restore(&mut self, loaded: Loaded) {
+        Loaded(self.mods, self.campaign, self.map) = loaded;
+        self.reload();
+    }
+
     /// Adds the campaign's resources as a layer, or removes them.
     pub fn set_campaign(&mut self, campaign: Option<&Campaign>) {
         self.set_top(campaign.map(|c| c.resources.clone()));
@@ -505,12 +588,6 @@ impl Resources {
             .join(format!("{language}.txt"))
     }
 
-    /// The interface's files `file`, in priority order, each with its
-    /// layer in its path for a message.
-    pub fn interface_files(&self, file: InterfaceFile) -> Vec<TextFile> {
-        self.layers.interface(file, &self.language)
-    }
-
     /// The files of the key bindings, in the order they are read, the
     /// player's file at `custom` last (see [`Layers::bindings`]).
     pub fn bindings_files(&self, custom: &Path) -> Vec<TextFile> {
@@ -522,7 +599,8 @@ impl Resources {
     #[cfg(test)]
     pub fn text(&self, name: &'static str, localized: bool) -> Option<String> {
         let file = InterfaceFile::named(name, localized);
-        self.interface_files(file).pop().map(|f| f.text)
+        let files = self.layers.interface(file, &self.language);
+        files.into_iter().last().map(|f| f.text)
     }
 
     /// The rules for a new world: every `rules.txt` of the layers.
