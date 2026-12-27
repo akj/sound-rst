@@ -5,7 +5,7 @@ third-party crates of the main checkout's debug build, most of them as hard
 links, so they take little space and Cargo does not compile them again. It
 never takes this repository's own crates: Cargo cannot tell one checkout's
 from another's, and would run the other branch's tests. It also leaves tolk-sys
-for Cargo to compile. Safe to run again; it adds only what is missing.
+for Cargo to compile. Safe to run again.
 """
 
 import json
