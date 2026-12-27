@@ -331,7 +331,7 @@ To join a game, choose one of these:
 - Choose a server in a list: the servers on your local network, the public list, your favorite servers, and the servers you used recently.
 - Enter the IP address of the server: type the address that the host gave you, for example `203.0.113.7` or `203.0.113.7:2502`, or paste it with Control V. For a server on the Internet that encrypts its connections, the address starts with `wss://`, for example `wss://soundrts.example.org`.
 
-While the game waits for the list or for a server, the keys of the menus work, and Escape gives up. When a server takes long to answer, you hear "processing". Then you hear the server's welcome, or why the game could not connect.
+While the game waits for the list or for a server, Escape gives up. After about a second, the other keys of the menus work too, and you hear "processing" if a server has not answered. Then you hear the server's welcome, or why the game could not connect.
 
 A connection to an address that starts with `wss://` is encrypted: nobody between you and the server can read your login, the chat or the game. The welcome then ends with "encrypted". The game checks the server's certificate against the authorities that it carries, the same on every computer, and checks that the certificate is for the server's name. If it is not, the game does not connect, and says why: for example "not connected: the server's certificate is for another name", "is out of date" or "is not trusted". It never connects to that address without encryption. An address without `wss://`, such as a server that a player hosts, connects as before, without encryption. After a lost connection, the game returns the same way it first connected.
 

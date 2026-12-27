@@ -313,8 +313,9 @@ pub(crate) async fn serve(
         }
     };
     // What was read along with the hello is lost when the socket gets its full
-    // limits. Between its hello and the answer a client sends at most a close,
-    // if its player gives up; it then closes the socket a second later.
+    // limits. Between its hello and the answer a client sends no message, only
+    // pings, and a close if its player gives up; it then closes the socket a
+    // second later.
     let stream = ws.into_inner();
     let config = WebSocketConfig::default()
         .read_buffer_size(READ_AHEAD)

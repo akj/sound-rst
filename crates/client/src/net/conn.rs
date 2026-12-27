@@ -500,7 +500,7 @@ fn start(dialer: Dialer) -> Opening {
     let timeout = dialer.timeout;
     let address = dialer.address.clone();
     let closing = take_closing(|a| *a == address);
-    let first_closes = if closing.is_empty() {
+    let first_closes = if closing.iter().all(|(_, t)| t.is_finished()) {
         Duration::ZERO
     } else {
         CLOSE_TIMEOUT
