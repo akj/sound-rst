@@ -567,6 +567,70 @@ fn a_message_cancelled_at_the_screen_reader_is_unheard_and_not_repeated() {
 }
 
 #[test]
+fn a_message_the_screen_reader_never_told_was_heard_stays_unheard() {
+    for told in [Progress::Speaking, Progress::Ended(SpeechEnd::Unsure)] {
+        let mut h = Harness::new("en", Script::new());
+        let parts = vec![
+            MsgPart::literal("barracks 1"),
+            MsgPart::Name("ambience/path".into()),
+            MsgPart::literal("complete"),
+        ];
+        let news = News::new(Category::Production, parts);
+        h.client.voice.news(news, Policy::Speak);
+        h.speech.report(told);
+        run(&mut h, 30.0);
+        assert_eq!(log(&h)[0].1, Heard::No, "{told:?}");
+        // Walked back to, it is still not heard. Its other parts are said.
+        h.client.voice.previous();
+        h.speech.report(told);
+        run(&mut h, 30.0);
+        assert_eq!(log(&h)[0].1, Heard::No, "{told:?}");
+        assert_eq!(
+            h.spoken(),
+            ["barracks 1", "complete", "barracks 1", "complete"]
+        );
+    }
+}
+
+#[test]
+fn a_story_line_that_the_screen_reader_silences_every_time_is_given_up() {
+    let mut h = Harness::new("en", Script::new());
+    let v = &mut h.client.voice;
+    let lines = ["Nicely done!", "Victory!"].map(|line| {
+        v.news(News::new(Category::Story, t(line)), Policy::Speak)
+            .unwrap()
+    });
+    v.wait_for_story(&lines);
+    for _ in 0..3 {
+        h.speech.report(Progress::Ended(SpeechEnd::Cancelled));
+        h.client.voice.update();
+    }
+    // An answer starts the count again, also when its key made the screen
+    // reader silence the line first.
+    h.speech.report(Progress::Ended(SpeechEnd::Cancelled));
+    h.client.voice.item(&t("x"));
+    for _ in 0..5 {
+        h.speech.report(Progress::Ended(SpeechEnd::Cancelled));
+        h.client.voice.update();
+    }
+    let mut expected = vec!["Nicely done!"; 4];
+    expected.push("x");
+    expected.extend(["Nicely done!"; 4]);
+    expected.push("Victory!");
+    assert_eq!(h.spoken(), expected);
+    // It stays in the log, unheard, and the rest of the story is told.
+    run(&mut h, 5.0);
+    assert!(h.client.voice.story_is_told());
+    assert_eq!(
+        log(&h),
+        [
+            ("Nicely done!".to_owned(), Heard::No),
+            ("Victory!".to_owned(), Heard::Yes),
+        ]
+    );
+}
+
+#[test]
 fn news_queued_while_an_item_is_said_is_said_after_the_next_item() {
     let mut h = Harness::new("en", Script::new());
     h.client.voice.item(&t("a long description of 30 chars"));

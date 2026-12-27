@@ -26,6 +26,9 @@ pub enum SpeechEnd {
     /// It was silenced by something other than the game: the player's
     /// key at the screen reader.
     Cancelled,
+    /// The screen reader no longer follows it: it may have been silenced, or
+    /// may still be being said, so the end is estimated.
+    Unsure,
 }
 
 /// What a backend knows of the last utterance it was given.
@@ -58,6 +61,10 @@ pub trait SpeechBackend {
 /// must not wait for ever.
 const REPORT_WAIT_FACTOR: i64 = 3;
 const REPORT_WAIT_EXTRA_US: i64 = 2_000_000;
+
+/// Speech that the backend no longer follows is given this long past the
+/// estimate: the letter of the key that it answers may be said before it.
+const UNSURE_EXTRA_US: i64 = 500_000;
 
 /// The utterance in progress, in whole microseconds of the clock.
 #[derive(Clone, Copy)]
@@ -151,8 +158,8 @@ impl Tts {
         });
     }
 
-    /// Silences speech. The stop always reaches the screen reader: the
-    /// estimate may say speech has ended when it has not.
+    /// Silences speech. The stop always reaches the backend: the estimate
+    /// may say speech has ended when it has not.
     pub fn stop(&mut self) {
         // An error here shows again at the next speak.
         let _ = self.backend.stop();
@@ -166,9 +173,21 @@ impl Tts {
         let now = microseconds(self.clock.now());
         match self.backend.progress() {
             Progress::Unknown => said.end_us > now,
+            Progress::Ended(SpeechEnd::Unsure) => said.end_us + UNSURE_EXTRA_US > now,
             Progress::Speaking => said.limit_us > now,
-            Progress::Ended(_) => false,
+            Progress::Ended(SpeechEnd::Finished | SpeechEnd::Cancelled) => false,
         }
+    }
+
+    /// Whether the last utterance is over, and the backend, which reports
+    /// ends, never said that the player heard it or silenced it.
+    pub fn may_be_unheard(&self) -> bool {
+        self.said.is_some()
+            && !self.is_speaking()
+            && matches!(
+                self.backend.progress(),
+                Progress::Speaking | Progress::Ended(SpeechEnd::Unsure)
+            )
     }
 
     /// Whether the last utterance was silenced at the screen reader, and
@@ -441,7 +460,17 @@ mod tests {
         log.report(Progress::Ended(SpeechEnd::Cancelled));
         assert!(!tts.is_speaking());
         assert!(tts.was_cancelled());
+        // Lost sight of: half a second past the estimate of 0.3 s.
+        tts.speak("abc");
+        log.report(Progress::Ended(SpeechEnd::Unsure));
+        clock.advance(0.7);
+        assert!(tts.is_speaking());
+        clock.advance(0.2);
+        assert!(!tts.is_speaking());
+        assert!(tts.may_be_unheard());
         // A stop by the game is not a cancel at the screen reader.
+        tts.speak("abc");
+        log.report(Progress::Ended(SpeechEnd::Cancelled));
         tts.stop();
         assert!(!tts.was_cancelled());
     }

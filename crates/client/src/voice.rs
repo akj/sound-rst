@@ -33,6 +33,11 @@ use crate::tts::Tts;
 /// The log keeps at most this many messages; past it, the oldest goes.
 pub const LOG_LIMIT: usize = 1000;
 
+/// A line of a story that the screen reader silences is said again at most
+/// this many times in a row, with no answer between: a screen reader that
+/// silences it each time must not hold the story up for ever.
+const STORY_REPEATS: u8 = 3;
+
 /// Speaker volumes of a message that is not placed.
 const CENTERED: (f64, f64) = (DEFAULT_VOLUME, DEFAULT_VOLUME);
 
@@ -158,6 +163,8 @@ impl UtteranceLog {
 pub struct VoiceChannel {
     tts: Tts,
     queue: VecDeque<(Spoken, f64, f64)>,
+    /// A part of the message that is over may not have been heard.
+    unheard_part: bool,
     audio: Audio,
     sounds: Sounds,
     clock: ClockRef,
@@ -179,6 +186,7 @@ impl VoiceChannel {
         VoiceChannel {
             tts,
             queue: VecDeque::new(),
+            unheard_part: false,
             audio,
             sounds,
             clock,
@@ -212,6 +220,7 @@ impl VoiceChannel {
         }
         self.silence();
         self.queue.clear();
+        self.unheard_part = false;
         for part in spoken {
             self.queue.push_back((part, lv, rv));
         }
@@ -275,6 +284,12 @@ impl VoiceChannel {
         self.tts.was_cancelled()
     }
 
+    /// Whether the screen reader never told that a part of the message was
+    /// heard or silenced.
+    fn may_be_unheard(&self) -> bool {
+        self.unheard_part || self.tts.may_be_unheard()
+    }
+
     /// Starts the next part when the previous one is over. A message the
     /// player silenced at the screen reader is dismissed with its other
     /// parts.
@@ -286,6 +301,7 @@ impl VoiceChannel {
         if self.tts.was_cancelled() {
             self.queue.clear();
         }
+        self.unheard_part |= self.tts.may_be_unheard();
         if let Some((part, lv, rv)) = self.queue.pop_front() {
             match part {
                 Spoken::Text(t) => self.tts.speak(&t),
@@ -439,11 +455,15 @@ pub struct Voice {
     held: Vec<(News, Policy)>,
     /// The lines of a story that the world waits for: cut off, by an
     /// answer, a silence or the screen reader, they wait to be said again;
-    /// only a skip gives them up.
+    /// only a skip gives them up, or the screen reader's silence after
+    /// [`STORY_REPEATS`].
     story: Vec<EntryId>,
     /// The message of the log that the screen reader silenced, until the
     /// voice starts another: a skip skips it.
     cancelled: Option<EntryId>,
+    /// The line of a story that the screen reader silenced last, and how
+    /// many times in a row, with no answer between.
+    silenced: Option<(EntryId, u8)>,
     channel: VoiceChannel,
     input: Input,
     clock: ClockRef,
@@ -469,6 +489,7 @@ impl Voice {
             held: Vec::new(),
             story: Vec::new(),
             cancelled: None,
+            silenced: None,
             channel,
             input,
             clock,
@@ -542,15 +563,40 @@ impl Voice {
     }
 
     /// The message of the queue being said stops: silenced at the screen
-    /// reader, or still being said, it is cut off; over, it is said.
+    /// reader, or still being said, it is cut off; over, it is said, unless
+    /// the screen reader never told so: then it stays unheard.
     fn stop_current(&mut self) {
         if self.channel.was_cancelled() {
             self.cancelled = self.log.get(self.current).map(|e| e.id);
             self.cut_current();
         } else if self.channel.get_busy() {
             self.cut_current();
+        } else if self.channel.may_be_unheard() {
+            if self.current_message_is_waiting() {
+                self.log[self.current].heard = Heard::No;
+            }
         } else {
             self.mark_current_as_said();
+        }
+    }
+
+    /// The message being said has stopped with no answer to a key: a line of
+    /// a story that the screen reader silenced too many times in a row is no
+    /// longer one that the world waits for.
+    fn count_silenced(&mut self) {
+        let Some(id) = self.log.get(self.current).map(|e| e.id) else {
+            return;
+        };
+        if !self.channel.was_cancelled() || !self.story.contains(&id) {
+            return;
+        }
+        let times = match self.silenced {
+            Some((last, n)) if last == id => n + 1,
+            _ => 1,
+        };
+        self.silenced = Some((id, times));
+        if times > STORY_REPEATS {
+            self.story.retain(|&line| line != id);
         }
     }
 
@@ -562,6 +608,9 @@ impl Voice {
     /// Starts saying `parts` on the voice channel.
     fn play(&mut self, parts: &[Kept], volumes: (f64, f64), kind: VoiceKind, which: Parts) {
         self.cancelled = None;
+        if kind != VoiceKind::Info {
+            self.silenced = None;
+        }
         self.channel.play(parts, volumes, kind, which);
     }
 
@@ -1101,6 +1150,7 @@ impl Voice {
         if self.active {
             // A message from the queue has just finished, or the screen
             // reader silenced it.
+            self.count_silenced();
             self.stop_current();
             self.current += 1;
             self.active = false;

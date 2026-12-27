@@ -1,13 +1,17 @@
 //! The speech thread: screen reader calls run there, so a slow one never
 //! delays a key or a sound. The game's side sends commands and reads end
-//! reports; it never waits for the thread.
+//! reports; it waits for the thread only when it closes.
 
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Progress, SpeechBackend, SpeechEnd};
+
+/// The game closes without waiting longer than this for the speech thread to
+/// send the last stop.
+const CLOSING: Duration = Duration::from_millis(500);
 
 /// What the speech thread is asked to do.
 pub enum Command {
@@ -31,7 +35,8 @@ pub trait Speaker {
     fn stop(&mut self);
     /// A call that waited for the end of utterance `id` returned `code`.
     fn returned(&mut self, _id: u64, _code: u32) {}
-    /// Called when `wait` has passed with no command.
+    /// Called when `wait` has passed with no command, or before the thread
+    /// ends.
     fn tick(&mut self) {}
     /// How long to wait for a command before calling `tick`; `None` to
     /// wait for the next command.
@@ -95,8 +100,8 @@ impl SpeechThread {
     }
 
     /// Ends the speech thread and waits until it has handed the screen
-    /// reader what was said last. Dropping does not wait: a speech thread
-    /// made right after could then be overtaken by this one.
+    /// reader what was said last. Dropping waits only for a moment: a speech
+    /// thread made right after could then be overtaken by this one.
     pub fn finish(mut self) {
         let _ = self.commands.send(Command::Quit);
         if let Some(thread) = self.thread.take() {
@@ -140,8 +145,16 @@ impl SpeechBackend for SpeechThread {
 }
 
 impl Drop for SpeechThread {
+    /// The program may end right after, and with it a stop not sent yet.
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Quit);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let start = Instant::now();
+        while !thread.is_finished() && start.elapsed() < CLOSING {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -169,14 +182,30 @@ fn serve(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
             .iter()
             .rposition(|c| matches!(c, Command::Speak(..)))
             .unwrap_or(0);
+        let mut quit = false;
         for (i, command) in batch.into_iter().enumerate() {
             match command {
                 Command::Returned(id, code) => speaker.returned(id, code),
-                Command::Quit => return,
+                Command::Quit => quit = true,
                 _ if i < last_speak => {}
                 Command::Speak(id, text) => speaker.speak(id, &text),
                 Command::Stop => speaker.stop(),
             }
+        }
+        if quit {
+            return send_last_stop(commands, speaker);
+        }
+    }
+}
+
+/// A stop may still wait for its time. It is sent then, unless the speech
+/// ends before.
+fn send_last_stop(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
+    while let Some(wait) = speaker.wait() {
+        match commands.recv_timeout(wait) {
+            Ok(Command::Returned(id, code)) => speaker.returned(id, code),
+            Ok(_) => {}
+            Err(_) => return speaker.tick(),
         }
     }
 }
@@ -185,7 +214,6 @@ fn serve(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     /// Waits up to two seconds of real time for `done`.
     fn eventually(mut done: impl FnMut() -> bool) -> bool {
