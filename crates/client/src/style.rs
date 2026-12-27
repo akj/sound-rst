@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
-use soundrts_world::defs::{FileLine, FileProblems, Problem, code_lines};
+use soundrts_world::defs::{FileLine, FileProblems, MAX_PROBLEMS, Problem, What, code_lines};
 use soundrts_world::events::Reason;
 use soundrts_world::msg::{Msg, MsgPart, is_name};
 use soundrts_world::nofloat::py_float;
@@ -749,8 +749,9 @@ fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> V
                     dict.entry(name.clone()).or_default();
                 }
                 Some(n) => {
-                    let what = format!("more than {MAX_STYLE_OBJECTS} objects; {} ignored", n);
-                    problems.add(line, || what);
+                    problems.add(line, || {
+                        format!("more than {MAX_STYLE_OBJECTS} objects; {n} ignored")
+                    });
                     refused = true;
                 }
                 None => r.refuse(|| "a definition without a name".to_owned()),
@@ -831,8 +832,24 @@ impl Style {
     /// changes, at most [`MAX_STYLE_DEPTH`] times over and until the style
     /// holds [`MAX_STYLE_SIZE`].
     fn apply_inheritance(&mut self) -> Vec<Problem> {
-        let mut problems = Vec::new();
         let mut no_parent = BTreeSet::new();
+        let stopped = self.inherit(&mut no_parent);
+        let more = no_parent.len().saturating_sub(MAX_PROBLEMS);
+        let told = no_parent.into_iter().take(MAX_PROBLEMS);
+        let mut problems: Vec<Problem> = told.map(of_the_style).collect();
+        if more > 0 {
+            problems.push(Problem {
+                at: FileLine::whole("style"),
+                what: What::More(more),
+            });
+        }
+        problems.extend(stopped.map(of_the_style));
+        problems
+    }
+
+    /// Adds each parent that is not there to `no_parent`. Returns why the
+    /// inheritance stopped early, if it did.
+    fn inherit(&mut self, no_parent: &mut BTreeSet<String>) -> Option<String> {
         let mut total = self.size();
         for _ in 0..=MAX_STYLE_DEPTH {
             let mut modified = false;
@@ -847,9 +864,7 @@ impl Style {
                     let (Some(parent), Some(object)) = (self.dict.get(p), self.dict.get(&ko))
                     else {
                         let what = format!("{ko}.is_a: {p} doesn't exist");
-                        if no_parent.insert(what.clone()) {
-                            problems.push(of_the_style(what));
-                        }
+                        no_parent.insert(what);
                         continue;
                     };
                     let mut child = object.clone();
@@ -859,10 +874,9 @@ impl Style {
                     }
                     total = total.saturating_add(filled.bytes);
                     if total > MAX_STYLE_SIZE {
-                        problems.push(of_the_style(format!(
+                        return Some(format!(
                             "more than {MAX_STYLE_SIZE} bytes once inherited; inheritance stops"
-                        )));
-                        return problems;
+                        ));
                     }
                     if let Some(object) = self.dict.get_mut(&ko) {
                         *object = child;
@@ -871,13 +885,12 @@ impl Style {
                 }
             }
             if !modified {
-                return problems;
+                return None;
             }
         }
-        problems.push(of_the_style(format!(
+        Some(format!(
             "inheritance deeper than {MAX_STYLE_DEPTH} generations; it stops there"
-        )));
-        problems
+        ))
     }
 
     /// The style of a type, with what it inherits. A type that no style
@@ -916,7 +929,7 @@ impl Style {
 )]
 mod tests {
     use super::*;
-    use soundrts_world::defs::{MAX_PROBLEMS, sentences};
+    use soundrts_world::defs::sentences;
 
     fn words(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()

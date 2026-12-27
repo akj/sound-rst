@@ -163,9 +163,7 @@ pub fn check_with(
                 Chapter::Mission { .. } => None,
             });
             for file in std::iter::once("campaign.txt".to_owned()).chain(cut_scenes) {
-                if let Some(file) = c.resources.text_file(&file)
-                    && file.text.len() <= MAX_TEXT_BYTES
-                {
+                if let Some(file) = c.resources.text_file(&file) {
                     mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
                 }
             }
@@ -347,8 +345,9 @@ fn mistakes_of_layers(res: &mut Resources) -> Vec<Problem> {
     mistakes
 }
 
-/// Each word of the title of a map or of a `campaign.txt`, with its line and the recording that it plays with what is loaded. None for a text
-/// over the limit, which is not checked.
+/// Each word of the title of a map or of a `campaign.txt`, with its line and
+/// the recording that it plays with what is loaded. None for a text over the
+/// limit, which is not checked.
 type TitleWords = Vec<(usize, String, Option<Kept>)>;
 
 fn title_words(res: &Resources, text: &str) -> TitleWords {

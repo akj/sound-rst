@@ -509,8 +509,11 @@ impl Package {
         (mods.map(str::to_owned).collect(), problems)
     }
 
-    /// The text file at `path`, named by this package.
+    /// The text file at `path`, named by this package. None for a folder.
     pub fn text_file(&self, path: &str) -> Option<TextFile> {
+        if !self.isfile(path) {
+            return None;
+        }
         Some(TextFile {
             text: self.read_text(path)?,
             path: format!("{}/{path}", self.name),

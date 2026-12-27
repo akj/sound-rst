@@ -43,7 +43,14 @@ impl Chapter {
     pub fn title(&self, res: &Resources) -> Msg {
         match self {
             Chapter::Mission { map, .. } => mission_title(res, map),
-            Chapter::CutScene { title, .. } => title.clone(),
+            Chapter::CutScene { title, .. } => {
+                let sounds = res.sounds();
+                let can_be_said = |part: &&MsgPart| match part {
+                    MsgPart::Name(name) => sounds.has(name),
+                    _ => true,
+                };
+                title.iter().filter(can_be_said).cloned().collect()
+            }
         }
     }
 
@@ -119,7 +126,7 @@ impl Campaign {
         let title = title.unwrap_or_else(|| vec![MsgPart::literal(name.as_str())]);
         // `mods.txt` is no file of lines: it holds the names, separated by
         // commas.
-        let mods = resources.read_text("mods.txt");
+        let mods = resources.text_file("mods.txt").map(|file| file.text);
         let mods = mods.or_else(|| lines.get("mods").map(|(_, mods)| mods.clone()));
         let mut campaign = Campaign {
             name,

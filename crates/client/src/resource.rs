@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use soundrts_protocol::{MapHash, MapInfo};
-use soundrts_world::defs::{FileLine, FileProblems, Problem};
+use soundrts_world::defs::{FileLine, FileProblems, MAX_TEXT_BYTES, Problem};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
@@ -376,6 +376,10 @@ impl Resources {
     /// Each word of a map, a cut scene or a `campaign.txt` that should name a
     /// phrase or a sound and names none.
     pub fn words_that_name_nothing(&self, file: &str, text: &str) -> Vec<Problem> {
+        // The game does not read such a text.
+        if text.len() > MAX_TEXT_BYTES {
+            return Vec::new();
+        }
         let mut problems = FileProblems::of(file);
         for (line, word) in soundrts_import::words_a_map_says(text) {
             match MsgPart::named(&word) {

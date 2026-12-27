@@ -377,11 +377,12 @@ impl<C> Bindings<C> {
                 };
                 left = l;
                 let Some((line, _)) = expanded else {
-                    let start: String = raw.chars().take(80).collect();
-                    let what = format!(
-                        "it is ignored (longer than {MAX_BINDING_LINE_BYTES} bytes once its definitions are applied): {start}"
-                    );
-                    of_the_file.add(number, || what);
+                    of_the_file.add(number, || {
+                        let start: String = raw.chars().take(80).collect();
+                        format!(
+                            "it is ignored (longer than {MAX_BINDING_LINE_BYTES} bytes once its definitions are applied): {start}"
+                        )
+                    });
                     continue;
                 };
                 let result = if line.starts_with("#define ") {
