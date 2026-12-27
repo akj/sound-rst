@@ -33,7 +33,7 @@ pub fn single_player_menu(cx: &mut Client) -> Result<(), Exit> {
 pub(crate) fn build_single_player_menu(cx: &Client) -> Menu {
     let mut choices = Vec::new();
     for c in cx.res.campaigns() {
-        let title = c.title.clone();
+        let title = cx.res.campaign_title(&c);
         let c = Rc::new(c);
         choices.push(Choice::new(
             title,
@@ -64,11 +64,11 @@ pub(crate) fn build_single_player_menu(cx: &Client) -> Menu {
 pub fn training_menu(cx: &mut Client) -> Result<(), Exit> {
     let mut menu = Menu::remembering(cx, msg(Phrase::StartAGameOn), "mapmenu");
     for m in cx.res.multiplayer_maps() {
-        let title = m.title.clone();
-        menu.append(
+        let title = cx.res.map_title(&m);
+        menu.append_map(
+            m.title.clone(),
             title,
             Action::run(move |cx| players_menu(cx, m.clone()).map(|()| Flow::Stay)),
-            None,
         );
     }
     menu.append(msg(Phrase::QuitMenuItem), Action::Nothing, None);

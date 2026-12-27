@@ -34,17 +34,19 @@ use crate::package::read_file;
 /// The name and version of the format, on a save's first line.
 pub const SAVE_FORMAT: &str = "soundrts-save-1";
 
-/// The longest first line of a save read, in bytes.
-pub const MAX_SAVE_HEADER_BYTES: usize = 64 * 1024;
+/// The longest first line of a save read, in bytes: room for the longest
+/// title in any language and the most units selected.
+pub const MAX_SAVE_HEADER_BYTES: usize = 128 * 1024;
 
 /// The most saves the list shows, newest first.
 pub const MAX_SAVES_LISTED: usize = 500;
 
-/// The most parts of a save's title read.
-pub const MAX_TITLE_PARTS: usize = 16;
+/// The most parts of a save's title: the longest title of a map, after the
+/// sound of a map that is not official and the map's name.
+pub const MAX_TITLE_PARTS: usize = soundrts_protocol::MAX_TITLE_PARTS + 2;
 
-/// The most characters of a word of a save's title read.
-pub const MAX_TITLE_WORD_CHARS: usize = 64;
+/// The most characters of one phrase of a title.
+pub const MAX_TITLE_WORD_CHARS: usize = 200;
 
 /// The most units selected a save may restore.
 pub const MAX_SELECTION: usize = 10_000;
@@ -160,7 +162,7 @@ pub fn write_save(
         format: SAVE_FORMAT.to_owned(),
         sim_version: SIM_VERSION,
         game: info.game.clone(),
-        title: info.title.clone(),
+        title: clean_title(&info.title),
         game_time_ms: record.game_time_ms(),
         saved_at,
         last_game: slot == Slot::LastGame,
@@ -318,12 +320,18 @@ fn parse_header(line: &[u8]) -> Option<SaveHeader> {
     Some(header)
 }
 
-/// A title read from a file, kept to what a title is: a few words of
-/// letters, digits, spaces and `._-`, names and counts.
+/// A title written to a file or read from it, kept to what a title is: a
+/// few words, names and counts. Words keep the marks of their language, but
+/// no character that cannot be heard and could change how the words around
+/// it are said, and no markup.
 fn clean_title(title: &Msg) -> Msg {
     let clean = |s: &str| -> String {
         s.chars()
-            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-'))
+            .filter(|c| {
+                let of_direction = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}');
+                !c.is_control() && !of_direction && !matches!(c, '<' | '>')
+            })
             .take(MAX_TITLE_WORD_CHARS)
             .collect()
     };
@@ -335,7 +343,7 @@ fn clean_title(title: &Msg) -> Msg {
             other => other.clone(),
         })
         .filter(|p| match p {
-            MsgPart::Literal(s) => !s.is_empty(),
+            MsgPart::Literal(s) => !s.trim().is_empty(),
             MsgPart::Name(s) => soundrts_world::msg::is_name(s),
             _ => true,
         })

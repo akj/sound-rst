@@ -25,9 +25,9 @@ use crate::audio::DEFAULT_VOLUME;
 use crate::clock::ClockRef;
 use crate::input::{Input, InputPoint, Key, KeyDown};
 use crate::log::Log;
-use crate::message::{Category, News, Parts, Policy, Subject, translate_and_collapse};
+use crate::message::{Category, News, Parts, Policy, Subject, keep, translate_and_collapse};
 use crate::sound::Audio;
-use crate::sound_cache::{Sounds, Spoken};
+use crate::sound_cache::{Kept, Sounds, Spoken};
 use crate::tts::Tts;
 
 /// The log keeps at most this many messages; past it, the oldest goes.
@@ -190,7 +190,7 @@ impl VoiceChannel {
 
     /// Starts saying `parts` at these speaker volumes, or only their
     /// recorded sounds, instead of what was being said.
-    pub fn play(&mut self, parts: &Msg, (lv, rv): (f64, f64), kind: VoiceKind, which: Parts) {
+    fn play(&mut self, parts: &[Kept], (lv, rv): (f64, f64), kind: VoiceKind, which: Parts) {
         if self.debug_mode && which != Parts::Sounds {
             self.log.said(&self.words(parts));
         }
@@ -220,19 +220,26 @@ impl VoiceChannel {
 
     /// The words of a message as the speech device gets them, without its
     /// recorded sounds.
-    pub fn words(&self, parts: &Msg) -> String {
-        let texts: Vec<String> = translate_and_collapse(parts, &self.sounds, Parts::Texts)
-            .into_iter()
-            .filter_map(|s| match s {
-                Spoken::Text(t) => Some(t),
-                Spoken::Sound(_) => None,
+    fn words(&self, parts: &[Kept]) -> String {
+        let texts: Vec<String> = parts
+            .iter()
+            .filter_map(|part| match part {
+                Kept::Text(t) => Some(t.to_string()),
+                // It has nothing to add, and is not opened.
+                Kept::Sound {
+                    otherwise: None, ..
+                } => None,
+                Kept::Sound { .. } => match self.sounds.spoken(part)? {
+                    Spoken::Text(t) => Some(t),
+                    Spoken::Sound(_) => None,
+                },
             })
             .collect();
         texts.join(" ")
     }
 
-    /// Whether a message has recorded sounds among its parts.
-    pub fn has_sounds(&self, parts: &Msg) -> bool {
+    /// Whether a message has recorded sounds that can be played.
+    fn has_sounds(&self, parts: &[Kept]) -> bool {
         !translate_and_collapse(parts, &self.sounds, Parts::Sounds).is_empty()
     }
 
@@ -326,6 +333,9 @@ pub struct EntryId(u64);
 pub struct Entry {
     id: EntryId,
     content: Content,
+    /// What the message became when it came: its map or its campaign may
+    /// be gone when it is said again.
+    kept: Vec<Kept>,
     heard: Heard,
 }
 
@@ -418,10 +428,10 @@ pub struct Voice {
     review: Review,
     /// The message of the log whose words were said last, as said (newer
     /// news may replace it in the log).
-    said_last: Option<Msg>,
+    said_last: Option<Vec<Kept>>,
     /// The message a review key said last, until an answer to another key
     /// or a message said now.
-    reviewed: Option<Msg>,
+    reviewed: Option<Vec<Kept>>,
     /// Inside the game loop: a message said now does not wait.
     in_game: bool,
     /// The counts waiting for the news of their moment to be complete,
@@ -544,8 +554,13 @@ impl Voice {
         }
     }
 
+    /// What a message becomes with the resources loaded now.
+    fn keep(&self, parts: &Msg) -> Vec<Kept> {
+        keep(parts, &self.channel.sounds)
+    }
+
     /// Starts saying `parts` on the voice channel.
-    fn play(&mut self, parts: &Msg, volumes: (f64, f64), kind: VoiceKind, which: Parts) {
+    fn play(&mut self, parts: &[Kept], volumes: (f64, f64), kind: VoiceKind, which: Parts) {
         self.cancelled = None;
         self.channel.play(parts, volumes, kind, which);
     }
@@ -568,11 +583,12 @@ impl Voice {
         self.update();
     }
 
-    /// Adds a message to the log.
-    fn push(&mut self, content: Content, heard: Heard) {
+    /// Adds a message to the log, with what it became.
+    fn push(&mut self, content: Content, kept: Vec<Kept>, heard: Heard) {
         self.log.push_back(Entry {
             id: EntryId(self.next_id),
             content,
+            kept,
             heard,
         });
         self.next_id += 1;
@@ -715,7 +731,8 @@ impl Voice {
             }
         }
         for news in lines.filter(|n| !n.parts.is_empty()) {
-            self.push(Content::News(news), Heard::No);
+            let kept = self.keep(&news.parts);
+            self.push(Content::News(news), kept, Heard::No);
         }
     }
 
@@ -809,23 +826,27 @@ impl Voice {
             Content::Now(_) => None,
         });
         let news = news.join(older_news)?;
+        if policy == Policy::Drop {
+            return None;
+        }
+        let kept = self.keep(&news.parts);
         // News that takes the place of news cut off is new: not cut off.
         let heard = match policy {
-            Policy::Drop => return None,
             Policy::Speak => Heard::Waiting {
                 sounds_only: false,
                 cut: false,
             },
-            Policy::Sound if self.channel.has_sounds(&news.parts) => Heard::Waiting {
+            Policy::Sound if self.channel.has_sounds(&kept) => Heard::Waiting {
                 sounds_only: true,
                 cut: false,
             },
-            Policy::Sound | Policy::Log => Heard::No,
+            Policy::Sound | Policy::Log | Policy::Drop => Heard::No,
         };
         let id = match older {
             Some(i) => {
                 let e = &mut self.log[i];
                 e.content = Content::News(news);
+                e.kept = kept;
                 e.heard = heard;
                 // Newer news is not what the screen reader silenced.
                 if self.cancelled == Some(e.id) {
@@ -834,7 +855,7 @@ impl Voice {
                 e.id
             }
             None => {
-                self.push(Content::News(news), heard);
+                self.push(Content::News(news), kept, heard);
                 EntryId(self.next_id - 1)
             }
         };
@@ -858,7 +879,8 @@ impl Voice {
             return false;
         }
         self.give_up_cut_news();
-        self.play(msg, CENTERED, kind, Parts::All);
+        let kept = self.keep(msg);
+        self.play(&kept, CENTERED, kind, Parts::All);
         let mut escaped = false;
         if !self.in_game {
             let interruptible = kind != VoiceKind::Alert;
@@ -880,8 +902,8 @@ impl Voice {
                 self.input.clear_keydowns();
             }
         }
-        self.push(content, Heard::Yes);
-        self.said_last = Some(msg.clone());
+        self.said_last = Some(kept.clone());
+        self.push(content, kept, Heard::Yes);
         self.reviewed = None;
         self.go_to_next_unsaid();
         self.active = false;
@@ -904,7 +926,8 @@ impl Voice {
         if !msg.is_empty() {
             self.give_up_cut_news();
             self.go_to_next_unsaid();
-            self.play(msg, volumes, VoiceKind::Item, Parts::All);
+            let kept = self.keep(msg);
+            self.play(&kept, volumes, VoiceKind::Item, Parts::All);
             self.active = false;
             self.history = false;
         }
@@ -915,7 +938,7 @@ impl Voice {
         self.give_up_cut_news();
         let e = &mut self.log[i];
         e.heard = Heard::Yes;
-        let parts = e.parts().clone();
+        let parts = e.kept.clone();
         self.said_last = Some(parts.clone());
         self.reviewed = Some(parts.clone());
         self.go_to_next_unsaid();
@@ -1035,7 +1058,7 @@ impl Voice {
             .reviewed
             .as_ref()
             .or(self.said_last.as_ref())
-            .map(|m| self.channel.words(m))
+            .map(|m| self.channel.words(m).replace('\0', " "))
             .filter(|w| !w.is_empty());
         let answer = match copied {
             Some(_) => msg(Phrase::Copied),
@@ -1105,7 +1128,7 @@ impl Voice {
                 } else {
                     VoiceKind::Info
                 };
-                let parts = e.parts().clone();
+                let parts = e.kept.clone();
                 if which == Parts::All {
                     self.said_last = Some(parts.clone());
                 }

@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use soundrts_world::msg::{Cue, MsgPart, Pause, Phrase, is_name};
 
@@ -68,6 +68,23 @@ impl Recording {
             sound: None,
         }
     }
+}
+
+/// What a part of a message kept to be said again became: its words, or the
+/// recording to open again, since a decoded sound is large and the map it
+/// came with may be gone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kept {
+    /// Shared with the cache: a story can say one long phrase many times.
+    Text(Arc<str>),
+    Sound {
+        name: String,
+        package: Package,
+        path: String,
+        /// Said if the recording cannot be opened: the English words of a
+        /// phrase.
+        otherwise: Option<&'static str>,
+    },
 }
 
 /// The phrases of a language file, in the order of the file: each line is
@@ -125,13 +142,18 @@ fn recordings(package: &Package, dir: &str) -> Vec<(String, String)> {
 /// opened when first used: it can play at once, and the rest of a long one
 /// is decoded meanwhile.
 pub struct SoundCache {
-    txt: HashMap<String, String>,
+    txt: HashMap<String, Arc<str>>,
     /// The place of each phrase among the phrases, in the order the
     /// language files give them.
     rank: HashMap<String, usize>,
     sounds: HashMap<String, Recording>,
     /// Started by the first long sound.
     decoder: Option<DecoderThread>,
+    /// The recordings of a map or a campaign that is gone, opened again and
+    /// still in use: a message can name one many times.
+    reopened: Vec<(Kept, Weak<SoundBuffer>)>,
+    /// The recordings that cannot be opened, so that each is tried once.
+    broken: Vec<Kept>,
     /// The names that named nothing, each reported once.
     missing: HashSet<String>,
     params: Arc<Parameters>,
@@ -157,6 +179,8 @@ impl SoundCache {
             rank: HashMap::new(),
             sounds: HashMap::new(),
             decoder: None,
+            reopened: Vec::new(),
+            broken: Vec::new(),
             missing: HashSet::new(),
             params,
             log,
@@ -164,7 +188,7 @@ impl SoundCache {
         for (name, words) in cache.phrases_of(texts) {
             let next = cache.rank.len();
             cache.rank.entry(name.clone()).or_insert(next);
-            cache.txt.insert(name, words);
+            cache.txt.insert(name, words.into());
         }
         for (package, dir) in sound_dirs.iter().rev() {
             for (name, path) in recordings(package, dir) {
@@ -182,8 +206,8 @@ impl SoundCache {
             }
         }
         // The silences are used as random noises in style.txt.
-        cache.txt.insert(SHORT_SILENCE.to_owned(), ",".to_owned());
-        cache.txt.insert(SILENCE.to_owned(), ".".to_owned());
+        cache.txt.insert(SHORT_SILENCE.to_owned(), ",".into());
+        cache.txt.insert(SILENCE.to_owned(), ".".into());
         cache
     }
 
@@ -231,7 +255,7 @@ impl SoundCache {
             } else if let Some(words) = txt.remove(&name) {
                 let next = self.rank.len();
                 self.rank.entry(name.clone()).or_insert(next);
-                self.txt.insert(name, words);
+                self.txt.insert(name, words.into());
             }
         }
         let mut sounds = HashMap::new();
@@ -280,11 +304,7 @@ impl SoundCache {
         if let Some(recording) = self.sounds.get(name) {
             match self.open(name, recording) {
                 Ok((sound, rest)) => {
-                    if let Some(rest) = rest {
-                        self.decoder
-                            .get_or_insert_with(DecoderThread::spawn)
-                            .take(rest);
-                    }
+                    self.decode(rest);
                     if let Some(recording) = self.sounds.get_mut(name) {
                         recording.sound = Some(sound.clone());
                     }
@@ -306,41 +326,134 @@ impl SoundCache {
     }
 
     pub fn text(&self, key: &str) -> Option<&str> {
-        self.txt.get(key).map(String::as_str)
+        self.txt.get(key).map(|t| &**t)
     }
 
-    /// What a name becomes: its phrase, else its sound. A name that names
-    /// nothing says nothing, and is reported once: it is never said as
-    /// written, since a map from a server chooses its names.
-    fn named(&mut self, name: &str) -> Option<Spoken> {
-        if let Some(t) = self.text(name) {
-            return Some(Spoken::Text(t.to_owned()));
-        }
-        let sound = self.get_sound(name, false).map(Spoken::Sound);
-        if sound.is_none() && self.missing.len() < 1000 && self.missing.insert(name.to_owned()) {
+    /// The recording that a name plays: none if it has words.
+    pub fn recording(&self, name: &str) -> Option<Kept> {
+        let recording = self
+            .sounds
+            .get(name)
+            .filter(|_| self.text(name).is_none())?;
+        Some(Kept::Sound {
+            name: name.to_owned(),
+            package: recording.package.clone(),
+            path: recording.path.clone(),
+            otherwise: None,
+        })
+    }
+
+    /// What a name becomes: its phrase, else its recording.
+    fn named(&self, name: &str) -> Option<Kept> {
+        let words = self.txt.get(name).map(|t| Kept::Text(t.clone()));
+        words.or_else(|| self.recording(name))
+    }
+
+    /// As [`SoundCache::named`]. A name that names nothing says nothing, and
+    /// is reported once: it is never said as written, since a map from a
+    /// server chooses its names.
+    fn named_or_reported(&mut self, name: &str) -> Option<Kept> {
+        let kept = self.named(name);
+        if kept.is_none() && self.missing.len() < 1000 && self.missing.insert(name.to_owned()) {
             self.log
                 .warning(format!("{name} names no phrase and no sound"));
         }
-        sound
+        kept
     }
 
-    /// What a message part becomes: words to speak or a sound to play, or
-    /// nothing for a name that names nothing. A phrase is the words or
-    /// the recording that the resources have for it, in the player's
-    /// language, and else its English words.
-    pub fn translate(&mut self, part: &MsgPart) -> Option<Spoken> {
+    /// What a message part becomes, to be said now or later with
+    /// [`SoundCache::spoken`], whatever is loaded then; nothing for a name
+    /// that names nothing. A phrase is the words or the recording that the
+    /// resources have for it, in the player's language, and else its
+    /// English words. No recording is opened.
+    pub fn keep(&mut self, part: &MsgPart) -> Option<Kept> {
         Some(match part {
-            MsgPart::Phrase(p) => {
-                let known = self.has(p.id()).then(|| self.named(p.id())).flatten();
-                known.unwrap_or_else(|| Spoken::Text(p.english().to_owned()))
-            }
-            MsgPart::Sound(c) => return self.named(c.sound()),
-            MsgPart::Count(n) => Spoken::Text(n.to_string()),
-            MsgPart::Pause(Pause::Short) => Spoken::Text(",".to_owned()),
-            MsgPart::Pause(Pause::Long) => Spoken::Text(".".to_owned()),
-            MsgPart::Literal(t) => Spoken::Text(t.clone()),
-            MsgPart::Name(name) => return self.named(name),
+            MsgPart::Phrase(p) => match self.named(p.id()) {
+                Some(Kept::Sound {
+                    name,
+                    package,
+                    path,
+                    ..
+                }) => Kept::Sound {
+                    name,
+                    package,
+                    path,
+                    otherwise: Some(p.english()),
+                },
+                words => words.unwrap_or_else(|| Kept::Text(p.english().into())),
+            },
+            MsgPart::Sound(c) => return self.named_or_reported(c.sound()),
+            MsgPart::Count(n) => Kept::Text(n.to_string().into()),
+            MsgPart::Pause(Pause::Short) => Kept::Text(",".into()),
+            MsgPart::Pause(Pause::Long) => Kept::Text(".".into()),
+            MsgPart::Literal(t) => Kept::Text(t.as_str().into()),
+            MsgPart::Name(name) => return self.named_or_reported(name),
         })
+    }
+
+    /// The words, or the sound with its volume of now, of a part kept.
+    /// Nothing for a recording that cannot be opened and has no words.
+    pub fn spoken(&mut self, kept: &Kept) -> Option<Spoken> {
+        let (name, package, path, otherwise) = match kept {
+            Kept::Text(t) => return Some(Spoken::Text(t.to_string())),
+            Kept::Sound {
+                name,
+                package,
+                path,
+                otherwise,
+            } => (name, package, path, otherwise),
+        };
+        let loaded = |r: &Recording| r.package == *package && r.path == *path;
+        let sound = if self.broken.contains(kept) {
+            None
+        } else if self.sounds.get(name).is_some_and(loaded) {
+            self.get_sound(name, false)
+        } else if let Some(sound) = self.reopened(kept) {
+            sound.set_volume(self.params.sound_volume(name, &sound.mod_name));
+            // The rest of a long one can turn out bad.
+            sound.refusal().is_none().then_some(sound)
+        } else {
+            match self.open(name, &Recording::new(package, path.clone())) {
+                Ok((sound, rest)) => {
+                    self.decode(rest);
+                    self.reopened.push((kept.clone(), Arc::downgrade(&sound)));
+                    Some(sound)
+                }
+                Err(e) => {
+                    let package = &package.name;
+                    self.log
+                        .warning(format!("couldn't load {path} from {package}: {e}"));
+                    None
+                }
+            }
+        };
+        if sound.is_none() && !self.broken.contains(kept) {
+            self.broken.push(kept.clone());
+        }
+        let words = || otherwise.map(|t| Spoken::Text(t.to_owned()));
+        sound.map(Spoken::Sound).or_else(words)
+    }
+
+    /// A recording opened again that is still in use.
+    fn reopened(&mut self, kept: &Kept) -> Option<Sound> {
+        self.reopened.retain(|(_, sound)| sound.strong_count() > 0);
+        let (_, sound) = self.reopened.iter().find(|(k, _)| k == kept)?;
+        sound.upgrade()
+    }
+
+    /// What a message part becomes now: words to speak or a sound to play.
+    pub fn translate(&mut self, part: &MsgPart) -> Option<Spoken> {
+        let kept = self.keep(part)?;
+        self.spoken(&kept)
+    }
+
+    /// Decodes the rest of a sound in the background.
+    fn decode(&mut self, rest: Option<Decoding>) {
+        if let Some(rest) = rest {
+            self.decoder
+                .get_or_insert_with(DecoderThread::spawn)
+                .take(rest);
+        }
     }
 
     /// Applies the parameters' volumes again to the loaded sounds.
@@ -385,6 +498,18 @@ impl Sounds {
 
     pub fn translate(&self, part: &MsgPart) -> Option<Spoken> {
         self.0.borrow_mut().translate(part)
+    }
+
+    pub fn keep(&self, part: &MsgPart) -> Option<Kept> {
+        self.0.borrow_mut().keep(part)
+    }
+
+    pub fn recording(&self, name: &str) -> Option<Kept> {
+        self.0.borrow().recording(name)
+    }
+
+    pub fn spoken(&self, kept: &Kept) -> Option<Spoken> {
+        self.0.borrow_mut().spoken(kept)
     }
 
     pub fn update_volumes(&self, params: Arc<Parameters>) {

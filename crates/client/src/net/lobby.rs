@@ -10,8 +10,9 @@ use soundrts_protocol::{
 use soundrts_world::msg::{Msg, MsgPart, Phrase, comma, msg, nb2msg, period};
 
 use super::words;
-use crate::mapfile::{Map, title_of};
+use crate::mapfile::Map;
 use crate::message::RoomTopic;
+use crate::resource::Resources;
 use crate::style::Style;
 
 /// The most players a client keeps for a server's lobby. A server takes
@@ -305,8 +306,9 @@ fn names(list: impl IntoIterator<Item = Msg>) -> Msg {
 }
 
 impl RoomModel {
-    pub fn title(&self) -> Msg {
-        title_of(&self.state.map)
+    /// The title of the room's map, in the map's own words once it is here.
+    pub fn title(&self, res: &Resources) -> Msg {
+        res.room_title(&self.state.map, self.map().as_deref())
     }
 
     pub fn slot_of(&self, login: &Login) -> Option<SlotIndex> {
@@ -345,13 +347,13 @@ impl RoomModel {
 
     /// What is said on entering the room: the map, whether it takes
     /// watchers, and the seats that do not have the full income.
-    pub fn welcome(&self) -> Msg {
+    pub fn welcome(&self, res: &Resources) -> Msg {
         let watchers = if self.state.takes_watchers {
             Phrase::WatchersWelcome
         } else {
             Phrase::NoWatchers
         };
-        let mut m = [self.title(), comma(), msg(watchers)].concat();
+        let mut m = [self.title(res), comma(), msg(watchers)].concat();
         if let Some(incomes) = self.incomes() {
             m.extend(period());
             m.extend(incomes);

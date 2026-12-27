@@ -250,6 +250,8 @@ The game checks the names when it loads the files:
 
   The name of a terrain in `speed_on_terrain` is not checked, because the maps name the terrains.
 
+The menus say the title of a map or a campaign in its own words, before it is loaded. A recording that only the map or the campaign has is not played there: write the title in words.
+
 Each package's names are its own. A mod that you install can give other words, or another recording, for a name of the game. A map that came from a server can only add names: see [Play with others](#play-with-others).
 
 The mods that come with the game are in the folder `data\mods` next to the program, which is not the data folder. A mod of the same name in the `mods` folder of your settings folder takes the place of the one that comes with the game.

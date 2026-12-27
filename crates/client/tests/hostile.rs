@@ -27,13 +27,21 @@ use soundrts::bindings::{BindingError, Bindings, Chord};
 use soundrts::clock::Clock;
 use soundrts::input::{Key, Mods};
 use soundrts::log::Log;
+use soundrts::mapfile::Map;
+use soundrts::multiplayer::play_on;
+use soundrts::net::lobby::MAX_LOBBY_ROOMS;
 use soundrts::package::TextFile;
 use soundrts::parameters::Parameters;
 use soundrts::sound_cache::{SoundCache, read_language_file};
 use soundrts::style::Style;
-use soundrts::testkit::{FakeServer, FakeStream, Harness, Script, TestGame, game_root, slot};
+use soundrts::testkit::{
+    FakeServer, FakeStream, Harness, Script, TestGame, game_root, slot, snapshot,
+};
 use soundrts_protocol::game::{RulesHash, SeatFrame, encode_frame};
-use soundrts_protocol::{ClockChange, Computer, Login, SeatChange, Skill, SlotPlayer, Speed};
+use soundrts_protocol::{
+    ClockChange, Computer, Login, MapFileName, MapInfo, RoomId, RoomSummary, SeatChange, ServerMsg,
+    Skill, SlotPlayer, Speed,
+};
 use soundrts_world::msg::MsgPart;
 use soundrts_world::player::{Objective, StatEvent, StatTarget};
 use soundrts_world::{EntityId, Event, KnownEntity, Place, TurnChange, TurnMessage};
@@ -1417,4 +1425,85 @@ fn ended_on_events(events: usize) -> bool {
 fn a_change_that_ends_no_turn_may_bring_as_many_events_as_may_wait() {
     assert!(!ended_on_events(65_536));
     assert!(ended_on_events(65_537));
+}
+
+/// A server lists as many rooms as a client keeps on one map that the player
+/// has, each with other counts of players and another name, and invites the
+/// player to them. The words of the map, 30,000 phrases, are read once and
+/// not for each room or each invitation.
+#[test]
+fn a_lobby_full_of_rooms_on_one_map_opens_at_once() {
+    use std::io::Write;
+    let mut words = "my_isle = The Isle of Skye\n".to_owned();
+    for n in 0..30_000 {
+        words.push_str(&format!("phrase_{n} = words\n"));
+    }
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in [("map.txt", "title my_isle\n"), ("text/en.txt", &words)] {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(text.as_bytes()).unwrap();
+    }
+    let bytes = w.finish().unwrap().into_inner();
+    let map = Map::from_bytes(bytes.clone(), "isle.zip").unwrap();
+    let info = map.info().unwrap();
+    let script = Script::new().at(22.0).tap(Key::Down);
+    let mut h = Harness::new("en", script.at(60.0).tap(Key::LShift));
+    let folder = h.client.paths.downloaded().join("multi");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("isle.zip"), bytes).unwrap();
+    let (server, conn) = FakeServer::new(h.clock.clone());
+    let content = h.client.res.content_hash();
+    let mut lobby = snapshot("andrew", &["bob"]);
+    lobby.rooms = (0..MAX_LOBBY_ROOMS)
+        .map(|n| RoomSummary {
+            id: RoomId(n as u32 + 1),
+            host: Login::new("bob").unwrap(),
+            map: MapInfo {
+                file_name: MapFileName::new(format!("isle{n}.zip")).unwrap(),
+                nb_players_min: (n % 200) as u8 + 1,
+                nb_players_max: 255,
+                ..info.clone()
+            },
+            speed: Speed::Normal,
+            open: true,
+            content: content.clone(),
+            players: Vec::new(),
+            started: false,
+            takes_watchers: true,
+        })
+        .collect();
+    for n in 0..200 {
+        let (room, by) = (RoomId(n + 1), Login::new("bob").unwrap());
+        server.at(30.0, ServerMsg::Invited { room, by });
+    }
+    let start = Instant::now();
+    let redial = server.redial();
+    let _ = play_on(&mut h.client, conn, lobby, content, None, redial);
+    assert!(start.elapsed() < 5 * CASE_BOUND, "{:?}", start.elapsed());
+    let said = h.said_since(0);
+    assert!(
+        said.contains(&"join bob isle0 The Isle of Skye , 0 players on 255".to_owned()),
+        "{said:?}"
+    );
+}
+
+/// A map names one damaged recording many times: it is opened once, while
+/// the map is loaded and after it is gone.
+#[test]
+fn a_damaged_recording_that_a_message_repeats_is_opened_once() {
+    let mut h = Harness::new("en", Script::new());
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(folder.path().join("sounds/song")).unwrap();
+    std::fs::write(folder.path().join("map.txt"), "title song/isle\n").unwrap();
+    std::fs::write(folder.path().join("sounds/song/isle.ogg"), "no recording").unwrap();
+    let map = Map::from_path(folder.path()).unwrap();
+    h.client.res.set_map(Some(&map));
+    let song = vec![MsgPart::Name("song/isle".to_owned()); 50];
+    h.client.voice.alert(&song);
+    let failures = |h: &Harness| h.log_text().matches("couldn't load").count();
+    assert_eq!(failures(&h), 1);
+    h.client.res.set_map(None);
+    h.client.voice.previous();
+    assert_eq!(failures(&h), 2);
 }

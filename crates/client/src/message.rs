@@ -8,7 +8,7 @@ use soundrts_world::events::Reason;
 use soundrts_world::msg::{Msg, Phrase, comma, msg, nb2msg};
 use soundrts_world::{Place, SquareId};
 
-use crate::sound_cache::{Sounds, Spoken};
+use crate::sound_cache::{Kept, Sounds, Spoken};
 
 /// The kind of news a message is. What the player asks for (moving the
 /// cursor, a status key, an order's confirmation) is not news.
@@ -361,26 +361,29 @@ impl News {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Parts {
     All,
-    Texts,
     Sounds,
 }
 
+/// What each part of a message becomes with the resources loaded now. It
+/// stays so when others are loaded: a message kept is said again in the
+/// words it had.
+pub fn keep(parts: &Msg, sounds: &Sounds) -> Vec<Kept> {
+    parts.iter().filter_map(|p| sounds.keep(p)).collect()
+}
+
 /// A message as texts and sounds, with neighbouring texts joined by a
-/// space. Texts that a sound separated stay separate even without the
-/// sounds.
-pub fn translate_and_collapse(parts: &Msg, sounds: &Sounds, which: Parts) -> Vec<Spoken> {
+/// space. Texts that a sound separates stay separate.
+pub fn translate_and_collapse(parts: &[Kept], sounds: &Sounds, which: Parts) -> Vec<Spoken> {
     let mut result: Vec<Spoken> = Vec::new();
     let mut after_text = false;
     for part in parts {
-        let Some(spoken) = sounds.translate(part) else {
+        let Some(spoken) = sounds.spoken(part) else {
             continue;
         };
         match spoken {
             Spoken::Sound(s) => {
                 after_text = false;
-                if which != Parts::Texts {
-                    result.push(Spoken::Sound(s));
-                }
+                result.push(Spoken::Sound(s));
             }
             Spoken::Text(_) if which == Parts::Sounds => {}
             Spoken::Text(t) => {

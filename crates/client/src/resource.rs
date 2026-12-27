@@ -9,15 +9,21 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use soundrts_protocol::{MapHash, MapInfo};
+use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
 use crate::layers::{GameFile, InterfaceFile, Layer, Layers};
 use crate::log::Log;
-use crate::mapfile::Map;
+use crate::mapfile::{Map, name_of, title_of};
+use crate::net::lobby::MAX_LOBBY_ROOMS;
 use crate::package::{Package, PackageStack, TextFile};
 use crate::parameters::Parameters;
+use crate::saves::MAX_TITLE_WORD_CHARS;
 use crate::sound_cache::{SoundCache, Sounds, TEXT_FOLDER};
 use crate::style::Style;
 
@@ -64,6 +70,15 @@ pub fn preferred_language(chosen: Option<&str>, log: &Log) -> Option<String> {
     system
 }
 
+/// The languages whose files are read for `language`, English first.
+fn languages_read(language: &str) -> Vec<&str> {
+    if language == "en" {
+        vec!["en"]
+    } else {
+        vec!["en", language]
+    }
+}
+
 /// Called with the new mods and soundpacks whenever the layers change.
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
@@ -95,6 +110,10 @@ pub struct Resources {
     log: Log,
     on_change: Option<ChangeListener>,
     multi_maps: Option<(String, Vec<Arc<Map>>)>,
+    /// What the titles of the rooms of a server became, by the hash of the
+    /// map and the title. A server can name one map many times, and to read
+    /// the words of a map takes time.
+    room_titles: HashMap<(MapHash, Msg), Msg>,
 }
 
 impl Resources {
@@ -133,6 +152,7 @@ impl Resources {
             log,
             on_change: None,
             multi_maps: None,
+            room_titles: HashMap::new(),
         };
         r.reload();
         r
@@ -224,7 +244,14 @@ impl Resources {
         actual.join(",")
     }
 
-    fn reload(&mut self) {
+    /// The layers of the game with these mods, this campaign and this map,
+    /// with the mods and the soundpacks among them that exist.
+    fn layers_with(
+        &self,
+        mods: &str,
+        campaign: Option<Package>,
+        map: Option<Layer>,
+    ) -> (Layers, String, String) {
         let mut layers: Vec<Layer> = self
             .packages
             .0
@@ -233,21 +260,27 @@ impl Resources {
             .cloned()
             .map(Layer::Game)
             .collect();
-        self.mods = self.add_layers(&self.mods.clone(), &mut layers);
-        self.soundpacks = self.add_layers(&self.soundpacks.clone(), &mut layers);
-        layers.extend(self.campaign.clone().map(Layer::Campaign));
-        layers.extend(self.map.clone());
+        let mods = self.add_layers(mods, &mut layers);
+        let soundpacks = self.add_layers(&self.soundpacks, &mut layers);
+        layers.extend(campaign.map(Layer::Campaign));
+        layers.extend(map);
         let player = Package::from_path(&self.player).ok();
         let player = player.filter(|_| self.with_player).map(|p| {
             let name = self.player.display().to_string();
             p.with_name(&name)
         });
-        self.layers = Layers::new(layers, player);
+        (Layers::new(layers, player), mods, soundpacks)
+    }
+
+    fn best_language(&self, layers: &Layers) -> String {
+        best_language_match(self.preferred_language.as_deref(), &layers.languages())
+    }
+
+    fn reload(&mut self) {
+        (self.layers, self.mods, self.soundpacks) =
+            self.layers_with(&self.mods, self.campaign.clone(), self.map.clone());
         if self.previous_layers.as_ref() != Some(&self.layers) {
-            self.language = best_language_match(
-                self.preferred_language.as_deref(),
-                &self.available_languages(),
-            );
+            self.language = self.best_language(&self.layers);
             self.load_style_and_sounds();
             if let Some(f) = self.on_change.as_mut() {
                 f(&self.mods, &self.soundpacks);
@@ -259,12 +292,7 @@ impl Resources {
     /// Reads the style and the sound cache again, for the current language.
     pub fn load_style_and_sounds(&mut self) {
         let language = self.language.as_str();
-        let languages = if language == "en" {
-            vec!["en"]
-        } else {
-            vec!["en", language]
-        };
-        let phrases = self.layers.phrases(&languages);
+        let phrases = self.layers.phrases(&languages_read(language));
         let sounds = self.layers.sounds(language);
         let style = self.layers.style(language);
         // The phrases and the sounds come first: the style is refused each
@@ -294,6 +322,7 @@ impl Resources {
                 .warning(format!("{}: {} ignored", layer.describe(), file.path));
         }
         self.sounds.replace(cache);
+        self.room_titles.clear();
     }
 
     /// Changes the language, as if it were the best match.
@@ -319,14 +348,7 @@ impl Resources {
     /// Adds the map's resources as the top layer, or removes them. What a
     /// map that came from a server gives is in [`Layer::power`].
     pub fn set_map(&mut self, map: Option<&Map>) {
-        self.map = map.and_then(|m| {
-            let package = m.resources.clone()?;
-            Some(if m.downloaded {
-                Layer::MapFromServer(package)
-            } else {
-                Layer::Map(package)
-            })
-        });
+        self.map = map.and_then(Map::layer);
         self.reload();
         if let Some(map) = map {
             self.check_map(map);
@@ -352,16 +374,94 @@ impl Resources {
     pub fn words_that_name_nothing(&self, text: &str) -> Vec<(usize, String)> {
         let words = soundrts_import::words_a_map_says(text).into_iter();
         let mistakes = words.filter_map(|(line, word)| {
-            let what = match soundrts_world::msg::MsgPart::named(&word) {
-                Some(soundrts_world::msg::MsgPart::Name(n)) if !self.sounds.has(&n) => {
-                    "names no phrase and no sound"
-                }
+            let what = match MsgPart::named(&word) {
+                Some(MsgPart::Name(n)) if !self.sounds.has(&n) => "names no phrase and no sound",
                 Some(_) => return None,
                 None => "is not a name or a count",
             };
             Some((line, format!("{word} {what}")))
         });
         mistakes.collect()
+    }
+
+    /// The title of a map in the words that a game on it has for it. The
+    /// menus and a save keep them, whatever is loaded when they are said.
+    pub fn map_title(&self, map: &Map) -> Msg {
+        self.title_over(&map.title, &self.mods, self.campaign.clone(), map.layer())
+    }
+
+    /// The title of a campaign in the words that the campaign and its mods
+    /// have for it, or the name of its folder if nothing of it can be said.
+    pub fn campaign_title(&self, campaign: &Campaign) -> Msg {
+        let mods = campaign.mods.as_deref().unwrap_or(&self.mods);
+        let package = campaign.resources.clone();
+        let title = self.title_over(&campaign.title, mods, Some(package), None);
+        if title.is_empty() {
+            return vec![MsgPart::literal(campaign.name.as_str())];
+        }
+        title
+    }
+
+    /// The title of the map of a room, in the words of `map` if the player
+    /// has it.
+    pub fn room_title(&self, info: &MapInfo, map: Option<&Map>) -> Msg {
+        let layer = map.and_then(Map::layer);
+        self.title_over(&title_of(info), &self.mods, None, layer)
+    }
+
+    /// `title` with its names turned into the words of these mods, this
+    /// campaign and this map, up to [`MAX_TITLE_WORD_CHARS`] of each: a menu
+    /// can hold the title of one map many times. The name of a recording
+    /// that is loaded stays a name. Any other name goes: another map, loaded
+    /// when the title is said, could have words for it.
+    fn title_over(
+        &self,
+        title: &Msg,
+        mods: &str,
+        campaign: Option<Package>,
+        map: Option<Layer>,
+    ) -> Msg {
+        if !title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
+            return title.clone();
+        }
+        let loaded = mods == self.mods && campaign == self.campaign && map == self.map;
+        let sounds = if loaded {
+            self.sounds.clone()
+        } else {
+            self.phrases_with(mods, campaign, map)
+        };
+        let words = |part: &MsgPart| match part {
+            MsgPart::Name(name) => match sounds.text(name) {
+                Some(words) => {
+                    let start = words.chars().take(MAX_TITLE_WORD_CHARS);
+                    Some(MsgPart::Literal(start.collect()))
+                }
+                None => {
+                    let recording = sounds.recording(name);
+                    let is_loaded = recording == self.sounds.recording(name);
+                    (recording.is_some() && is_loaded).then(|| part.clone())
+                }
+            },
+            _ => Some(part.clone()),
+        };
+        title.iter().filter_map(words).collect()
+    }
+
+    /// The phrases and the sounds with these layers, which are not loaded.
+    /// Their mistakes are told when they are.
+    fn phrases_with(&self, mods: &str, campaign: Option<Package>, map: Option<Layer>) -> Sounds {
+        let (layers, _, _) = self.layers_with(mods, campaign, map);
+        let language = self.best_language(&layers);
+        let phrases = layers.phrases(&languages_read(&language));
+        let sounds = layers.sounds(&language);
+        let mut cache = SoundCache::new(
+            &phrases.replace,
+            &sounds.replace,
+            self.params.clone(),
+            Log::silent(),
+        );
+        cache.add_downloaded(&phrases.add_only, &sounds.add_only);
+        Sounds::new(cache)
     }
 
     /// Adds the campaign's resources as a layer, or removes them.
@@ -501,7 +601,7 @@ impl Resources {
             m.title
                 .iter()
                 .map(|p| match p {
-                    soundrts_world::msg::MsgPart::Literal(s) => s.to_lowercase(),
+                    MsgPart::Literal(s) => s.to_lowercase(),
                     _ => "{".to_owned(),
                 })
                 .collect()
@@ -524,6 +624,7 @@ impl Resources {
     /// [`Resources::multiplayer_maps`] sees a map just saved.
     pub fn forget_multiplayer_maps(&mut self) {
         self.multi_maps = None;
+        self.room_titles.clear();
     }
 
     /// The multiplayer map whose file has this hash.
@@ -531,6 +632,38 @@ impl Resources {
         self.multiplayer_maps()
             .into_iter()
             .find(|m| m.hash().as_ref() == Some(hash))
+    }
+
+    /// The title of the map of a room that a server lists, in the map's own
+    /// words if the player has it.
+    pub fn listed_title(&mut self, info: &MapInfo) -> Msg {
+        let key = (info.hash.clone(), info.title.clone());
+        let words = match self.room_titles.get(&key) {
+            Some(words) => words.clone(),
+            None => {
+                let map = self.map_with_words_for(info);
+                let words = self.room_title(info, map.as_deref()).split_off(1);
+                if self.room_titles.len() >= MAX_LOBBY_ROOMS {
+                    self.room_titles.clear();
+                }
+                self.room_titles.insert(key, words.clone());
+                words
+            }
+        };
+        [vec![name_of(info)], words].concat()
+    }
+
+    /// The map of a room, if the player has it and it can have words of its
+    /// own for its title.
+    fn map_with_words_for(&mut self, info: &MapInfo) -> Option<Arc<Map>> {
+        if !info.title.iter().any(|p| matches!(p, MsgPart::Name(_))) {
+            return None;
+        }
+        self.multiplayer_maps().into_iter().find(|m| {
+            m.resources.is_some()
+                && m.named_title() == info.title
+                && m.hash().as_ref() == Some(&info.hash)
+        })
     }
 
     /// What decides whether two players can play together: the SHA-256 of
@@ -767,8 +900,8 @@ mod tests {
         )
     }
 
-    fn name(s: &str) -> soundrts_world::msg::MsgPart {
-        soundrts_world::msg::MsgPart::Name(s.to_owned())
+    fn name(s: &str) -> MsgPart {
+        MsgPart::Name(s.to_owned())
     }
 
     fn sound_layer(r: &Resources, key: &str) -> String {

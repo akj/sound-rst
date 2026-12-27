@@ -32,7 +32,7 @@ use crate::package::Package;
 use crate::paths::Paths;
 use crate::probe::read_config;
 use crate::resource::Resources;
-use crate::sound_cache::{MAX_LANGUAGE_FILE_BYTES, SOUNDS_FOLDER, language_lines};
+use crate::sound_cache::{Kept, MAX_LANGUAGE_FILE_BYTES, SOUNDS_FOLDER, language_lines};
 
 /// The most ways in which a map with a `#random_choice` is built.
 const MOST_WAYS: usize = 500;
@@ -92,6 +92,8 @@ pub fn check_with(
     }
     let target = find(&mut res, package)?;
     let mut mistakes = Vec::new();
+    // The words of the title, as the menu of campaigns has them.
+    let mut in_the_menus = Vec::new();
     let what = match &target {
         Target::Mod(p) => {
             let mut below = Below::default();
@@ -132,6 +134,8 @@ pub fn check_with(
             format!("the {kind} {}", p.name)
         }
         Target::Campaign(c) => {
+            let text = c.resources.read_text("campaign.txt").unwrap_or_default();
+            in_the_menus = title_words(&res, &text);
             if let Some(needed) = &c.mods {
                 let mut below = Below::default();
                 for name in names(needed) {
@@ -159,19 +163,9 @@ pub fn check_with(
             mistakes.extend(mistakes_of_recordings(&res, p));
         }
         Target::Campaign(c) => {
-            // The menu of campaigns says the title before the campaign is read.
-            let title = c.resources.read_text("campaign.txt").unwrap_or_default();
-            let unsaid = res.words_that_name_nothing(&title);
             res.set_campaign(Some(c));
-            let still_unsaid = res.words_that_name_nothing(&title);
-            for (line, word) in unsaid.iter().filter(|w| !still_unsaid.contains(w)) {
-                let word = word.split(' ').next().unwrap_or_default();
-                mistakes.push(format!(
-                    "{}/campaign.txt, line {line}: the menu cannot say {word}, which only the \
-                     campaign names",
-                    c.name
-                ));
-            }
+            let file = format!("{}/campaign.txt", c.name);
+            mistakes.extend(recordings_in_the_title(&res, &file, &in_the_menus));
             mistakes.extend(mistakes_of_layers(&mut res, &log));
             mistakes.extend(mistakes_of_recordings(&res, &c.resources));
             let text = c.resources.read_text("campaign.txt").unwrap_or_default();
@@ -377,6 +371,49 @@ fn mistakes_of_layers(res: &mut Resources, log: &Log) -> Vec<String> {
     mistakes
 }
 
+/// Each word of the `title` lines of a map or of a `campaign.txt`, with its
+/// line and the recording that it plays with what is loaded. None for a text
+/// over the limit, which is not checked.
+type TitleWords = Vec<(usize, String, Option<Kept>)>;
+
+fn title_words(res: &Resources, text: &str) -> TitleWords {
+    if text.len() > MAX_TEXT_BYTES {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let is_title = |line: usize| {
+        let line = lines.get(line.saturating_sub(1));
+        line.and_then(|l| l.split_whitespace().next()) == Some("title")
+    };
+    let words = soundrts_import::words_a_map_says(text).into_iter();
+    words
+        .filter(|(line, _)| is_title(*line))
+        .map(|(line, word)| {
+            let recording = res.sounds().recording(&word);
+            (line, word, recording)
+        })
+        .collect()
+}
+
+/// Each of the `words` that plays another recording now that the package of
+/// the title is loaded than it did in the menus. They say a title in the
+/// words of its package, but cannot play its recordings.
+fn recordings_in_the_title(res: &Resources, file: &str, words: &TitleWords) -> Vec<String> {
+    let sounds = res.sounds();
+    let of_the_package = words.iter().filter(|(_, word, in_the_menus)| {
+        let recording = sounds.recording(word);
+        recording.is_some() && recording != *in_the_menus
+    });
+    of_the_package
+        .map(|(line, word, _)| {
+            format!(
+                "{file}, line {line}: the menu cannot play {word}: a recording of the package, or \
+                 of a mod that it needs, is not loaded there, so write the title in words"
+            )
+        })
+        .collect()
+}
+
 /// Every mistake in a file of a campaign that holds only lines of
 /// `keywords`, after the first `skip` lines.
 fn mistakes_of_story(
@@ -493,11 +530,14 @@ fn mistakes_of_map(
     // A mission is called by its number in the campaign.
     let mut map = map.clone();
     map.resources = map.resources.map(|r| r.with_name(name));
+    let is_read = map.definition.len() <= MAX_TEXT_BYTES;
+    let in_the_menus = title_words(res, &map.definition);
     res.set_map(Some(&map));
     log.take_kept();
-    let mut mistakes = Vec::new();
+    let file = format!("map {name}");
+    let mut mistakes = recordings_in_the_title(res, &file, &in_the_menus);
     // A longer text is refused as it is built.
-    if map.definition.len() <= MAX_TEXT_BYTES {
+    if is_read {
         // The counts of players of a mission are not used.
         let keywords: &[&str] = match is_a_mission {
             true => &["title"],

@@ -60,6 +60,9 @@ pub struct Choice {
     /// What the Delete key does on this item, if anything. The menu stays
     /// on the item, unless it returns [`Flow::CloseMenu`].
     pub on_delete: Option<ActionFn>,
+    /// What a menu that remembers its last choice writes for this item, if
+    /// not its label.
+    pub id: Option<Msg>,
 }
 
 impl Choice {
@@ -70,6 +73,7 @@ impl Choice {
             explanation: None,
             value: None,
             on_delete: None,
+            id: None,
         }
     }
 
@@ -91,6 +95,10 @@ impl Choice {
             value: Some(Rc::new(value)),
             ..Choice::new(label, Action::Change(Rc::new(change)))
         }
+    }
+
+    fn id(&self) -> &Msg {
+        self.id.as_ref().unwrap_or(&self.label)
     }
 
     /// Two items are the same if they say the same (actions cannot be
@@ -198,17 +206,30 @@ impl Menu {
     /// Adds an item (with an empty explanation if none). The first item
     /// that was the remembered choice is where the menu opens.
     pub fn append(&mut self, label: Msg, action: Action, explanation: Option<Msg>) {
-        let remembered = self.remember.is_some()
-            && self.remembered_choice == py_repr(&label)
-            && !self.choices.iter().any(|c| c.label == label);
-        if remembered {
-            self.default_choice_index = self.choices.len() as i64;
-        }
-        self.choices.push(Choice::explained(
+        self.push(Choice::explained(
             label,
             action,
             explanation.unwrap_or_default(),
         ));
+    }
+
+    /// Adds a map, said as `label` and remembered by the names of its
+    /// `title`, which are the same in every language.
+    pub fn append_map(&mut self, title: Msg, label: Msg, action: Action) {
+        self.push(Choice {
+            id: Some(title),
+            ..Choice::explained(label, action, Vec::new())
+        });
+    }
+
+    fn push(&mut self, choice: Choice) {
+        let remembered = self.remember.is_some()
+            && self.remembered_choice == py_repr(choice.id())
+            && !self.choices.iter().any(|c| c.id() == choice.id());
+        if remembered {
+            self.default_choice_index = self.choices.len() as i64;
+        }
+        self.choices.push(choice);
     }
 
     fn index(&self, i: i64) -> usize {
@@ -373,8 +394,9 @@ impl Menu {
             return Ok(());
         }
         let index = self.index(self.choice_index.unwrap_or(0));
-        let Choice { label, action, .. } = self.choices[index].clone();
-        let flow = match &action {
+        let choice = self.choices[index].clone();
+        let action = &choice.action;
+        let flow = match action {
             Action::Nothing => Flow::Stay,
             Action::CloseMenu => Flow::CloseMenu,
             Action::Run(f) => f(cx)?,
@@ -391,7 +413,7 @@ impl Menu {
         match &self.remember {
             Some(name) if !matches!(action, Action::Nothing) => {
                 let path = remember_path(cx, name);
-                if let Err(e) = std::fs::write(&path, py_repr(&label)) {
+                if let Err(e) = std::fs::write(&path, py_repr(choice.id())) {
                     cx.log
                         .warning(format!("cannot write {}: {e}", path.display()));
                 }

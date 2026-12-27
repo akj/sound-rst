@@ -9,12 +9,13 @@
 )]
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use soundrts_protocol::{MAX_TITLE_PARTS, MapData, MapFileName, MapHash, MapInfo};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::header_line;
+use crate::layers::Layer;
 use crate::package::{MAX_PACKAGE_BYTES, Package, decode_text, read_file};
 
 /// A map, as the menus and the resource stack see it.
@@ -26,7 +27,8 @@ pub struct Map {
     pub definition: String,
     /// The map's own resources, for a map package.
     pub resources: Option<Package>,
-    /// The name, then what the `title` line names.
+    /// The name, then what the `title` line names. The player hears it
+    /// through [`crate::resource::Resources::map_title`].
     pub title: Msg,
     pub nb_players_min: i64,
     pub nb_players_max: i64,
@@ -42,14 +44,19 @@ pub struct Map {
     /// The bytes of the map file; `None` for a folder, which cannot be sent
     /// to other players.
     pub bytes: Option<Arc<Vec<u8>>>,
+    /// The hash of `bytes`, once it was asked for.
+    hash: OnceLock<MapHash>,
 }
 
 /// The title of a map from what a host said of it: its name, said as
 /// written, then what its `title` line names.
 pub fn title_of(info: &MapInfo) -> Msg {
-    let mut title = vec![MsgPart::literal(name_from_path(info.file_name.as_str()))];
-    title.extend(info.title.iter().cloned());
-    title
+    [vec![name_of(info)], info.title.clone()].concat()
+}
+
+/// The name of a map from what a host said of it, said as written.
+pub fn name_of(info: &MapInfo) -> MsgPart {
+    MsgPart::literal(name_from_path(info.file_name.as_str()))
 }
 
 /// The map name from a file name.
@@ -110,7 +117,8 @@ impl Map {
 
     /// The SHA-256 of the map file; `None` for a folder.
     pub fn hash(&self) -> Option<MapHash> {
-        self.bytes.as_deref().map(|b| MapHash::of(b))
+        let bytes = self.bytes.as_deref()?;
+        Some(self.hash.get_or_init(|| MapHash::of(bytes)).clone())
     }
 
     /// The file name other players get: the name and the extension.
@@ -123,21 +131,30 @@ impl Map {
         MapFileName::new(format!("{}{ext}", self.name)).ok()
     }
 
+    /// What the `title` line names: not the map's name, and not the sound
+    /// that marks a map that is not official.
+    pub fn named_title(&self) -> Msg {
+        let named = |p: &&MsgPart| matches!(p, MsgPart::Name(_) | MsgPart::Count(_));
+        self.title.iter().filter(named).cloned().collect()
+    }
+
+    /// The layer of the map's own resources, if it has any.
+    pub fn layer(&self) -> Option<Layer> {
+        let package = self.resources.clone()?;
+        Some(if self.downloaded {
+            Layer::MapFromServer(package)
+        } else {
+            Layer::Map(package)
+        })
+    }
+
     /// What a host tells the server and the other players about this map;
     /// `None` for a map that cannot be sent (a folder, or a name too long).
     pub fn info(&self) -> Option<MapInfo> {
-        // What the `title` line names: not the map's name, and not the
-        // sound that marks a map that is not official.
-        let title = self
-            .title
-            .iter()
-            .filter(|p| matches!(p, MsgPart::Name(_) | MsgPart::Count(_)))
-            .cloned()
-            .collect();
         Some(MapInfo {
             file_name: self.wire_file_name()?,
             hash: self.hash()?,
-            title,
+            title: self.named_title(),
             nb_players_min: u8::try_from(self.nb_players_min).ok()?,
             nb_players_max: u8::try_from(self.nb_players_max).ok()?,
         })
@@ -185,6 +202,7 @@ impl Map {
             downloaded: false,
             file_name: String::new(),
             bytes: None,
+            hash: OnceLock::new(),
         }
     }
 }

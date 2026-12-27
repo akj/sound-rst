@@ -218,7 +218,7 @@ fn a_damaged_or_hostile_save_is_refused_and_its_title_kept_to_words() {
     let mut e = header(vec![
         MsgPart::literal("<b>jl1\u{202e}</b>"),
         MsgPart::Literal("x".repeat(500)),
-        MsgPart::literal("!!!"),
+        MsgPart::literal("<\u{61c}>"),
         MsgPart::Name("../Press Alt F4".to_owned()),
         MsgPart::Name("numeral_1".to_owned()),
     ]);
@@ -227,7 +227,7 @@ fn a_damaged_or_hostile_save_is_refused_and_its_title_kept_to_words() {
     assert_eq!(
         read.title,
         [
-            MsgPart::literal("bjl1b"),
+            MsgPart::literal("bjl1/b"),
             MsgPart::Literal("x".repeat(MAX_TITLE_WORD_CHARS)),
             MsgPart::Name("numeral_1".to_owned())
         ]

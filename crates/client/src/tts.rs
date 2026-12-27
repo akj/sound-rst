@@ -136,7 +136,10 @@ impl Tts {
         self.estimate_us(text) as f64 / 1e6
     }
 
+    /// Tolk says nothing of a text that holds a null character, which the
+    /// words of a map can.
     pub fn speak(&mut self, text: &str) {
+        let text = &text.replace('\0', " ");
         if let Err(e) = self.backend.speak(text) {
             self.log.error(format!("error during speak({text:?}): {e}"));
         }

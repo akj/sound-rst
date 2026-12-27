@@ -8,6 +8,7 @@
 //! server interrupts them (see [`crate::net`]).
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use std::time::Duration;
 
 use soundrts_protocol::{
     ClientMsg, Computer, Faction, GameText, GameTexts, Login, MAX_ALLIANCE, PROTOCOL_VERSION,
-    Rejection, ServerName, Slot, SlotIndex, SlotPlayer, Speed,
+    Rejection, RoomSummary, ServerName, Slot, SlotIndex, SlotPlayer, Speed,
 };
 use soundrts_server::{ServerConfig, ServerHandle, UpnpOutcome};
 use soundrts_world::Rules;
@@ -25,7 +26,7 @@ use crate::client::Client;
 use crate::config::DEFAULT_LOGIN;
 use crate::input::{Event, InputPoint, Key};
 use crate::mainmenu::modify_login;
-use crate::mapfile::{Map, title_of};
+use crate::mapfile::Map;
 use crate::menu::{Action, Choice, Exit, Flow, Menu, input_string, string_to_msg};
 use crate::net::conn::{self, BadCertificate, ConnectError, Connection, ServerAddress, Transport};
 use crate::net::lobby::{
@@ -516,6 +517,13 @@ fn watch(room: soundrts_protocol::RoomId) -> Action {
 }
 
 fn build_lobby(cx: &mut Client, favorite: Option<&ListedServer>) -> Menu {
+    let rooms = net_ref(cx).lobby.rooms.iter();
+    let maps: Vec<_> = rooms.map(|r| (r.id, r.map.clone())).collect();
+    let titles: HashMap<_, Msg> = maps
+        .into_iter()
+        .map(|(id, info)| (id, cx.res.listed_title(&info)))
+        .collect();
+    let title = |r: &RoomSummary| titles.get(&r.id).cloned().unwrap_or_default();
     let net = net_ref(cx);
     let mut choices = Vec::new();
     for i in &net.invitations {
@@ -525,7 +533,7 @@ fn build_lobby(cx: &mut Client, favorite: Option<&ListedServer>) -> Menu {
             let label = [
                 msg(Phrase::AcceptInvitationFrom),
                 vec![MsgPart::literal(i.by.as_str())],
-                title_of(&r.map),
+                title(r),
             ]
             .concat();
             choices.push(Choice::new(label, join(i.room)));
@@ -542,7 +550,7 @@ fn build_lobby(cx: &mut Client, favorite: Option<&ListedServer>) -> Menu {
             let label = [
                 msg(Phrase::Join),
                 vec![MsgPart::literal(r.host.as_str())],
-                title_of(&r.map),
+                title(r),
             ]
             .concat();
             let explanation = [
@@ -565,7 +573,7 @@ fn build_lobby(cx: &mut Client, favorite: Option<&ListedServer>) -> Menu {
             let label = [
                 msg(Phrase::Watch),
                 vec![MsgPart::literal(r.host.as_str())],
-                title_of(&r.map),
+                title(r),
             ]
             .concat();
             let explanation = [
@@ -620,11 +628,12 @@ fn create_menu(cx: &mut Client, open: bool) -> Result<(), Exit> {
         if m.info().is_none() {
             continue;
         }
-        let speed_title = [title.clone(), m.title.clone()].concat();
-        menu.append(
+        let map_title = cx.res.map_title(&m);
+        let speed_title = [title.clone(), map_title.clone()].concat();
+        menu.append_map(
             m.title.clone(),
+            map_title,
             Action::run(move |cx| speed_menu(cx, m.clone(), open, &speed_title)),
-            None,
         );
     }
     menu.append(msg(Phrase::Cancel), Action::Nothing, None);
@@ -713,9 +722,9 @@ fn room(cx: &mut Client) -> Result<bool, Exit> {
         .as_ref()
         .map(|r| {
             if r.is_host(&n.lobby.you) {
-                r.title()
+                r.title(&cx.res)
             } else {
-                r.welcome()
+                r.welcome(&cx.res)
             }
         })
         .unwrap_or_default();
@@ -913,7 +922,9 @@ fn build_room(cx: &mut Client, factions: &[String]) -> Menu {
         [msg(Phrase::QuitMenuItem), msg(Phrase::LeaveThisGame)].concat(),
         Action::CloseMenu,
     ));
-    Menu::new(room.title(), choices)
+    // Entering the room said its title. A title here, once it changed, would
+    // cut off the item being said.
+    Menu::new(Vec::new(), choices)
 }
 
 /// Asks the server to start the room's game: the room's host only. The
