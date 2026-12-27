@@ -56,6 +56,13 @@ struct Outlook {
 
 type InView = BTreeMap<Outlook, Vec<SquareId>>;
 
+/// The square of how far a unit sees. An upgrade can take a mod's absurd
+/// range past what squares to a whole number: it wraps, as it always has in
+/// the program that players run.
+fn sight2(e: &Entity) -> i64 {
+    e.stats.sight_range.wrapping_mul(e.stats.sight_range)
+}
+
 /// A unit that has a square in view.
 #[derive(Clone, Copy)]
 pub(crate) struct Lookout {
@@ -423,8 +430,7 @@ impl World {
         for avp in self.pl(p).allied.clone() {
             for avu in self.potential_neighbors(avp, u.x, u.y) {
                 let a = self.e(avu);
-                let r2 = a.stats.sight_range * a.stats.sight_range;
-                if square_of_distance(a.x, a.y, u.x, u.y) < r2 {
+                if square_of_distance(a.x, a.y, u.x, u.y) < sight2(a) {
                     let observed = self.get_observed_squares(avu, false)?;
                     if square.is_some_and(|s| observed.contains(&s)) {
                         return Ok(true);
@@ -466,7 +472,7 @@ impl World {
                     let lookout = Lookout {
                         x: e.x,
                         y: e.y,
-                        sight2: e.stats.sight_range * e.stats.sight_range,
+                        sight2: sight2(e),
                         bucket,
                     };
                     let outlook = self.outlook(e)?;
