@@ -7,7 +7,7 @@
 //!
 //! Definitions are applied to every later line, of the same file or a
 //! later one, so a line can grow with each definition it uses. A line past
-//! one of the limits below is refused with a warning that names its file
+//! one of the limits below is refused, as a problem that names its file
 //! and its line; past [`MAX_BINDINGS_BYTES`], the rest of the files are.
 #![deny(
     clippy::unwrap_used,
@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
-use soundrts_world::defs::{FileProblems, Problem, code_lines};
+use soundrts_world::defs::{FileLine, FileProblems, Problem, code_lines};
 
 use crate::input::{Key, KeyDown, Mods};
 use crate::package::TextFile;
@@ -370,8 +370,9 @@ impl<C> Bindings<C> {
                     let what = format!(
                         "the bindings hold more than {MAX_BINDINGS_BYTES} bytes; this line and the rest are ignored"
                     );
-                    of_the_file.add(number, || what);
+                    // Told even after the most problems of a file.
                     problems.extend(of_the_file.list());
+                    problems.push(Problem::new(FileLine::new(&file.path, number), what));
                     return problems;
                 };
                 left = l;
@@ -470,7 +471,6 @@ mod tests {
         assert_eq!(b.load(&file(&text), &any), []);
         // Every line with a colon is a binding; each distinct chord is bound.
         let keys: Vec<String> = code_lines(&text)
-            .into_iter()
             .map(|(_, line)| line)
             .filter(|l| l.contains(':') && !l.starts_with("#define"))
             .map(|l| l.split(':').next().unwrap().to_owned())

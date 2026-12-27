@@ -127,15 +127,15 @@ fn a_campaign_is_checked_with_its_missions() {
         "the campaign story: 12 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
          story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
-         story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
-         replaces it\n\
+         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
+         story/0.txt, line 2: Capital is not a name or a count\n\
          story/0.txt, line 4: the game does not use it: it does not start with title or \
          sequence\n\
-         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
          story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
          story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
-         story/0.txt, line 2: Capital is not a name or a count\n\
+         story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
+         replaces it\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
          map story/2: no square z9\n"
@@ -283,7 +283,9 @@ fn a_title_that_the_menus_cannot_say_is_told() {
         &[
             (
                 "map.txt",
-                &format!("{mission}title my_isle song/saga footman\nobjective song/saga\n"),
+                &format!(
+                    "{mission}title song/saga \\\n2\ntitle my_isle song/saga footman\nobjective song/saga\n"
+                ),
             ),
             ("text/en.txt", "my_isle = The Isle of Skye\n"),
         ],
@@ -291,8 +293,9 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     record(&isle);
     assert_eq!(
         check(isle.to_str().unwrap()),
-        "the map isle: 1 mistake.\n\
-         map isle, line 5: the menu cannot play song/saga: a recording of the package, or of a \
+        "the map isle: 2 mistakes.\n\
+         map isle, line 5: the title line below, line 7, replaces it\n\
+         map isle, line 7: the menu cannot play song/saga: a recording of the package, or of a \
          mod that it needs, is not loaded there, so write the title in words\n"
     );
 }

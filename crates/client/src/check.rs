@@ -13,7 +13,9 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use soundrts_world::defs::{FileLine, MAX_TEXT_BYTES, Problem, code_lines, sentences};
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_TEXT_BYTES, Problem, code_lines, sentences,
+};
 use soundrts_world::map::random_ways;
 use soundrts_world::msg::is_name;
 use soundrts_world::{
@@ -153,11 +155,11 @@ pub fn check_with(
         }
         Target::Campaign(c) => {
             res.set_campaign(Some(c));
-            let file = format!("{}/campaign.txt", c.name);
-            mistakes.extend(recordings_in_the_title(&res, &file, &in_the_menus));
             mistakes.extend(mistakes_of_layers(&mut res));
             mistakes.extend(mistakes_of_recordings(&res, &c.resources));
-            mistakes.extend(c.problems.clone());
+            let file = format!("{}/campaign.txt", c.name);
+            let mut of_the_lines = recordings_in_the_title(&res, &file, &in_the_menus);
+            of_the_lines.extend(c.problems.clone());
             let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
                 Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
                 Chapter::Mission { .. } => None,
@@ -166,9 +168,11 @@ pub fn check_with(
                 if let Some(file) = c.resources.text_file(&file)
                     && file.text.len() <= MAX_TEXT_BYTES
                 {
-                    mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
+                    of_the_lines.extend(res.words_that_name_nothing(&file.path, &file.text));
                 }
             }
+            of_the_lines.sort_by(|a, b| a.at.cmp(&b.at));
+            mistakes.extend(of_the_lines);
             for chapter in &c.chapters {
                 if let Chapter::Mission { map, .. } = chapter {
                     mistakes.extend(mistakes_of_map(&mut res, map, &mut not_built));
@@ -344,8 +348,7 @@ fn mistakes_of_layers(res: &mut Resources) -> Vec<Problem> {
     mistakes
 }
 
-/// Each word of the `title` lines of a map or of a `campaign.txt`, with its
-/// line and the recording that it plays with what is loaded. None for a text
+/// Each word of the title of a map or of a `campaign.txt`, with its line and the recording that it plays with what is loaded. None for a text
 /// over the limit, which is not checked.
 type TitleWords = Vec<(usize, String, Option<Kept>)>;
 
@@ -353,12 +356,13 @@ fn title_words(res: &Resources, text: &str) -> TitleWords {
     if text.len() > MAX_TEXT_BYTES {
         return Vec::new();
     }
-    // A title can go on in the lines below.
-    let lines = code_lines(text);
+    // The last `title` line counts, and it can go on in the lines below.
+    let lines: Vec<(usize, String)> = code_lines(text).collect();
+    let says_title = |line: &str| line.split_whitespace().next() == Some("title");
+    let title = lines.iter().rposition(|(_, line)| says_title(line));
     let is_title = |line: usize| {
         let above = lines.partition_point(|(start, _)| *start <= line);
-        let line = above.checked_sub(1).and_then(|i| lines.get(i));
-        line.and_then(|(_, l)| l.split_whitespace().next()) == Some("title")
+        title.is_some() && above.checked_sub(1) == title
     };
     let words = soundrts_import::words_a_map_says(text).into_iter();
     words
@@ -452,10 +456,17 @@ fn mistakes_of_map(res: &mut Resources, map: &Map, not_built: &mut Vec<String>) 
     let mut mistakes = recordings_in_the_title(res, &file, &in_the_menus);
     // A longer text is refused as it is built.
     if map.definition.len() <= MAX_TEXT_BYTES {
-        let (_, replaced) = MapHeader::read(&map.definition);
-        let replaced = replaced.into_iter();
-        mistakes.extend(replaced.map(|(l, what)| Problem::new(FileLine::new(&file, l), what)));
+        let mut replaced = FileProblems::of(&file);
+        // Only one of two choices is in a game, so neither replaces the
+        // other.
+        if !map.definition.contains("#random_choice") {
+            for (line, what) in MapHeader::read(&map.definition).1 {
+                replaced.add(line, || what);
+            }
+        }
+        mistakes.extend(replaced.list());
         mistakes.extend(res.words_that_name_nothing(&file, &map.definition));
+        mistakes.sort_by(|a, b| a.at.cmp(&b.at));
     }
     if let Some(package) = &map.resources {
         // A game calls every map `map`, so that players of a game have the

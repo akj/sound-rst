@@ -175,7 +175,10 @@ impl Campaign {
                     let wrong = wrong.into_iter().filter(|p| !is_first(p));
                     problems.extend(wrong);
                     let title = said(&lines, "title").unwrap_or_default();
-                    let sequence = said(&lines, "sequence").unwrap_or_default();
+                    // A word that names nothing silences only itself.
+                    let sequence = lines.get("sequence").map_or("", |(_, words)| words);
+                    let sequence = sequence.split_whitespace();
+                    let sequence = sequence.filter_map(MsgPart::named).collect();
                     chapters.push(Chapter::CutScene {
                         number: number as usize,
                         title,
@@ -559,6 +562,19 @@ mod tests {
             );
         }
         assert_eq!(read("mods\n").1.as_deref(), Some(""));
+        // A bad word of a story silences only itself.
+        let dir = tempfile::tempdir().unwrap();
+        let story = "cut_scene_chapter\nsequence prologue 1x \\\n 5 ; the end\n";
+        std::fs::write(dir.path().join("0.txt"), story).unwrap();
+        let c = Campaign::new(Package::from_path(dir.path()).unwrap(), "saga");
+        let Chapter::CutScene { sequence, .. } = &c.chapters[0] else {
+            panic!("a cut scene");
+        };
+        assert_eq!(
+            sequence[..],
+            [MsgPart::Name("prologue".into()), MsgPart::Count(5)]
+        );
+        assert_eq!(c.problems, []);
         // The name of a mod is the name of its folder, with its blanks.
         assert_eq!(read("mods  my  mod \n").1.as_deref(), Some("my  mod"));
     }

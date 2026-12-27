@@ -137,7 +137,10 @@ impl<'a> FileProblems<'a> {
     /// The first [`MAX_PROBLEMS`], then how many more there are.
     pub fn list(mut self) -> Vec<Problem> {
         if self.more > 0 {
-            let what = format!("{} more mistakes", self.more);
+            let what = match self.more {
+                1 => "1 more mistake".to_owned(),
+                n => format!("{n} more mistakes"),
+            };
             self.problems
                 .push(Problem::new(FileLine::whole(self.file), what));
         }
@@ -320,9 +323,9 @@ pub fn preprocess_within_limits(s: &str) -> Result<String, String> {
 ///
 /// Expects `\n` line ends. Whoever reads the file converts them first.
 pub fn preprocess(s: &str) -> String {
-    let (lines, (_, last)) = kept_lines(s);
+    let (lines, last) = kept_lines(s);
     let mut out = String::with_capacity(s.len());
-    for (_, line) in lines {
+    for line in lines {
         match joined(line) {
             Some(joined) => {
                 out.push_str(joined);
@@ -340,23 +343,43 @@ pub fn preprocess(s: &str) -> String {
 
 /// The lines of a text without comments, joined where a backslash ends them
 /// (see [`preprocess`]), each with the number of the line it starts on,
-/// counted from 1. No line is blank.
-pub fn code_lines(text: &str) -> Vec<(usize, String)> {
-    numbered(text, &preprocess(text))
+/// counted from 1. No line is blank. The text is read as the lines are
+/// taken.
+pub fn code_lines(text: &str) -> impl Iterator<Item = (usize, String)> {
+    let mut rest = (1_usize..).zip(text.split('\n')).peekable();
+    std::iter::from_fn(move || {
+        let mut start = None;
+        let mut whole = String::new();
+        while let Some((number, line)) = rest.next() {
+            let code = line.split_once(';').map_or(line, |(code, _)| code);
+            if is_blank(code) {
+                continue;
+            }
+            start.get_or_insert(number);
+            // The last line has none to join, and keeps its backslash.
+            if let Some(joined) = joined(code).filter(|_| rest.peek().is_some()) {
+                whole.push_str(joined);
+                whole.push(' ');
+                continue;
+            }
+            whole.push_str(code);
+            if !whole.trim().is_empty() {
+                break;
+            }
+            (start, whole) = (None, String::new());
+        }
+        let start = start.filter(|_| !whole.trim().is_empty())?;
+        Some((start, whole))
+    })
 }
 
 /// [`code_lines`], for a text that must stay within the limits of
 /// [`preprocess_within_limits`].
-pub fn code_lines_within_limits(text: &str) -> Result<Vec<(usize, String)>, String> {
-    Ok(numbered(text, &preprocess_within_limits(text)?))
-}
-
-fn numbered(text: &str, code: &str) -> Vec<(usize, String)> {
-    let lines = source_lines(text).into_iter().zip(code.split('\n'));
-    lines
-        .filter(|(_, line)| !line.trim().is_empty())
-        .map(|(number, line)| (number, line.to_owned()))
-        .collect()
+pub fn code_lines_within_limits(
+    text: &str,
+) -> Result<impl Iterator<Item = (usize, String)>, String> {
+    preprocess_within_limits(text)?;
+    Ok(code_lines(text))
 }
 
 /// The lines of a text that start with a keyword, by keyword.
@@ -370,11 +393,12 @@ pub struct KeywordLines {
     pub others: Vec<usize>,
 }
 
-/// The lines of `keywords` in a text. A text over the limits has none, and
-/// is the error.
+/// The lines of `keywords` in a text. A text of more than
+/// [`MAX_TEXT_BYTES`] has none, and is the error.
 pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLines, String> {
+    check_size(text.len())?;
     let mut lines = KeywordLines::default();
-    for (number, line) in code_lines_within_limits(text)? {
+    for (number, line) in code_lines(text) {
         let line = line.trim();
         let (first, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let Some(&keyword) = keywords.iter().find(|k| **k == first) else {
@@ -390,37 +414,21 @@ pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLin
     Ok(lines)
 }
 
-/// For each line of [`preprocess`] of `s`, the number of the line of `s`
-/// it starts on, counted from 1.
-fn source_lines(s: &str) -> Vec<usize> {
-    let (lines, (last_number, _)) = kept_lines(s);
-    let mut numbers = Vec::new();
-    let mut start = None;
-    for (n, line) in lines {
-        let first = *start.get_or_insert(n);
-        if joined(line).is_none() {
-            numbers.push(first);
-            start = None;
-        }
-    }
-    numbers.push(start.unwrap_or(last_number));
-    numbers
-}
-
-/// The lines of `s` without their comments, each with its number from 1,
-/// without the blank ones; and apart, the last piece of the text, which has
-/// no line end. A blank line goes together with its line end, so the last
-/// piece stays.
-fn kept_lines(s: &str) -> (Vec<(usize, &str)>, (usize, &str)) {
-    let mut lines: Vec<(usize, &str)> = s
+/// The lines of `s` without their comments and without the blank ones; and
+/// apart, the last piece of the text, which has no line end. A blank line
+/// goes together with its line end, so the last piece stays.
+fn kept_lines(s: &str) -> (Vec<&str>, &str) {
+    let mut lines: Vec<&str> = s
         .split('\n')
         .map(|line| line.split_once(';').map_or(line, |(code, _)| code))
-        .enumerate()
-        .map(|(i, line)| (i.saturating_add(1), line))
         .collect();
-    let last = lines.pop().unwrap_or((1, ""));
-    lines.retain(|(_, line)| !line.chars().all(|c| c == ' ' || c == '\t'));
+    let last = lines.pop().unwrap_or("");
+    lines.retain(|line| !is_blank(line));
     (lines, last)
+}
+
+fn is_blank(line: &str) -> bool {
+    line.chars().all(|c| c == ' ' || c == '\t')
 }
 
 /// A line ending with a backslash, without it: it joins the next one.
@@ -470,11 +478,14 @@ mod tests {
 
     #[test]
     fn each_line_left_knows_the_line_it_starts_on() {
+        let lines = |s: &str| -> Vec<(usize, String)> { super::code_lines(s).collect() };
         let s = "a\n; comment\n\nb \\\n; between\nc\nd";
         assert_eq!(preprocess(s), "a\nb  c\nd");
-        assert_eq!(super::source_lines(s), [1, 4, 7]);
-        assert_eq!(super::source_lines("a\n"), [1, 2]);
-        assert_eq!(super::source_lines("a\\\n"), [1]);
+        let line = |n: usize, s: &str| (n, s.to_owned());
+        assert_eq!(lines(s), [line(1, "a"), line(4, "b  c"), line(7, "d")]);
+        assert_eq!(lines("a\n"), [line(1, "a")]);
+        assert_eq!(lines("\\\n\na\\\n"), [line(1, " a ")]);
+        assert_eq!(lines(" \\\n;a\n"), []);
     }
 
     #[test]
