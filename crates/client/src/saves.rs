@@ -212,6 +212,13 @@ pub fn write_save(
     };
     let mut bytes = serde_json::to_vec(&header).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
+    // Not in the place of a save that loads.
+    if bytes.len() > MAX_SAVE_HEADER_BYTES {
+        return Err(std::io::Error::other(format!(
+            "the start of the save has {} bytes, more than {MAX_SAVE_HEADER_BYTES}",
+            bytes.len()
+        )));
+    }
     record.write(&mut bytes)?;
     std::fs::create_dir_all(dir)?;
     let path = match slot {

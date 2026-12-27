@@ -151,6 +151,8 @@ pub fn check_with(
                 res.set_mods(&with_it(&res.mods));
             }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
+            // A soundpack can hide its help.
+            mistakes.extend(known.new_of(vec![res.mistakes_of_help(p)]));
             mistakes.extend(mistakes_of_recordings(&res, p));
             let mod_is_right = base_is_right(&res).is_ok();
             for file in p

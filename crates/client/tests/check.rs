@@ -548,4 +548,17 @@ fn a_soundpack_is_checked_over_other_soundpacks() {
          drums/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n"
     );
     assert!(check_with(&paths, "", "drums", "drums").is_err());
+    // A mod is read below them, and its help is checked all the same.
+    write(
+        &mods,
+        &[
+            ("lands/rules.txt", "def footman\nhp_max 1\n"),
+            ("lands/ui/menu_help.txt", "no_such\n"),
+        ],
+    );
+    assert_eq!(
+        check_with(&paths, "", "bells", "lands").unwrap().text,
+        "the mod lands: 1 mistake.\n\
+         lands/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n"
+    );
 }

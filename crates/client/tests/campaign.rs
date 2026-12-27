@@ -488,6 +488,32 @@ fn a_save_loads_each_mod_once_and_only_those_installed() {
     }
 }
 
+/// A zip file has no other capitals, on Windows either: `Lands` is another
+/// mod than its `lands`.
+#[test]
+fn a_save_takes_no_mod_of_a_zip_file_by_other_capitals() {
+    use std::io::Write;
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(user.path().join("packages")).unwrap();
+    let zip = std::fs::File::create(user.path().join("packages/more.zip")).unwrap();
+    let mut w = zip::ZipWriter::new(zip);
+    w.start_file(
+        "mods/lands/rules.txt",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    w.write_all(b"").unwrap();
+    w.finish().unwrap();
+    let config = soundrts::config::Config::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let mut loaded = |name: &str| {
+        h.client.res.set_mods_of_a_save(Some(&[name.to_owned()]));
+        h.client.res.loaded_mod_names()
+    };
+    assert_eq!(loaded("lands"), ["lands"]);
+    assert!(loaded("Lands").is_empty());
+}
+
 /// A zip file is read as a folder is, also a map that is a folder in it.
 #[test]
 fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
@@ -585,5 +611,11 @@ fn a_mod_that_brings_maps_counts_when_players_meet_on_a_server() {
     h.client.res.set_mods("words");
     assert_eq!(h.client.res.content_hash(), without);
     h.client.res.set_mods("isles");
-    assert_ne!(h.client.res.content_hash(), without);
+    let isles = h.client.res.content_hash();
+    assert_ne!(isles, without);
+    // Nor would one without a mod that it needs.
+    let needs = h.user_dir.path().join("mods/isles/mod.txt");
+    std::fs::write(needs, "mods words").unwrap();
+    h.client.res.update_packages();
+    assert_ne!(h.client.res.content_hash(), isles);
 }

@@ -103,8 +103,13 @@ impl InterfaceFile {
         InterfaceFile { name, localized }
     }
 
+    /// The file for every language.
+    pub fn path(self) -> String {
+        format!("{}.txt", self.name)
+    }
+
     fn paths(self, language: &str) -> Vec<String> {
-        let path = format!("{}.txt", self.name);
+        let path = self.path();
         localized_paths(&path, self.localized.then_some(language))
     }
 }

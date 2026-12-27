@@ -149,6 +149,23 @@ fn a_save_that_cannot_be_written_whole_leaves_the_good_one() {
     assert_eq!(h.said_since(from), ["cannot save"]);
 }
 
+/// The last game that loads is not replaced by one that does not.
+#[test]
+fn a_save_that_could_not_be_read_is_not_written() {
+    let (h, g) = training();
+    let dir = h.client.paths.saves();
+    let record = g.game.host().record();
+    let mut info = g.session.as_ref().unwrap().save.clone();
+    let write = |info: &SaveInfo| {
+        let ui = InterfaceState::default();
+        write_save(&dir, info, record, &ui, 1_000_000, Slot::LastGame)
+    };
+    let path = write(&info).unwrap();
+    info.mods = Some(vec!["m".repeat(MAX_SAVE_HEADER_BYTES)]);
+    assert!(write(&info).is_err());
+    assert!(read_save(&path).is_ok());
+}
+
 fn header(title: Msg) -> SaveHeader {
     SaveHeader {
         format: SAVE_FORMAT.to_owned(),

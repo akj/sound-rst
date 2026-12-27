@@ -280,6 +280,15 @@ impl Resources {
         &self.style
     }
 
+    /// What is wrong with the help files of a package, which another can
+    /// hide, over what is loaded.
+    pub fn mistakes_of_help(&self, package: &Package) -> Vec<Problem> {
+        let files = [InterfaceFile::MENU_HELP, InterfaceFile::GAME_HELP];
+        let files = files.iter().filter_map(|f| package.text_file(&f.path()));
+        let problems = files.map(|file| read_help(&file, &|name| self.sounds.has(name)).1);
+        problems.flatten().collect()
+    }
+
     /// The messages of `ui/menu_help.txt`.
     pub fn menu_help(&self) -> Rc<[Msg]> {
         self.menu_help.clone()
@@ -650,11 +659,20 @@ impl Resources {
         let mut found: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
         for name in mods {
-            let name = name_of_folder(&installed, name);
-            match installed.iter().find(|i| *i == name) {
-                Some(i) if found.contains(&i.as_str()) => {}
-                Some(i) => found.push(i),
-                None => missing.push(name),
+            let folder = name_of_folder(&installed, name);
+            // By other capitals, only a folder of Windows is this mod.
+            let is_it = || {
+                self.packages
+                    .find_mod(name)
+                    .is_some_and(|m| m.name == folder)
+            };
+            if !installed.iter().any(|i| i == folder) {
+                missing.push(name);
+            } else if !found.contains(&folder) {
+                match folder == name || is_it() {
+                    true => found.push(folder),
+                    false => missing.push(name),
+                }
             }
         }
         if !missing.is_empty() {
@@ -913,8 +931,9 @@ impl Resources {
 
     /// What decides whether two players can play together: the SHA-256 of
     /// the simulation version, the rules and the computer players' scripts,
-    /// mods included, without any map's. A mod that brings maps counts too: a
-    /// player without it would not have the words of its maps.
+    /// mods included, without any map's. If a mod brings maps, the names of
+    /// the mods count too: a player without one of them could miss the words of
+    /// these maps.
     pub fn content_hash(&self) -> soundrts_protocol::ContentHash {
         let layers = self.layers.without_map();
         let mut text = format!(
@@ -923,9 +942,10 @@ impl Resources {
             layers.game_text(GameFile::Rules),
             layers.game_text(GameFile::Ai)
         );
-        for package in self.loaded_mods() {
-            if package.isdir("multi") {
-                text.push_str(&format!("\nmaps of {}", package.name));
+        let mods = self.loaded_mods();
+        if mods.iter().any(|m| m.isdir("multi")) {
+            for package in &mods {
+                text.push_str(&format!("\nmod {}", package.name));
             }
         }
         let hash = soundrts_protocol::MapHash::of(text.as_bytes());
