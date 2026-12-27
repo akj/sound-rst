@@ -268,9 +268,98 @@ fn the_mods_of_the_player_come_back_after_a_campaign() {
     let result = soundrts::campaign::run_campaign(&mut h.client, std::rc::Rc::new(saga));
     assert_eq!(result, Ok(()));
     // In the campaign, the help is the game's.
-    assert_eq!(h.said_since(0)[1], "Tab to select");
+    assert_eq!(h.said_since(0)[2], "Tab to select");
     assert_eq!(h.client.res.mods, "lands");
     assert_eq!(h.client.res.content_hash(), content);
+}
+
+/// What is said as a campaign opens that names the mods `named`, or none if
+/// it has no such line, while the mods `on` are on. `lands` needs `sky`.
+fn said_as_a_campaign_opens(on: &str, named: Option<&str>, script: Script) -> Vec<(f64, String)> {
+    let user = tempfile::tempdir().unwrap();
+    let mods = named.map_or(String::new(), |named| format!("mods {named}\n"));
+    for (name, text) in [
+        ("mods/lands/mod.txt", "mods sky\n"),
+        ("mods/sky/rules.txt", ""),
+        ("mods/seas/rules.txt", ""),
+        ("single/saga/campaign.txt", mods.as_str()),
+        ("single/saga/0.txt", "title chapter\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config {
+        mods: on.to_owned(),
+        ..Default::default()
+    };
+    let mut h = Harness::with_player_folder("en", script, config, user);
+    let saga = h.client.res.campaign(None, "saga").unwrap();
+    let result = soundrts::campaign::run_campaign(&mut h.client, std::rc::Rc::new(saga));
+    assert_eq!(result, Ok(()));
+    let started = h.utterance_log.events_from(0).into_iter();
+    let started = started.filter_map(|e| match e {
+        soundrts::voice::VoiceEvent::Started { time, .. } => Some(time),
+        soundrts::voice::VoiceEvent::Cut { .. } => None,
+    });
+    started.zip(h.said_since(0)).collect()
+}
+
+#[test]
+fn a_campaign_says_that_it_leaves_out_mods_that_are_on() {
+    let without_yours = Some("this campaign plays without your mods");
+    let without_some = Some("this campaign plays without some of your mods");
+    for (on, named, notice) in [
+        ("lands", Some(""), without_yours),
+        ("lands,seas", Some("seas"), without_some),
+        // It keeps what `lands` needs.
+        ("lands", Some("sky"), without_some),
+        // Every mod that is on stays on.
+        ("lands", None, None),
+        ("seas,sky", Some("lands, seas"), None),
+        ("", Some("seas"), None),
+    ] {
+        let script = Script::new().at(15.0).tap(Key::Escape);
+        let said = said_as_a_campaign_opens(on, named, script);
+        let said: Vec<&str> = said.iter().map(|(_, words)| words.as_str()).collect();
+        let back = ["saga", "go back to the previous menu"];
+        let expected: Vec<&str> = notice.into_iter().chain(back).collect();
+        assert_eq!(said, expected, "{on:?} on, {named:?} named");
+    }
+}
+
+/// The title waits for the end of the notice, or for a key, which the menu
+/// then answers. A change of level does not say the notice again.
+#[test]
+fn the_notice_of_a_campaign_is_said_once_and_a_key_goes_past_it() {
+    let notice = "this campaign plays without your mods";
+    let script = Script::new().at(15.0).tap(Key::Escape);
+    let uncut = said_as_a_campaign_opens("lands", Some(""), script);
+    assert!(uncut[1].0 - uncut[0].0 > 1.0, "{uncut:?}");
+    let script = Script::new()
+        .at(0.3)
+        .tap(Key::Down)
+        .at(5.0)
+        .tap(Key::Down)
+        .at(10.0)
+        .tap(Key::Return)
+        .at(30.0)
+        .tap(Key::Escape);
+    let cut = said_as_a_campaign_opens("lands", Some(""), script);
+    assert!(cut[2].0 < 0.6, "{cut:?}");
+    let said: Vec<&str> = cut.iter().map(|(_, words)| words.as_str()).collect();
+    assert_eq!(
+        said,
+        [
+            notice,
+            "saga",
+            "chapter ,",
+            "set the computers , level 3 , to level 1 ,",
+            "set the computers , level 3 , to level 1",
+            "saga",
+            "go back to the previous menu",
+        ]
+    );
 }
 
 #[test]

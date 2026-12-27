@@ -406,11 +406,24 @@ fn write_ini(sections: &[(String, Vec<(String, String)>)]) -> String {
 }
 
 /// Plays a campaign with its mods and its resources: runs its chapter menu
-/// once. The player's mods come back after it, unlike in the original.
+/// once. The player's mods come back after it, unlike in the original. Those
+/// that it leaves out are told once, before the menu.
 pub fn run_campaign(cx: &mut Client, campaign: Rc<Campaign>) -> Result<(), Exit> {
+    let yours = cx.res.loaded_mod_names();
     cx.with_loaded(
         |res| res.enter_campaign(&campaign),
         |cx| {
+            let on = cx.res.loaded_mod_names();
+            if yours.iter().any(|m| !on.contains(m)) {
+                let some_stay = yours.iter().any(|m| on.contains(m));
+                let told = match some_stay {
+                    true => Phrase::CampaignWithoutSomeOfYourMods,
+                    false => Phrase::CampaignWithoutYourMods,
+                };
+                // Unlike `important`, it leaves the key that cuts it to the
+                // menu.
+                cx.voice.confirmation(&msg(told));
+            }
             let mut menu = campaign_menu(cx, &campaign);
             loop {
                 menu.run(cx)?;
