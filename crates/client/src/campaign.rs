@@ -413,15 +413,15 @@ pub fn run_campaign(cx: &mut Client, campaign: Rc<Campaign>) -> Result<(), Exit>
     cx.with_loaded(
         |res| res.enter_campaign(&campaign),
         |cx| {
-            let on = cx.res.loaded_mod_names();
-            if yours.iter().any(|m| !on.contains(m)) {
-                let some_stay = yours.iter().any(|m| on.contains(m));
-                let told = match some_stay {
+            let stays = |m: &String| cx.res.has_loaded_mod(m);
+            if !yours.iter().all(stays) {
+                let told = match yours.iter().any(stays) {
                     true => Phrase::CampaignWithoutSomeOfYourMods,
                     false => Phrase::CampaignWithoutYourMods,
                 };
-                // Unlike `important`, it leaves the key that cuts it to the
-                // menu.
+                // A key pressed before it starts was not meant to cut it. One
+                // that does cut it is left to the menu.
+                cx.input.clear_keydowns();
                 cx.voice.confirmation(&msg(told));
             }
             let mut menu = campaign_menu(cx, &campaign);

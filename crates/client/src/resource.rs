@@ -643,9 +643,15 @@ impl Resources {
         mods.cloned().collect()
     }
 
-    /// Their names, for a save.
+    /// Their names.
     pub fn loaded_mod_names(&self) -> Vec<String> {
         self.loaded_mods().into_iter().map(|m| m.name).collect()
+    }
+
+    /// Whether the mod in the folder `name` is loaded, also if only a
+    /// soundpack needs it.
+    pub fn has_loaded_mod(&self, name: &str) -> bool {
+        self.layers.has_mod(name)
     }
 
     /// Switches to the mods of a save. One that is no longer there is left

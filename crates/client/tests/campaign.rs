@@ -8,7 +8,8 @@ mod common;
 use common::{N, ScriptedPlayer, Step, install};
 use soundrts::input::Key;
 use soundrts::mainmenu::main_menu;
-use soundrts::testkit::{Harness, LiveKeys, Script};
+use soundrts::testkit::{Harness, LiveKeys, Script, render};
+use soundrts::voice::VoiceEvent;
 
 #[test]
 fn the_prologue_then_chapter_one_won_with_cheats_moves_the_bookmark() {
@@ -273,15 +274,18 @@ fn the_mods_of_the_player_come_back_after_a_campaign() {
     assert_eq!(h.client.res.content_hash(), content);
 }
 
-/// What is said as a campaign opens that names the mods `named`, or none if
-/// it has no such line, while the mods `on` are on. `lands` needs `sky`.
-fn said_as_a_campaign_opens(on: &str, named: Option<&str>, script: Script) -> Vec<(f64, String)> {
+/// A client with the mods `on`, whose player installed a campaign that names
+/// the mods `named`, or none if it has no such line. The mod `lands` and the
+/// soundpack `horns` need `sky`.
+fn with_a_campaign_that_names(named: Option<&str>, on: &str, script: Script) -> Harness {
     let user = tempfile::tempdir().unwrap();
     let mods = named.map_or(String::new(), |named| format!("mods {named}\n"));
     for (name, text) in [
         ("mods/lands/mod.txt", "mods sky\n"),
+        ("mods/lands/rules.txt", ""),
         ("mods/sky/rules.txt", ""),
         ("mods/seas/rules.txt", ""),
+        ("mods/horns/mod.txt", "mods sky\n"),
         ("single/saga/campaign.txt", mods.as_str()),
         ("single/saga/0.txt", "title chapter\n"),
     ] {
@@ -293,72 +297,93 @@ fn said_as_a_campaign_opens(on: &str, named: Option<&str>, script: Script) -> Ve
         mods: on.to_owned(),
         ..Default::default()
     };
-    let mut h = Harness::with_player_folder("en", script, config, user);
-    let saga = h.client.res.campaign(None, "saga").unwrap();
-    let result = soundrts::campaign::run_campaign(&mut h.client, std::rc::Rc::new(saga));
-    assert_eq!(result, Ok(()));
-    let started = h.utterance_log.events_from(0).into_iter();
-    let started = started.filter_map(|e| match e {
-        soundrts::voice::VoiceEvent::Started { time, .. } => Some(time),
-        soundrts::voice::VoiceEvent::Cut { .. } => None,
-    });
-    started.zip(h.said_since(0)).collect()
+    Harness::with_player_folder("en", script, config, user)
 }
+
+/// Each message with the time it started.
+fn said_at(h: &Harness) -> Vec<(f64, String)> {
+    let events = h.utterance_log.events_from(0).into_iter();
+    let started = events.filter_map(|e| match e {
+        VoiceEvent::Started { time, parts, .. } => Some((time, render(&parts))),
+        VoiceEvent::Cut { .. } => None,
+    });
+    started.collect()
+}
+
+const WITHOUT_YOURS: &str = "this campaign plays without your mods";
+const WITHOUT_SOME: &str = "this campaign plays without some of your mods";
 
 #[test]
 fn a_campaign_says_that_it_leaves_out_mods_that_are_on() {
-    let without_yours = Some("this campaign plays without your mods");
-    let without_some = Some("this campaign plays without some of your mods");
-    for (on, named, notice) in [
-        ("lands", Some(""), without_yours),
-        ("lands,seas", Some("seas"), without_some),
+    for (on, soundpacks, named, notice) in [
+        ("lands", "", Some(""), Some(WITHOUT_YOURS)),
+        ("lands,seas", "", Some("seas"), Some(WITHOUT_SOME)),
         // It keeps what `lands` needs.
-        ("lands", Some("sky"), without_some),
+        ("lands", "", Some("sky"), Some(WITHOUT_SOME)),
         // Every mod that is on stays on.
-        ("lands", None, None),
-        ("seas,sky", Some("lands, seas"), None),
-        ("", Some("seas"), None),
+        ("lands", "", None, None),
+        ("seas,sky", "", Some("gone, lands, seas"), None),
+        ("sky", "horns", Some(""), None),
+        ("", "", Some("seas"), None),
     ] {
         let script = Script::new().at(15.0).tap(Key::Escape);
-        let said = said_as_a_campaign_opens(on, named, script);
-        let said: Vec<&str> = said.iter().map(|(_, words)| words.as_str()).collect();
+        let mut h = with_a_campaign_that_names(named, on, script);
+        h.client.res.set_soundpacks(soundpacks);
+        let saga = h.client.res.campaign(None, "saga").unwrap();
+        let result = soundrts::campaign::run_campaign(&mut h.client, std::rc::Rc::new(saga));
+        assert_eq!(result, Ok(()));
         let back = ["saga", "go back to the previous menu"];
         let expected: Vec<&str> = notice.into_iter().chain(back).collect();
-        assert_eq!(said, expected, "{on:?} on, {named:?} named");
+        assert_eq!(h.said_since(0), expected, "{on:?} on, {named:?} named");
+        // The title waits for the end of the notice.
+        let said = said_at(&h);
+        assert!(notice.is_none() || said[1].0 - said[0].0 > 1.0, "{said:?}");
     }
 }
 
-/// The title waits for the end of the notice, or for a key, which the menu
-/// then answers. A change of level does not say the notice again.
+/// From the menu before it: a key pressed while that one says the choice does
+/// not cut the notice, and a key pressed after goes past it, to the menu of the
+/// campaign. A change of level does not say it again.
 #[test]
-fn the_notice_of_a_campaign_is_said_once_and_a_key_goes_past_it() {
-    let notice = "this campaign plays without your mods";
-    let script = Script::new().at(15.0).tap(Key::Escape);
-    let uncut = said_as_a_campaign_opens("lands", Some(""), script);
-    assert!(uncut[1].0 - uncut[0].0 > 1.0, "{uncut:?}");
-    let script = Script::new()
-        .at(0.3)
-        .tap(Key::Down)
-        .at(5.0)
-        .tap(Key::Down)
-        .at(10.0)
-        .tap(Key::Return)
-        .at(30.0)
-        .tap(Key::Escape);
-    let cut = said_as_a_campaign_opens("lands", Some(""), script);
-    assert!(cut[2].0 < 0.6, "{cut:?}");
-    let said: Vec<&str> = cut.iter().map(|(_, words)| words.as_str()).collect();
+fn the_notice_of_a_campaign_is_said_once_and_only_a_later_key_cuts_it() {
+    let mut script = Script::new().at(5.0).tap(Key::Down).at(15.0);
+    script = script.tap(Key::Return).at(30.0).type_text("s");
+    for (time, key) in [
+        (40.0, Key::Return),
+        // While "saga" is said, before the campaign opens.
+        (40.2, Key::Down),
+        // While the notice is said.
+        (42.0, Key::Down),
+        // The level.
+        (50.0, Key::Down),
+        (60.0, Key::Return),
+        (80.0, Key::Escape),
+        (100.0, Key::Escape),
+        (120.0, Key::Escape),
+    ] {
+        script = script.at(time).tap(key);
+    }
+    let mut h = with_a_campaign_that_names(Some(""), "lands", script);
+    assert_eq!(main_menu(&mut h.client), Ok(()));
+    let said = said_at(&h);
+    let notice = said.iter().position(|(_, s)| s == WITHOUT_YOURS).unwrap();
+    let said = &said[notice - 1..];
+    let (started, title) = (said[1].0, said[2].0);
+    assert!(started < 41.0 && title >= 42.0, "{said:?}");
+    let words: Vec<&str> = said.iter().map(|(_, s)| s.as_str()).collect();
     assert_eq!(
-        said,
+        words[..8],
         [
-            notice,
+            "saga",
+            WITHOUT_YOURS,
             "saga",
             "chapter ,",
             "set the computers , level 3 , to level 1 ,",
             "set the computers , level 3 , to level 1",
             "saga",
             "go back to the previous menu",
-        ]
+        ],
+        "{said:?}"
     );
 }
 
