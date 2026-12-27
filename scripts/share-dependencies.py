@@ -4,8 +4,8 @@ Run it in a new worktree before the first build. It takes the compiled
 third-party crates of the main checkout's debug build, most of them as hard
 links, so they take little space and Cargo does not compile them again. It
 never takes this repository's own crates: Cargo cannot tell one checkout's
-from another's, and would run the other branch's tests. Safe to run again; it
-adds only what is missing.
+from another's, and would run the other branch's tests. It also leaves tolk-sys
+for Cargo to compile. Safe to run again; it adds only what is missing.
 """
 
 import json
@@ -55,6 +55,12 @@ def main():
         output("cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", str(here / "Cargo.toml"))
     )
     ours = {package["name"] for package in metadata["packages"]}
+    # The build script of tolk-sys copies the DLLs that reach the screen reader
+    # next to the program, outside its own folder, so it has to run here. An
+    # earlier version of this script shared the crate without them: forget it.
+    if not (target / "nvdaControllerClient64.dll").exists():
+        for unit in (target / ".fingerprint").glob("tolk-sys-*"):
+            shutil.rmtree(unit)
 
     # A compiled file's name ends in the id of its unit: libserde-<id>.rlib.
     files = defaultdict(list)
@@ -65,7 +71,7 @@ def main():
     for unit in (source / ".fingerprint").iterdir():
         package, _, id = unit.name.rpartition("-")
         done = target / ".fingerprint" / unit.name
-        if package in ours or done.exists():
+        if package in ours or package == "tolk-sys" or done.exists():
             continue
         # The fingerprint tells Cargo that the unit is compiled. Read it first
         # and put it in place last, so a build in the main checkout, or a stop
