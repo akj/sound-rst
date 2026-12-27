@@ -107,7 +107,7 @@ pub fn read_language_file(file: &TextFile) -> Result<Vec<(&str, &str)>, Vec<Prob
         }
         match phrase(line) {
             Ok(phrase) => phrases.push(phrase),
-            Err(what) => problems.add(number, format!("{what}, so the whole file is refused")),
+            Err(what) => problems.add(number, || format!("{what}, so the whole file is refused")),
         }
     }
     let problems = problems.list();

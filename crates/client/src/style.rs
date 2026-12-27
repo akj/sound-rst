@@ -175,18 +175,19 @@ struct Reader<'a, 'f> {
 impl Reader<'_, '_> {
     /// Reports a word or an attribute that is refused, with its file and
     /// its line.
-    fn refuse(&mut self, what: &str) {
-        self.problems
-            .add(self.line, format!("{}.{}: {what}", self.object, self.attr));
+    fn refuse(&mut self, what: impl FnOnce() -> String) {
+        self.problems.add(self.line, || {
+            format!("{}.{}: {}", self.object, self.attr, what())
+        });
     }
 
     /// Whether `word` is a name that exists. If not, it is refused.
     fn names(&mut self, word: &str) -> bool {
         if !is_name(word) {
-            self.refuse(&format!("{word} is not a name"));
+            self.refuse(|| format!("{word} is not a name"));
             false
         } else if !(self.exists)(word) {
-            self.refuse(&format!("{word} names no phrase and no sound"));
+            self.refuse(|| format!("{word} names no phrase and no sound"));
             false
         } else {
             true
@@ -207,7 +208,7 @@ impl Reader<'_, '_> {
                     }
                 }
                 Some(part) => said.push(part),
-                None => self.refuse(&format!("{word} is not a name or a count")),
+                None => self.refuse(|| format!("{word} is not a name or a count")),
             }
         }
         said
@@ -247,7 +248,7 @@ impl Reader<'_, '_> {
             },
             Ok(noise) => noise,
             Err(e) => {
-                self.refuse(&format!("problem with noise: {} ({e})", words.join(" ")));
+                self.refuse(|| format!("problem with noise: {} ({e})", words.join(" ")));
                 Noise::Invalid(words.to_vec())
             }
         }
@@ -748,23 +749,23 @@ fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> V
                     dict.entry(name.clone()).or_default();
                 }
                 Some(n) => {
-                    let what = format!("more than {MAX_STYLE_OBJECTS} objects; {n} ignored");
-                    problems.add(line, what);
+                    let what = format!("more than {MAX_STYLE_OBJECTS} objects; {} ignored", n);
+                    problems.add(line, || what);
                     refused = true;
                 }
-                None => r.refuse("a definition without a name"),
+                None => r.refuse(|| "a definition without a name".to_owned()),
             },
             _ if refused => {}
             _ => match dict.get_mut(&name) {
                 Some(object) => {
                     if !object.set(first, rest, &mut r) {
-                        r.refuse("the game has no attribute of this name");
+                        r.refuse(|| "the game has no attribute of this name".to_owned());
                     }
                     if first == "index" && rest.first().is_some_and(|w| py_float(w).is_err()) {
-                        r.refuse("it is not a number");
+                        r.refuse(|| "it is not a number".to_owned());
                     }
                 }
-                None => r.refuse("an attribute before the first definition"),
+                None => r.refuse(|| "an attribute before the first definition".to_owned()),
             },
         }
     }
@@ -845,7 +846,10 @@ impl Style {
                 for p in &parents {
                     let (Some(parent), Some(object)) = (self.dict.get(p), self.dict.get(&ko))
                     else {
-                        no_parent.insert(format!("{ko}.is_a: {p} doesn't exist"));
+                        let what = format!("{ko}.is_a: {p} doesn't exist");
+                        if no_parent.insert(what.clone()) {
+                            problems.push(of_the_style(what));
+                        }
                         continue;
                     };
                     let mut child = object.clone();
@@ -867,7 +871,6 @@ impl Style {
                 }
             }
             if !modified {
-                problems.extend(no_parent.into_iter().map(of_the_style));
                 return problems;
             }
         }
@@ -1088,7 +1091,7 @@ mod tests {
         assert_eq!(warnings.len(), MAX_PROBLEMS + 1);
         assert_eq!(
             warnings.last().unwrap(),
-            "orc/ui/style.txt: 50 more lines have a mistake"
+            "orc/ui/style.txt: 50 more mistakes"
         );
     }
 
@@ -1139,8 +1142,16 @@ mod tests {
         let mut text: String = (0..n)
             .map(|i| format!("def a{i}\nis_a a{}\n", i + 1))
             .collect();
-        text.push_str(&format!("def a{n}\ntitle one\n"));
-        let style = loaded(&[&text]);
+        text.push_str(&format!("def a{n}\ntitle one\ndef b\nis_a gone\n"));
+        let mut style = Style::default();
+        let problems = style.load(&[file(&text)], &exists);
+        assert_eq!(
+            sentences(&problems),
+            [
+                "style: b.is_a: gone doesn't exist",
+                "style: inheritance deeper than 16 generations; it stops there",
+            ]
+        );
         let has = |i: usize| style.get(&format!("a{i}")).title.is_some();
         assert!(has(n - 1));
         assert!(has(n - MAX_STYLE_DEPTH - 1));

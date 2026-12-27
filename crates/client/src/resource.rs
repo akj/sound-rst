@@ -380,10 +380,10 @@ impl Resources {
         for (line, word) in soundrts_import::words_a_map_says(text) {
             match MsgPart::named(&word) {
                 Some(MsgPart::Name(n)) if !self.sounds.has(&n) => {
-                    problems.add(line, format!("{word} names no phrase and no sound"));
+                    problems.add(line, || format!("{word} names no phrase and no sound"));
                 }
                 Some(_) => {}
-                None => problems.add(line, format!("{word} is not a name or a count")),
+                None => problems.add(line, || format!("{word} is not a name or a count")),
             }
         }
         problems.list()

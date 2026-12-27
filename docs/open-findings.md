@@ -910,7 +910,7 @@ From the pull request for issues 84, 85, 87 and 88, as its agents reported them.
 
 From the work on issue 113, as its agent reported it. Open.
 
-- **The client read a map's title in its own way.** Fixed: the menus and the loader read the `title` and `nb_players_*` lines with `MapHeader` in `crates/world/src/map.rs`. `a_title_names_phrases_and_sounds_and_the_host_tells_the_other_players` in `crates/client/src/mapfile.rs` has a line with a comment, a tab and a backslash. A header line inside `#random_choice` is still read by the menus as any other, since no game has chosen yet.
+- **The client read a map's title in its own way.** Fixed: the menus and the loader read the `title` and `nb_players_*` lines with `MapHeader` in `crates/world/src/map.rs`. `a_title_names_phrases_and_sounds_and_the_host_tells_the_other_players` in `crates/client/src/mapfile.rs` has a line with a comment, a tab and a backslash. A header line inside `#random_choice` is still read by the menus as any other, since no game has chosen yet. The loader also takes `south_north_paths` and its like apart everywhere in a map, even in a title, and the menus do not.
 - **The client checks a map's said words with the importer's function,** `words_a_map_says`, in `words_that_name_nothing` in `crates/client/src/resource.rs`. It has no loaded map at that point: in single-player the map is checked before the game is built, and on a server the server builds the game. A test compares the importer's words with the loader's on every map: `the_importer_and_the_loader_agree_on_the_words_each_map_says` in `crates/world/src/map.rs`.
 
 ### N26. Loose ends of what the player knows in the game interface

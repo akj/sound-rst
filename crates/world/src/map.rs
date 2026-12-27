@@ -149,8 +149,9 @@ impl MapHeader {
         let mut header = MapHeader::default();
         let keywords = ["title", "nb_players_min", "nb_players_max"];
         let lines = keyword_lines(map_definition, &keywords).unwrap_or_default();
-        for (keyword, (_, words)) in &lines.last {
-            let _ = header.take(keyword, words);
+        for (keyword, (_, value)) in &lines.last {
+            let words: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
+            let _ = header.take(keyword, &words);
         }
         (header, lines.replaced)
     }

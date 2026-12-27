@@ -370,7 +370,7 @@ impl<C> Bindings<C> {
                     let what = format!(
                         "the bindings hold more than {MAX_BINDINGS_BYTES} bytes; this line and the rest are ignored"
                     );
-                    of_the_file.add(number, what);
+                    of_the_file.add(number, || what);
                     problems.extend(of_the_file.list());
                     return problems;
                 };
@@ -380,7 +380,7 @@ impl<C> Bindings<C> {
                     let what = format!(
                         "it is ignored (longer than {MAX_BINDING_LINE_BYTES} bytes once its definitions are applied): {start}"
                     );
-                    of_the_file.add(number, what);
+                    of_the_file.add(number, || what);
                     continue;
                 };
                 let result = if line.starts_with("#define ") {
@@ -395,7 +395,7 @@ impl<C> Bindings<C> {
                     Ok(())
                 };
                 if let Err(e) = result {
-                    of_the_file.add(number, format!("it is ignored ({e}): {line}"));
+                    of_the_file.add(number, || format!("it is ignored ({e}): {line}"));
                 }
             }
             problems.extend(of_the_file.list());

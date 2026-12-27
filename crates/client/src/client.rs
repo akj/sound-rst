@@ -92,10 +92,10 @@ pub(crate) fn read_help_table(res: &Resources, help: InterfaceFile) -> (Vec<Msg>
         for word in line.split_whitespace() {
             match MsgPart::named(word) {
                 Some(MsgPart::Name(n)) if !sounds.has(&n) => {
-                    problems.add(number, format!("{n} names no phrase and no sound"));
+                    problems.add(number, || format!("{n} names no phrase and no sound"));
                 }
                 Some(part) => msg.push(part),
-                None => problems.add(number, format!("{word} is not a name or a count")),
+                None => problems.add(number, || format!("{word} is not a name or a count")),
             }
         }
         lines.push(msg);

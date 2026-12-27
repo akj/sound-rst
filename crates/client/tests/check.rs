@@ -263,7 +263,7 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     write(
         &saga,
         &[
-            ("campaign.txt", "title my_saga song/saga\n"),
+            ("campaign.txt", "title my_saga \\\nsong/saga no_such\\\n"),
             ("text/en.txt", "my_saga = The Saga of Skye\n"),
             ("0.txt", &format!("title song/saga\n{mission}")),
         ],
@@ -272,9 +272,10 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     // The menu of the chapters has the recordings of the campaign.
     assert_eq!(
         check(saga.to_str().unwrap()),
-        "the campaign saga: 1 mistake.\n\
-         saga/campaign.txt, line 1: the menu cannot play song/saga: a recording of the package, \
-         or of a mod that it needs, is not loaded there, so write the title in words\n"
+        "the campaign saga: 2 mistakes.\n\
+         saga/campaign.txt, line 2: the menu cannot play song/saga: a recording of the package, \
+         or of a mod that it needs, is not loaded there, so write the title in words\n\
+         saga/campaign.txt, line 2: no_such names no phrase and no sound\n"
     );
     let isle = dir.path().join("isle");
     write(

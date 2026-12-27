@@ -7,13 +7,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use soundrts_world::Skill;
-use soundrts_world::defs::{FileLine, Problem, code_lines};
+use soundrts_world::defs::{FileLine, Problem};
 use soundrts_world::msg::{Msg, MsgPart, Phrase, comma, msg, nb2msg};
 
 use crate::client::Client;
 use crate::mapfile::Map;
 use crate::menu::{Action, Exit, Flow, Menu};
-use crate::package::{CUT_SCENE, Keywords, Package, read_keyword_file};
+use crate::package::{Keywords, Package, read_keyword_file};
 use crate::resource::Resources;
 use crate::saves::Saved;
 use crate::session::{Session, SessionKind};
@@ -38,21 +38,31 @@ impl Chapter {
         }
     }
 
-    /// What the menus of the campaign, which is loaded, say for this
-    /// chapter.
+    /// The title of this chapter of the campaign, which is loaded. Empty if
+    /// it has none that can be said.
     pub fn title(&self, res: &Resources) -> Msg {
         match self {
-            Chapter::Mission { map, number } => {
-                let title = mission_title(res, map);
-                // As a cut scene without a title.
-                if title.is_empty() {
-                    nb2msg(*number as i64)
-                } else {
-                    title
-                }
-            }
+            Chapter::Mission { map, .. } => mission_title(res, map),
             Chapter::CutScene { title, .. } => title.clone(),
         }
+    }
+
+    /// Its title, or its number without one.
+    pub fn title_or_number(&self, res: &Resources) -> Msg {
+        let title = self.title(res);
+        if title.is_empty() {
+            return nb2msg(self.number() as i64);
+        }
+        title
+    }
+
+    /// Its number, then its title. The first chapter has a number only
+    /// without a title.
+    fn numbered_title(&self, res: &Resources) -> Msg {
+        if self.number() == 0 {
+            return self.title_or_number(res);
+        }
+        [nb2msg(self.number() as i64), self.title(res)].concat()
     }
 }
 
@@ -79,7 +89,7 @@ pub struct Campaign {
 /// such a line, if it has no word, or if one is no name and no count.
 fn said(lines: &Keywords, keyword: &str) -> Option<Msg> {
     let (_, words) = lines.get(keyword).filter(|(_, words)| !words.is_empty())?;
-    MsgPart::all_named(words.iter().map(String::as_str)).ok()
+    MsgPart::all_named(words.split_whitespace()).ok()
 }
 
 /// The number of the chapter that a file with this name looks like.
@@ -107,11 +117,10 @@ impl Campaign {
         }
         let title = said(&lines, "title");
         let title = title.unwrap_or_else(|| vec![MsgPart::literal(name.as_str())]);
-        let mut mods = lines.get("mods").map(|(_, words)| words.join(" "));
-        if let Some(text) = resources.read_text("mods.txt") {
-            let lines: Vec<String> = code_lines(&text).into_iter().map(|(_, l)| l).collect();
-            mods = Some(lines.join(","));
-        }
+        // `mods.txt` is no file of lines: it holds the names, separated by
+        // commas.
+        let mods = resources.read_text("mods.txt");
+        let mods = mods.or_else(|| lines.get("mods").map(|(_, mods)| mods.clone()));
         let mut campaign = Campaign {
             name,
             resources,
@@ -157,12 +166,15 @@ impl Campaign {
                 .ends_with(".txt")
                 .then(|| self.resources.text_file(&filename))
                 .flatten()
-                .filter(|file| file.text.split('\n').next() == Some(CUT_SCENE));
+                .filter(|file| file.text.split('\n').next() == Some("cut_scene_chapter"));
             match cutscene {
                 Some(file) => {
                     let (lines, wrong) = read_keyword_file(&file, &["title", "sequence"]);
+                    // The line that makes it a cut scene is right.
+                    let is_first = |p: &Problem| p.at.line == Some(1);
+                    let wrong = wrong.into_iter().filter(|p| !is_first(p));
                     problems.extend(wrong);
-                    let title = said(&lines, "title").unwrap_or_else(|| nb2msg(number));
+                    let title = said(&lines, "title").unwrap_or_default();
                     let sequence = said(&lines, "sequence").unwrap_or_default();
                     chapters.push(Chapter::CutScene {
                         number: number as usize,
@@ -406,19 +418,14 @@ fn campaign_menu(cx: &Client, campaign: &Rc<Campaign>) -> Menu {
     if available.len() > 1 {
         let last = &available[available.len() - 1];
         menu.append(
-            [msg(Phrase::Continue), last.title(&cx.res)].concat(),
+            [msg(Phrase::Continue), last.title_or_number(&cx.res)].concat(),
             chapter_action(campaign, last.number()),
             None,
         );
     }
     for chapter in available {
-        let prefix = if chapter.number() > 0 {
-            nb2msg(chapter.number() as i64)
-        } else {
-            Vec::new()
-        };
         menu.append(
-            [prefix, chapter.title(&cx.res)].concat(),
+            chapter.numbered_title(&cx.res),
             chapter_action(campaign, chapter.number()),
             None,
         );
@@ -434,7 +441,7 @@ pub fn run_chapter(cx: &mut Client, campaign: &Rc<Campaign>, number: usize) -> R
     let Some(chapter) = campaign.chapters.get(number) else {
         return Ok(());
     };
-    let title = chapter.title(&cx.res);
+    let title = chapter.title_or_number(&cx.res);
     cx.voice.important(&title);
     match chapter {
         Chapter::CutScene { sequence, .. } => {
@@ -552,6 +559,8 @@ mod tests {
             );
         }
         assert_eq!(read("mods\n").1.as_deref(), Some(""));
+        // The name of a mod is the name of its folder, with its blanks.
+        assert_eq!(read("mods  my  mod \n").1.as_deref(), Some("my  mod"));
     }
 
     #[test]

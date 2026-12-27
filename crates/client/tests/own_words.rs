@@ -141,8 +141,12 @@ fn the_menus_say_the_titles_of_a_campaign_and_its_missions_in_their_own_words() 
         .at(50.0)
         .tap(Key::Down)
         .at(60.0)
-        .tap(Key::Escape)
+        .tap(Key::Down)
         .at(70.0)
+        .tap(Key::Down)
+        .at(80.0)
+        .tap(Key::Escape)
+        .at(90.0)
         .tap(Key::Escape);
     let mut h = with_files(
         script,
@@ -150,16 +154,21 @@ fn the_menus_say_the_titles_of_a_campaign_and_its_missions_in_their_own_words() 
             ("single/saga/campaign.txt", "title my_saga\n"),
             ("single/saga/text/en.txt", "my_saga = The Saga of Skye\n"),
             ("single/saga/0.txt", &format!("title my_saga\n{MAP}")),
+            ("single/saga/1.txt", MAP),
+            ("campaigns.ini", "[saga]\nchapter = 1\n"),
         ],
     );
     let _ = soundrts::singleplayer::single_player_menu(&mut h.client);
     assert_eq!(
-        h.said_since(0)[3..7],
+        h.said_since(0)[3..9],
         [
             "The Saga of Skye",
             "The Saga of Skye",
             "The Saga of Skye",
-            "The Saga of Skye ,"
+            // A mission without a title is called by its number, once.
+            "continue 1 ,",
+            "The Saga of Skye ,",
+            "1 ,"
         ]
     );
 }
@@ -350,10 +359,6 @@ fn a_save_of_a_mission_keeps_its_titles_when_the_mod_of_the_campaign_is_off() {
     unnamed.title = named("no_such_name");
     let title = h.client.res.campaign_title(&unnamed);
     assert_eq!(title, [MsgPart::literal("saga")]);
-    // A mission that names nothing is called by its number.
-    let map = Map::from_bytes(b"title no_such_name\n".to_vec(), "0.txt").unwrap();
-    let unnamed = Chapter::Mission { number: 0, map };
-    assert_eq!(unnamed.title(&h.client.res), [MsgPart::Count(0)]);
     h.client.res.set_mods("lands");
     h.client.res.set_campaign(Some(saga));
     let Chapter::Mission { map, .. } = &saga.chapters[0] else {

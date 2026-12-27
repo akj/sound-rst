@@ -395,7 +395,7 @@ fn rewrite(
 /// Applies `line` to the code of each line of a definition file, and keeps
 /// its comments. `line` gets the number of the line, from 1, whether the
 /// line continues the one before (which ended with a backslash), and the
-/// code.
+/// code without such a backslash.
 fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> String {
     let mut out = String::with_capacity(text.len());
     let mut continues = false;
@@ -412,9 +412,12 @@ fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> S
             out.push_str(whole);
             continue;
         }
+        let goes_on = code.trim_end().strip_suffix('\\');
+        let (code, end) = code.split_at(goes_on.map_or(code.len(), str::len));
         out.push_str(&line(i.saturating_add(1), continues, code));
+        out.push_str(end);
         out.push_str(comment);
-        continues = code.trim_end().ends_with('\\');
+        continues = goes_on.is_some();
     }
     out
 }
@@ -568,12 +571,15 @@ pub fn words_a_map_says(text: &str) -> Vec<(usize, String)> {
 
 /// The `title` line of a `campaign.txt`.
 fn convert_campaign(text: &str, namer: &Namer, file: &str, report: &mut Report) -> String {
-    each_line(text, |number, _, code| {
-        let mut words = 0_usize;
-        let title = code.split_whitespace().next() == Some("title");
+    let mut title = false;
+    each_line(text, |number, continues, code| {
+        let mut first = !continues;
         rewrite(code, false, |word| {
-            words = words.saturating_add(1);
-            (title && words > 1).then(|| namer.word(word, &format!("{file} line {number}"), report))
+            if std::mem::take(&mut first) {
+                title = word == "title";
+                return None;
+            }
+            title.then(|| namer.word(word, &format!("{file} line {number}"), report))
         })
     })
 }

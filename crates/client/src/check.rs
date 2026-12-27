@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use soundrts_world::defs::{FileLine, MAX_TEXT_BYTES, Problem, sentences};
+use soundrts_world::defs::{FileLine, MAX_TEXT_BYTES, Problem, code_lines, sentences};
 use soundrts_world::map::random_ways;
 use soundrts_world::msg::is_name;
 use soundrts_world::{
@@ -353,10 +353,12 @@ fn title_words(res: &Resources, text: &str) -> TitleWords {
     if text.len() > MAX_TEXT_BYTES {
         return Vec::new();
     }
-    let lines: Vec<&str> = text.split('\n').collect();
+    // A title can go on in the lines below.
+    let lines = code_lines(text);
     let is_title = |line: usize| {
-        let line = lines.get(line.saturating_sub(1));
-        line.and_then(|l| l.split_whitespace().next()) == Some("title")
+        let above = lines.partition_point(|(start, _)| *start <= line);
+        let line = above.checked_sub(1).and_then(|i| lines.get(i));
+        line.and_then(|(_, l)| l.split_whitespace().next()) == Some("title")
     };
     let words = soundrts_import::words_a_map_says(text).into_iter();
     words

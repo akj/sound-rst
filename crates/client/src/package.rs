@@ -57,29 +57,22 @@ impl TextFile {
 }
 
 /// The last line of each keyword.
-pub type Keywords = BTreeMap<&'static str, (usize, Vec<String>)>;
+pub type Keywords = BTreeMap<&'static str, (usize, String)>;
 
-/// The first line of a chapter that is a cut scene.
-pub const CUT_SCENE: &str = "cut_scene_chapter";
-
-/// The lines of a file that holds only lines of `keywords`, after a
-/// [`CUT_SCENE`] line if it has one, and the lines that the game does not
-/// use.
+/// The lines of a file that holds only lines of `keywords`, and the lines
+/// that the game does not use.
 pub fn read_keyword_file(file: &TextFile, keywords: &[&'static str]) -> (Keywords, Vec<Problem>) {
     let lines = match keyword_lines(&file.text, keywords) {
         Ok(lines) => lines,
         Err(limit) => return (Keywords::new(), vec![file.problem(limit)]),
     };
     let what = format!("it does not start with {}", keywords.join(" or "));
-    let is_cut_scene = file.text.split('\n').next() == Some(CUT_SCENE);
-    let others = lines.others.into_iter();
-    let others = others.filter(|line| !(is_cut_scene && *line == 1));
-    let others = others.map(|line| (line, what.clone()));
+    let others = lines.others.into_iter().map(|line| (line, what.clone()));
     let mut unused: Vec<(usize, String)> = lines.replaced.into_iter().chain(others).collect();
     unused.sort();
     let mut problems = FileProblems::of(&file.path);
     for (line, why) in unused {
-        problems.add(line, format!("the game does not use it: {why}"));
+        problems.add(line, || format!("the game does not use it: {why}"));
     }
     (lines.last, problems.list())
 }
@@ -506,8 +499,7 @@ impl Package {
             return (Vec::new(), Vec::new());
         };
         let (lines, problems) = read_keyword_file(&file, &["mods"]);
-        let mods = lines.get("mods").map(|(_, words)| words.join(" "));
-        let mods = mods.unwrap_or_default();
+        let mods = lines.get("mods").map_or("", |(_, mods)| mods);
         let mods = mods.split(',').map(str::trim).filter(|m| !m.is_empty());
         (mods.map(str::to_owned).collect(), problems)
     }

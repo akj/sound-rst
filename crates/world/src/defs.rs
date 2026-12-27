@@ -79,12 +79,18 @@ pub struct Problem {
     pub what: String,
 }
 
+/// The most characters of what is wrong: it can quote a name or a line, and
+/// one of these can fill its file.
+const MAX_PROBLEM_CHARS: usize = 1000;
+
 impl Problem {
     pub fn new(at: FileLine, what: impl Into<String>) -> Problem {
-        Problem {
-            at,
-            what: what.into(),
+        let mut what = what.into();
+        if let Some((end, _)) = what.char_indices().nth(MAX_PROBLEM_CHARS) {
+            what.truncate(end);
+            what.shrink_to_fit();
         }
+        Problem { at, what }
     }
 }
 
@@ -118,10 +124,11 @@ impl<'a> FileProblems<'a> {
         }
     }
 
-    pub fn add(&mut self, line: usize, what: impl Into<String>) {
+    /// Adds a problem of a line. `what` says it, only if it is kept.
+    pub fn add(&mut self, line: usize, what: impl FnOnce() -> String) {
         if self.problems.len() < MAX_PROBLEMS {
             let at = FileLine::new(self.file, line);
-            self.problems.push(Problem::new(at, what));
+            self.problems.push(Problem::new(at, what()));
         } else {
             self.more = self.more.saturating_add(1);
         }
@@ -130,7 +137,7 @@ impl<'a> FileProblems<'a> {
     /// The first [`MAX_PROBLEMS`], then how many more there are.
     pub fn list(mut self) -> Vec<Problem> {
         if self.more > 0 {
-            let what = format!("{} more lines have a mistake", self.more);
+            let what = format!("{} more mistakes", self.more);
             self.problems
                 .push(Problem::new(FileLine::whole(self.file), what));
         }
@@ -355,8 +362,8 @@ fn numbered(text: &str, code: &str) -> Vec<(usize, String)> {
 /// The lines of a text that start with a keyword, by keyword.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct KeywordLines {
-    /// The number of the last line of each keyword, and the words after it.
-    pub last: BTreeMap<&'static str, (usize, Vec<String>)>,
+    /// The number of the last line of each keyword, and what is after it.
+    pub last: BTreeMap<&'static str, (usize, String)>,
     /// Each line of a keyword that a later line replaces.
     pub replaced: Vec<(usize, String)>,
     /// Each line that starts with another word.
@@ -368,14 +375,14 @@ pub struct KeywordLines {
 pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLines, String> {
     let mut lines = KeywordLines::default();
     for (number, line) in code_lines_within_limits(text)? {
-        let mut words = line.split_whitespace();
-        let first = words.next();
-        let Some(&keyword) = keywords.iter().find(|k| Some(**k) == first) else {
+        let line = line.trim();
+        let (first, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let Some(&keyword) = keywords.iter().find(|k| **k == first) else {
             lines.others.push(number);
             continue;
         };
-        let words = words.map(str::to_owned).collect();
-        if let Some((earlier, _)) = lines.last.insert(keyword, (number, words)) {
+        let value = value.trim_start().to_owned();
+        if let Some((earlier, _)) = lines.last.insert(keyword, (number, value)) {
             let what = format!("the {keyword} line below, line {number}, replaces it");
             lines.replaced.push((earlier, what));
         }

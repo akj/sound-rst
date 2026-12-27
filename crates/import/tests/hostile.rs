@@ -82,6 +82,23 @@ fn a_package_of_a_stranger_gets_the_games_names_and_names_of_its_own() {
     );
 }
 
+/// A backslash ends a line that goes on, with or without a blank before it.
+#[test]
+fn the_numbers_of_a_title_that_goes_on_are_named_on_each_line() {
+    let (files, _) = imported(&[
+        ("campaign.txt", b"title 67 \\\n68\\ ; south\n67\nmods 68\n"),
+        ("1.txt", b"title 67\\\n68\nnb_players_min 2\n"),
+    ]);
+    assert_eq!(
+        text(&files, "campaign.txt"),
+        "title north \\\nsouth\\ ; south\nnorth\nmods 68\n"
+    );
+    assert_eq!(
+        text(&files, "1.txt"),
+        "title north\\\nsouth\nnb_players_min 2\n"
+    );
+}
+
 #[test]
 fn a_path_that_leaves_the_package_is_refused() {
     for name in [
