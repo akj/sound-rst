@@ -70,7 +70,8 @@ pub struct GameSettings {
 /// The help message said last: those of the menus or of a game are said one
 /// after the other.
 struct Help {
-    context: String,
+    /// The messages it is one of.
+    table: Vec<Msg>,
     index: i64,
 }
 
@@ -166,7 +167,7 @@ impl Client {
             title_desktop.set_title(&app_title(mods, soundpacks));
         }));
         let help = Help {
-            context: String::new(),
+            table: Vec::new(),
             index: -1,
         };
         Client {
@@ -293,15 +294,16 @@ impl Client {
     /// The next (`incr` 1) or previous (-1) help message of "menu" or
     /// "game". Changing context starts again from the first.
     pub fn help_msg(&mut self, context: &str, incr: i64) -> Msg {
-        let h = &mut self.help;
-        if context != h.context {
-            h.index = -1;
-            h.context = context.to_owned();
-        }
         let table = match context {
             "game" => self.res.game_help(),
             _ => self.res.menu_help(),
         };
+        let h = &mut self.help;
+        // Other help starts from its first message.
+        if table != h.table {
+            h.index = -1;
+            h.table = table.to_vec();
+        }
         if table.is_empty() {
             return Vec::new();
         }

@@ -86,13 +86,13 @@ The speed you choose in the game menu of a single-player game is also the speed 
 
 The map lists remember the map you chose last and open on it: press Down to hear it. A letter goes to the next item that starts with it, from where you are, and wraps around.
 
+A campaign can name the mods it plays with, or say that it plays without any, as both campaigns of the game do. Your own mods come back when you leave it.
+
 ### Levels and income
 
 In the players menu of a training game, the invite items add a quiet computer, an aggressive computer or the random computer. The game names a quiet or an aggressive computer with its level, for example "quiet computer, level 3", in the menus and in the game. A computer starts at level 3, which plays as the original's computers do. Levels 1 and 2 are weaker. Against level 3 in one-on-one tests between aggressive computers, level 4 won about three games in four over four maps, and about half on jl1. It has the same resources and knowledge as level 3, but it trains more workers when it has resources to spare, builds more barracks, researches upgrades as soon as it can pay for them, and trains soldiers when it knows of more enemy soldiers than it has. The menu has a choice for each other level, for example "set quiet computer, level 3, to level 2". The random computer has no level.
 
 Every player but the random computer also has an income: the share of what the player's workers gather that the player receives. It is 100 percent unless you change it to 50, 75, 150 or 200 percent, for example with "set player to 150 percent income". The menu then names the player with the income: "player, 150 percent income". An income evens out a game between players of different strength. The random computer has no income to set, because its resources are set to 1000 of each anyway.
-
-A campaign can name the mods it plays with, or say that it plays without any, as both campaigns of the game do. Your own mods come back when you leave it.
 
 In a campaign's menu, after the chapters, a choice for each other level sets the level of the computers of its missions, for example "set the computers, level 3, to level 2". The menu says the new level at once. The game keeps the level beside the campaign's bookmark, and every mission that you start from then on uses it. A saved mission keeps the level that it was played at.
 

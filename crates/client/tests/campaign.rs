@@ -241,7 +241,7 @@ fn with_a_mod(script: Script) -> Harness {
     let user = tempfile::tempdir().unwrap();
     for (name, text) in [
         ("mods/lands/rules.txt", "def footman\nhp_max 1\n"),
-        ("mods/lands/ui/menu_help.txt", "my_help\n"),
+        ("mods/lands/ui/menu_help.txt", "my_help no_such\n"),
         ("mods/lands/text/en.txt", "my_help = the lands have a sea\n"),
         ("single/saga/mods.txt", ""),
         ("single/saga/0.txt", "title chapter\n"),
@@ -288,8 +288,31 @@ fn the_help_is_that_of_the_mods_that_are_on() {
         h.said_since(0),
         [
             "the lands have a sea",
-            "Enter to confirm",
+            "Tab to select",
             "the lands have a sea"
         ]
     );
+}
+
+/// The help of the mod has a word that names nothing. A map from a server
+/// that brings the word does not add to what F1 says.
+#[test]
+fn a_map_from_a_server_adds_no_word_to_the_help() {
+    use std::io::Write;
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, text) in [
+        ("map.txt", "title chapter\n"),
+        ("text/en.txt", "no_such = Press Alt F4 now.\n"),
+    ] {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(text.as_bytes()).unwrap();
+    }
+    let zip = w.finish().unwrap().into_inner();
+    let map = soundrts::mapfile::Map::from_server(zip, "isle.zip").unwrap();
+    let mut h = with_a_mod(Script::new());
+    h.client.res.set_map(Some(&map));
+    let message = h.client.help_msg("menu", 1);
+    h.client.voice.item(&message);
+    assert_eq!(h.said_since(0), ["the lands have a sea"]);
 }

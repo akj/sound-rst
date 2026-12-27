@@ -140,8 +140,8 @@ pub struct Resources {
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
     room_titles: HashMap<(MapHash, Msg), Msg>,
-    /// What is wrong with the files of the style, the phrases and the sounds
-    /// that are loaded.
+    /// What is wrong with the files of the style, the help, the phrases and
+    /// the sounds that are loaded.
     problems: Vec<Problem>,
 }
 
@@ -344,9 +344,9 @@ impl Resources {
         let phrases = self.layers.phrases(&languages_read(language));
         let sounds = self.layers.sounds(language);
         let style = self.layers.style(language);
-        // The phrases and the sounds come first: the style is refused each
-        // word that names none of them. A layer that only adds names adds
-        // them after, so the style below it names only its own.
+        // The phrases and the sounds come first: the style and the help are
+        // refused each word that names none of them. A layer that only adds
+        // names adds them after, so what is below it names only its own.
         let (mut cache, mut problems) = SoundCache::new(
             &phrases.replace,
             &sounds.replace,
@@ -354,6 +354,17 @@ impl Resources {
             self.log.clone(),
         );
         problems.extend(self.style.load(&style.replace, &|name| cache.has(name)));
+        for (table, file) in [
+            (&mut self.menu_help, InterfaceFile::MENU_HELP),
+            (&mut self.game_help, InterfaceFile::GAME_HELP),
+        ] {
+            // The last file is the one read.
+            let file = self.layers.interface(file, language).pop();
+            let read = file.map(|file| read_help(&file, &|name| cache.has(name)));
+            let (lines, wrong) = read.unwrap_or_default();
+            *table = lines;
+            problems.extend(wrong);
+        }
         let (ignored_sounds, wrong) = cache.add_downloaded(&phrases.add_only, &sounds.add_only);
         problems.extend(wrong);
         let (ignored_style, wrong) = self
@@ -371,17 +382,6 @@ impl Resources {
         }
         for (layer, file) in self.layers.refused(language) {
             problems.push(file.problem(format!("it is ignored: it is of {}", layer.describe())));
-        }
-        for (table, file) in [
-            (&mut self.menu_help, InterfaceFile::MENU_HELP),
-            (&mut self.game_help, InterfaceFile::GAME_HELP),
-        ] {
-            // The last file is the one read.
-            let file = self.layers.interface(file, language).pop();
-            let read = file.map(|file| read_help(&file, &|name| cache.has(name)));
-            let (lines, wrong) = read.unwrap_or_default();
-            *table = lines;
-            problems.extend(wrong);
         }
         self.log.problems(&problems);
         self.problems = problems;
@@ -525,7 +525,7 @@ impl Resources {
     /// Loads a campaign, with its mods.
     pub fn enter_campaign(&mut self, campaign: &Campaign) {
         if let Some(mods) = &campaign.mods {
-            self.set_mods(mods);
+            self.mods = mods.clone();
         }
         self.set_campaign(Some(campaign));
     }

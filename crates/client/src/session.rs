@@ -152,8 +152,8 @@ impl Session {
         cx.game.seed.unwrap_or_else(|| cx.rng.randint(0, 10000))
     }
 
-    /// Plays the game to its end and says the score. The map's resources,
-    /// loaded by [`Session::start`], are unloaded however it ends.
+    /// Plays the game to its end and says the score. However it ends, what
+    /// was loaded before this call is put back.
     pub fn run(&mut self, cx: &mut Client) -> Result<(), Exit> {
         cx.with_loaded(|_| (), |cx| self.play(cx))
     }
