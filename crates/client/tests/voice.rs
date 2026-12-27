@@ -51,8 +51,9 @@ fn log(h: &Harness) -> Vec<(String, Heard)> {
 #[test]
 fn a_null_character_does_not_silence_the_words_around_it() {
     let mut h = Harness::new("en", Script::new());
-    h.client.voice.item(&t("The Isle\0of Skye"));
+    h.client.voice.alert(&t("The Isle\0of Skye"));
     assert_eq!(h.spoken(), ["The Isle of Skye"]);
+    assert_eq!(h.client.voice.copy().as_deref(), Some("The Isle of Skye"));
 }
 
 #[test]

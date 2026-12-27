@@ -41,8 +41,9 @@ pub const MAX_SAVE_HEADER_BYTES: usize = 128 * 1024;
 /// The most saves the list shows, newest first.
 pub const MAX_SAVES_LISTED: usize = 500;
 
-/// The most parts of a save's title read.
-pub const MAX_TITLE_PARTS: usize = 16;
+/// The most parts of a save's title: the longest title of a map, after the
+/// sound of a map that is not official and the map's name.
+pub const MAX_TITLE_PARTS: usize = soundrts_protocol::MAX_TITLE_PARTS + 2;
 
 /// The most characters of one phrase of a title.
 pub const MAX_TITLE_WORD_CHARS: usize = 200;

@@ -152,6 +152,8 @@ pub struct SoundCache {
     /// The recordings of a map or a campaign that is gone, opened again and
     /// still in use: a message can name one many times.
     reopened: Vec<(Kept, Weak<SoundBuffer>)>,
+    /// The recordings that cannot be opened, so that each is tried once.
+    broken: Vec<Kept>,
     /// The names that named nothing, each reported once.
     missing: HashSet<String>,
     params: Arc<Parameters>,
@@ -178,6 +180,7 @@ impl SoundCache {
             sounds: HashMap::new(),
             decoder: None,
             reopened: Vec::new(),
+            broken: Vec::new(),
             missing: HashSet::new(),
             params,
             log,
@@ -401,11 +404,14 @@ impl SoundCache {
             } => (name, package, path, otherwise),
         };
         let loaded = |r: &Recording| r.package == *package && r.path == *path;
-        let sound = if self.sounds.get(name).is_some_and(loaded) {
+        let sound = if self.broken.contains(kept) {
+            None
+        } else if self.sounds.get(name).is_some_and(loaded) {
             self.get_sound(name, false)
         } else if let Some(sound) = self.reopened(kept) {
             sound.set_volume(self.params.sound_volume(name, &sound.mod_name));
-            Some(sound)
+            // The rest of a long one can turn out bad.
+            sound.refusal().is_none().then_some(sound)
         } else {
             match self.open(name, &Recording::new(package, path.clone())) {
                 Ok((sound, rest)) => {
@@ -421,6 +427,9 @@ impl SoundCache {
                 }
             }
         };
+        if sound.is_none() && !self.broken.contains(kept) {
+            self.broken.push(kept.clone());
+        }
         let words = || otherwise.map(|t| Spoken::Text(t.to_owned()));
         sound.map(Spoken::Sound).or_else(words)
     }

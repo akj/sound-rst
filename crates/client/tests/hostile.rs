@@ -1487,3 +1487,23 @@ fn a_lobby_full_of_rooms_on_one_map_opens_at_once() {
         "{said:?}"
     );
 }
+
+/// A map names one damaged recording many times: it is opened once, while
+/// the map is loaded and after it is gone.
+#[test]
+fn a_damaged_recording_that_a_message_repeats_is_opened_once() {
+    let mut h = Harness::new("en", Script::new());
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(folder.path().join("sounds/song")).unwrap();
+    std::fs::write(folder.path().join("map.txt"), "title song/isle\n").unwrap();
+    std::fs::write(folder.path().join("sounds/song/isle.ogg"), "no recording").unwrap();
+    let map = Map::from_path(folder.path()).unwrap();
+    h.client.res.set_map(Some(&map));
+    let song = vec![MsgPart::Name("song/isle".to_owned()); 50];
+    h.client.voice.alert(&song);
+    let failures = |h: &Harness| h.log_text().matches("couldn't load").count();
+    assert_eq!(failures(&h), 1);
+    h.client.res.set_map(None);
+    h.client.voice.previous();
+    assert_eq!(failures(&h), 2);
+}

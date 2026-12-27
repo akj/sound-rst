@@ -1058,7 +1058,7 @@ impl Voice {
             .reviewed
             .as_ref()
             .or(self.said_last.as_ref())
-            .map(|m| self.channel.words(m))
+            .map(|m| self.channel.words(m).replace('\0', " "))
             .filter(|w| !w.is_empty());
         let answer = match copied {
             Some(_) => msg(Phrase::Copied),
