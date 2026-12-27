@@ -31,7 +31,7 @@ pub trait Speaker {
     fn stop(&mut self);
     /// A call that waited for the end of utterance `id` returned `code`.
     fn returned(&mut self, _id: u64, _code: u32) {}
-    /// Called when `wait` has passed with no command, and before the thread
+    /// Called when `wait` has passed with no command, or before the thread
     /// ends.
     fn tick(&mut self) {}
     /// How long to wait for a command before calling `tick`; `None` to
@@ -175,7 +175,10 @@ fn serve(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
                 Command::Returned(id, code) => speaker.returned(id, code),
                 Command::Quit => {
                     // A stop may wait for its time.
-                    speaker.tick();
+                    if let Some(wait) = speaker.wait() {
+                        std::thread::sleep(wait);
+                        speaker.tick();
+                    }
                     return;
                 }
                 _ if i < last_speak => {}

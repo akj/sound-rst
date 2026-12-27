@@ -198,15 +198,18 @@ impl DirectSpeaker {
         }
     }
 
-    /// A cancel cannot end the next call of older NVDA, which waits for none.
     fn send_cancel(&mut self) {
-        if self.nvda.cancel_speech() == ERROR_SUCCESS && !self.cancels_first {
+        if self.nvda.cancel_speech() == ERROR_SUCCESS {
             self.unconfirmed = Some(Instant::now());
         }
     }
 
-    /// How long the next call still waits for the last cancel.
+    /// How long the next call still waits for the last cancel, which cannot
+    /// end it in older NVDA.
     fn settling(&self) -> Option<Duration> {
+        if self.cancels_first {
+            return None;
+        }
         self.settle
             .checked_sub(self.unconfirmed?.elapsed())
             .filter(|left| !left.is_zero())
@@ -921,12 +924,18 @@ mod tests {
 
     #[test]
     fn a_stop_just_before_the_game_closes_reaches_nvda() {
-        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
+        let nvda = FakeNvda::new(AsTheCallArrives);
+        nvda.hold_calls(true);
+        let mut s = setup(nvda, SLOWLY, NEVER);
         s.say("a");
-        s.nvda_is_asked(&["a"]);
+        assert!(eventually(|| s.nvda.state.lock().unwrap().call_waits));
         s.speech.stop().unwrap();
         let Setup { speech, nvda, .. } = s;
         drop(speech);
+        // The message is still on its way: the stop does not overtake it.
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(nvda.asked().is_empty());
+        nvda.hold_calls(false);
         assert!(eventually(|| nvda.asked() == ["a", "(cancel)"]));
     }
 
@@ -978,11 +987,15 @@ mod tests {
         s.nvda.run_queue();
         s.ends(SpeechEnd::Unsure);
         std::thread::sleep(SLOWLY);
-        s.say("c");
+        // The stop comes a moment before "c", which waits for it.
+        s.speech.stop().unwrap();
         assert!(eventually(|| s
             .nvda
             .asked()
             .ends_with(&["(cancel)".to_owned()])));
+        s.speech.speak("c").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!s.nvda.asked().contains(&"c".to_owned()));
         s.nvda.run_queue();
         assert!(eventually(|| s.nvda.asked().contains(&"c".to_owned())));
         // Each cancel cut a message: none goes before "d".
