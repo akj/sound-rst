@@ -280,6 +280,11 @@ impl VoiceChannel {
         self.tts.was_cancelled()
     }
 
+    /// Whether the screen reader never told the end of the message.
+    fn went_unreported(&self) -> bool {
+        self.tts.went_unreported()
+    }
+
     /// Starts the next part when the previous one is over. A message the
     /// player silenced at the screen reader is dismissed with its other
     /// parts.
@@ -450,7 +455,7 @@ pub struct Voice {
     /// The message of the log that the screen reader silenced, until the
     /// voice starts another: a skip skips it.
     cancelled: Option<EntryId>,
-    /// The message of the log that the screen reader silenced last, and how
+    /// The line of a story that the screen reader silenced last, and how
     /// many times in a row, with no answer between.
     silenced: Option<(EntryId, u8)>,
     channel: VoiceChannel,
@@ -552,25 +557,31 @@ impl Voice {
     }
 
     /// The message of the queue being said stops: silenced at the screen
-    /// reader, or still being said, it is cut off; over, it is said.
+    /// reader, or still being said, it is cut off; over, it is said, unless
+    /// the screen reader never told its end: then it stays unheard.
     fn stop_current(&mut self) {
         if self.channel.was_cancelled() {
             self.cancelled = self.log.get(self.current).map(|e| e.id);
-            self.count_silenced();
             self.cut_current();
         } else if self.channel.get_busy() {
             self.cut_current();
+        } else if self.channel.went_unreported() && self.current_message_is_waiting() {
+            self.log[self.current].heard = Heard::No;
         } else {
             self.mark_current_as_said();
         }
     }
 
-    /// The screen reader silenced the message being said: a line of a story
-    /// silenced too many times in a row is given up as other news is.
+    /// The message being said has stopped with no answer to a key: a line of
+    /// a story that the screen reader silenced too many times in a row is no
+    /// longer one that the world waits for.
     fn count_silenced(&mut self) {
-        let Some(id) = self.cancelled else {
+        let Some(id) = self.log.get(self.current).map(|e| e.id) else {
             return;
         };
+        if !self.channel.was_cancelled() || !self.story.contains(&id) {
+            return;
+        }
         let times = match self.silenced {
             Some((last, n)) if last == id => n + 1,
             _ => 1,
@@ -1131,6 +1142,7 @@ impl Voice {
         if self.active {
             // A message from the queue has just finished, or the screen
             // reader silenced it.
+            self.count_silenced();
             self.stop_current();
             self.current += 1;
             self.active = false;

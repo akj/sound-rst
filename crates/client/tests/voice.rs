@@ -567,6 +567,16 @@ fn a_message_cancelled_at_the_screen_reader_is_unheard_and_not_repeated() {
 }
 
 #[test]
+fn a_message_whose_end_the_screen_reader_never_tells_stays_unheard() {
+    let mut h = Harness::new("en", Script::new());
+    info(&mut h.client.voice, "barracks 1 complete");
+    // It waits behind something long that the screen reader says by itself.
+    h.speech.report(Progress::Speaking);
+    run(&mut h, 10.0);
+    assert_eq!(log(&h), [("barracks 1 complete".to_owned(), Heard::No)]);
+}
+
+#[test]
 fn a_story_line_that_the_screen_reader_silences_every_time_is_given_up() {
     let mut h = Harness::new("en", Script::new());
     let v = &mut h.client.voice;
@@ -579,7 +589,9 @@ fn a_story_line_that_the_screen_reader_silences_every_time_is_given_up() {
         h.speech.report(Progress::Ended(SpeechEnd::Cancelled));
         h.client.voice.update();
     }
-    // An answer between them starts the count again.
+    // An answer starts the count again, also when its key made the screen
+    // reader silence the line first.
+    h.speech.report(Progress::Ended(SpeechEnd::Cancelled));
     h.client.voice.item(&t("x"));
     for _ in 0..5 {
         h.speech.report(Progress::Ended(SpeechEnd::Cancelled));

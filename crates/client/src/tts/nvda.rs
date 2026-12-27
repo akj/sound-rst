@@ -38,12 +38,14 @@ const RETRY: Duration = Duration::from_millis(100);
 /// confirms, the next call waits this long. NVDA's main thread takes up its
 /// queue within 10 ms (`PUMP_MAX_DELAY` in its `core.py`).
 const SETTLE: Duration = Duration::from_millis(50);
-/// A cancelled call that has not returned after this long is given up:
-/// NVDA drops speech when its speech mode is off, and then neither ends
-/// nor cancels it.
-const GRACE: Duration = Duration::from_secs(2);
-/// After this many calls given up, NVDA is not called directly again.
-const MAX_ABANDONED: usize = 3;
+/// A cancelled call that has not returned after this long is given up. NVDA
+/// neither ends nor cancels it when its speech mode is off, nor, up to
+/// 2026.1, when the cancel came before its words began, as when they waited
+/// behind what NVDA was saying by itself. The next message waits this long.
+const GRACE: Duration = Duration::from_millis(300);
+/// After this many calls given up in a row, NVDA is not called directly
+/// again.
+const MAX_ABANDONED: usize = 10;
 
 /// The two calls of NVDA's controller client the game makes. The real one
 /// is the DLL; tests use a fake.
@@ -106,8 +108,10 @@ pub struct DirectSpeaker {
     calling: Option<Call>,
     /// The utterance to say once the current call has returned.
     next: Option<(u64, String)>,
-    /// The fallback was the last to speak: no call waits for its end.
-    fallback_spoke: bool,
+    /// The game's last words may still be being said although no call waits
+    /// for their end: the fallback said them, or their call was cancelled
+    /// too early to tell why.
+    untracked: bool,
     /// When the last cancel was sent that no cancelled call has confirmed:
     /// NVDA may not have carried it out yet.
     unconfirmed: Option<Instant>,
@@ -153,7 +157,7 @@ impl DirectSpeaker {
             direct: true,
             calling: None,
             next: None,
-            fallback_spoke: false,
+            untracked: false,
             unconfirmed: None,
             abandoned: 0,
             settle: SETTLE,
@@ -162,8 +166,9 @@ impl DirectSpeaker {
         }
     }
 
-    /// Cancels what the game is saying: the call that waits, or else what
-    /// the fallback said. With neither, NVDA has nothing of the game's to
+    /// Cancels what the game is saying: the call that waits, or else the
+    /// words no call waits for, which the fallback may be saying through
+    /// another screen reader. With neither, NVDA has nothing of the game's to
     /// cancel, and nothing is sent.
     fn cancel(&mut self) {
         if let Some(call) = &mut self.calling {
@@ -172,7 +177,7 @@ impl DirectSpeaker {
                 since: now,
                 due: now.max(call.made + self.settle),
             });
-        } else if std::mem::take(&mut self.fallback_spoke) {
+        } else if std::mem::take(&mut self.untracked) {
             self.fallback.stop();
             self.send_cancel();
         }
@@ -192,7 +197,7 @@ impl DirectSpeaker {
     }
 
     fn fall_back(&mut self, id: u64, text: &str) {
-        self.fallback_spoke = true;
+        self.untracked = true;
         self.fallback.speak(id, text);
     }
 
@@ -277,6 +282,9 @@ impl Speaker for DirectSpeaker {
     }
 
     fn returned(&mut self, id: u64, code: u32) {
+        if matches!(code, ERROR_SUCCESS | ERROR_CANCELLED) {
+            self.abandoned = 0;
+        }
         let call = match self.calling.take() {
             Some(call) if call.id == id => call,
             // A call given up on has come back.
@@ -287,6 +295,13 @@ impl Speaker for DirectSpeaker {
         };
         let end = match code {
             ERROR_SUCCESS => Some(SpeechEnd::Finished),
+            // The key that the game answers may have cancelled what was said
+            // before it, with NVDA about to say the answer.
+            ERROR_CANCELLED if call.cancel.is_none() && call.made.elapsed() < self.settle => {
+                self.untracked = true;
+                let _ = self.link.reports.send((id, None));
+                return;
+            }
             ERROR_CANCELLED => {
                 self.unconfirmed = None;
                 Some(SpeechEnd::Cancelled)
@@ -593,9 +608,24 @@ mod tests {
             self.changed.notify_all();
         }
 
+        /// NVDA says something by itself.
+        fn says(&self, words: &str) {
+            {
+                let s = &mut *self.state.lock().unwrap();
+                s.queue.push_back(Job::Speak(s.calls.len()));
+                s.calls.push((words.to_owned(), None));
+            }
+            self.run_queue();
+        }
+
+        /// The player presses a key, and NVDA has yet to act on it.
+        fn key_pressed(&self) {
+            self.state.lock().unwrap().queue.push_back(Job::Cancel);
+        }
+
         /// The player presses Control.
         fn silenced_by_the_player(&self) {
-            self.state.lock().unwrap().queue.push_back(Job::Cancel);
+            self.key_pressed();
             self.run_queue();
         }
 
@@ -724,6 +754,8 @@ mod tests {
 
     /// Long enough that the test acts well within it.
     const SLOWLY: Duration = Duration::from_millis(400);
+    /// No call is given up.
+    const NEVER: Duration = Duration::from_secs(60);
 
     #[test]
     fn text_is_escaped_into_ssml() {
@@ -742,14 +774,13 @@ mod tests {
         for listens in [AsItsWordsBegin, AsTheCallArrives] {
             let mut s = setup(FakeNvda::new(listens), SETTLE, GRACE);
             let lines = ["Nicely done!", "Victory!", "3 units produced"];
-            for (n, line) in lines.into_iter().enumerate() {
+            for line in lines {
                 s.say(line);
                 assert!(eventually(|| s.nvda.asked().contains(&line.to_owned())));
                 s.nvda.run_queue();
                 assert_eq!(s.speech.progress(), Progress::Speaking, "{listens:?}");
                 s.nvda.finish();
                 s.ends(SpeechEnd::Finished);
-                assert_eq!(s.nvda.said().len(), n + 1);
             }
             let said = lines.map(|line| (line.to_owned(), true));
             assert_eq!(s.nvda.said(), said, "{listens:?}");
@@ -781,7 +812,7 @@ mod tests {
 
     #[test]
     fn the_cancel_of_a_message_that_ends_meanwhile_does_not_reach_the_next() {
-        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, GRACE);
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
         s.say("a");
         s.nvda_is_asked(&["a"]);
         s.nvda.run_queue();
@@ -807,7 +838,7 @@ mod tests {
     fn a_message_replaced_at_once_is_cancelled_after_it_reaches_nvda() {
         let nvda = FakeNvda::new(AsTheCallArrives);
         nvda.hold_calls(true);
-        let mut s = setup(nvda, SLOWLY, GRACE);
+        let mut s = setup(nvda, SLOWLY, NEVER);
         s.say("a");
         std::thread::sleep(Duration::from_millis(20));
         s.say("b");
@@ -820,15 +851,54 @@ mod tests {
     }
 
     #[test]
+    fn a_message_whose_own_key_cancels_its_call_is_still_said_and_can_be_cut() {
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), SLOWLY, NEVER);
+        s.nvda.says("notification");
+        s.nvda.key_pressed();
+        s.say("a");
+        s.nvda_is_asked(&["a"]);
+        s.nvda.run_queue();
+        // NVDA says "a", and nothing will tell when it ends.
+        assert!(eventually(|| s.speech.progress() == Progress::Unknown));
+        s.say("b");
+        s.nvda_is_asked(&["a", "(cancel)"]);
+        s.nvda.run_queue();
+        s.nvda_is_asked(&["a", "(cancel)", "b"]);
+        assert_eq!(
+            s.nvda.said(),
+            [("notification".to_owned(), false), ("a".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn messages_silenced_behind_what_nvda_says_by_itself_do_not_end_the_direct_route() {
+        for listens in [AsItsWordsBegin, AsTheCallArrives] {
+            let grace = Duration::from_millis(30);
+            let mut s = setup(FakeNvda::new(listens), Duration::ZERO, grace);
+            for n in 0..=MAX_ABANDONED {
+                s.nvda.says("notification");
+                for text in [format!("news {n}"), format!("answer {n}")] {
+                    s.say(&text);
+                    assert!(eventually(|| s.nvda.asked().contains(&text)));
+                    s.nvda.silenced_by_the_player();
+                }
+                s.ends(SpeechEnd::Cancelled);
+            }
+            s.tolk_is_asked(&[]);
+        }
+    }
+
+    #[test]
     fn a_call_that_never_returns_is_given_up_and_then_nvda_is() {
         // NVDA with speech off: calls neither end nor cancel.
-        let grace = Duration::from_millis(50);
+        let grace = Duration::from_millis(30);
         let mut s = setup(FakeNvda::new(AsTheCallArrives), Duration::ZERO, grace);
-        for text in ["a", "b", "c"] {
-            s.say(text);
-            assert!(eventually(|| s.nvda.asked().contains(&text.to_owned())));
+        for n in 1..=10 {
+            let text = n.to_string();
+            s.say(&text);
+            assert!(eventually(|| s.nvda.asked().contains(&text)));
         }
-        // The third call given up: Tolk says the rest.
+        // The tenth call given up: Tolk says the rest.
         s.say("d");
         s.tolk_is_asked(&["d"]);
         assert!(!s.nvda.asked().contains(&"d".to_owned()));
@@ -853,7 +923,7 @@ mod tests {
     #[test]
     fn what_tolk_said_is_stopped_before_nvda_says_the_next() {
         // RPC_S_SERVER_UNAVAILABLE: NVDA is not running.
-        let mut s = setup(FakeNvda::refusing(1722), SLOWLY, GRACE);
+        let mut s = setup(FakeNvda::refusing(1722), SLOWLY, NEVER);
         s.speech.speak("a").unwrap();
         s.tolk_is_asked(&["a"]);
         s.speech.speak("b").unwrap();

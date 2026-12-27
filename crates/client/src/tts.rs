@@ -171,6 +171,12 @@ impl Tts {
         }
     }
 
+    /// Whether the backend should have reported the end of the last utterance
+    /// and has not in time: it may never have been said.
+    pub fn went_unreported(&self) -> bool {
+        self.said.is_some() && !self.is_speaking() && self.backend.progress() == Progress::Speaking
+    }
+
     /// Whether the last utterance was silenced at the screen reader, and
     /// not by the game.
     pub fn was_cancelled(&self) -> bool {
