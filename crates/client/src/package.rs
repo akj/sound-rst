@@ -737,17 +737,33 @@ impl PackageStack {
         if let Some(lent) = self.lent.as_ref().filter(|p| p.name == name) {
             return Some(lent.clone());
         }
+        let name = self.all.iter().rev().find_map(|p| {
+            let mods = p.subpackage("mods")?;
+            if !mods.isdir(name) {
+                return None;
+            }
+            // Only a folder of Windows is found by other capitals.
+            let folders = p.folder().map(|_| mods.dirnames()).unwrap_or_default();
+            Some(name_of_folder(&folders, name).to_owned())
+        })?;
+        self.open_mod(&name)
+    }
+
+    /// The mod of this folder.
+    fn open_mod(&self, name: &str) -> Option<Package> {
         let subdir = format!("mods/{name}");
-        let found = |p: &Package| {
-            let package = p.subpackage(&subdir)?;
-            let folders = p.subpackage("mods")?.dirnames();
-            Some(package.into_mod(name_of_folder(&folders, name)))
-        };
-        self.all.iter().rev().find_map(found)
+        let package = self.all.iter().rev().find_map(|p| p.subpackage(&subdir))?;
+        Some(package.into_mod(name))
     }
 
     /// Every mod and soundpack of every package.
     pub fn mods(&self) -> Vec<Package> {
+        let names = self.mod_names().into_iter();
+        names.filter_map(|n| self.open_mod(&n)).collect()
+    }
+
+    /// The names of their folders.
+    pub fn mod_names(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
         for package in self.all.iter().rev() {
             if let Some(mods) = package.subpackage("mods") {
@@ -759,7 +775,7 @@ impl PackageStack {
             }
         }
         names.sort();
-        names.iter().filter_map(|n| self.find_mod(n)).collect()
+        names
     }
 }
 

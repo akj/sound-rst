@@ -164,16 +164,16 @@ pub fn check_with(
                 mistakes.push(Problem::new(at, what));
             }
             for c in campaigns_of(p, Some(&p.name)) {
-                // Another problem can say why already.
-                if c.chapters.is_empty() && c.problems.is_empty() {
-                    let at = FileLine::whole(&c.resources.name);
-                    mistakes.push(Problem::new(at, "it has no chapter to play"));
-                }
-                match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built, &mut mistakes)
-                {
+                match mistakes_of_campaign(
+                    &mut res,
+                    &c,
+                    Some(&p.name),
+                    &mut known,
+                    &mut not_built,
+                    &mut mistakes,
+                ) {
                     Ok(()) => {}
                     Err(e) if mod_is_right => {
-                        mistakes.extend(c.problems);
                         let at = FileLine::whole(c.resources.name);
                         mistakes.push(Problem::new(at, format!("it is not checked: {e}")));
                     }
@@ -190,7 +190,7 @@ pub fn check_with(
             }
         }
         Target::Campaign(c) => {
-            mistakes_of_campaign(&mut res, c, &mut known, &mut not_built, &mut mistakes)?;
+            mistakes_of_campaign(&mut res, c, None, &mut known, &mut not_built, &mut mistakes)?;
         }
         Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built)),
     }
@@ -225,10 +225,12 @@ fn base_is_right(res: &Resources) -> Result<(), String> {
 }
 
 /// Adds every mistake in a campaign and its missions, read over the mods that
-/// it needs. The error says why the rest cannot be checked.
+/// it needs. `checked` is the mod that brings it, if that is checked. The error
+/// says why the rest cannot be checked.
 fn mistakes_of_campaign(
     res: &mut Resources,
     c: &Campaign,
+    checked: Option<&str>,
     known: &mut Known,
     not_built: &mut Vec<String>,
     mistakes: &mut Vec<Problem>,
@@ -244,18 +246,28 @@ fn mistakes_of_campaign(
         mistakes.append(&mut below.missing);
         res.set_mods(needed);
     }
+    mistakes.extend(c.problems.clone());
+    // Another problem can say why already.
+    if c.chapters.is_empty() && c.problems.is_empty() {
+        let at = FileLine::whole(&c.resources.name);
+        mistakes.push(Problem::new(at, "it has no chapter to play"));
+    }
     if let Err(e) = base_is_right(res) {
         res.restore(before);
         return Err(e);
     }
-    // What is wrong without the campaign is not its mistake.
-    mistakes_of_layers(res, known);
+    // What is wrong without the campaign is not its mistake. It can be that of
+    // its mod, if this is checked: other mods are below it now.
+    let below = mistakes_of_layers(res, known).into_iter();
+    let of_the_mod = checked.map(|name| format!("{name}/"));
+    let is_of_the_mod =
+        |m: &Problem| (of_the_mod.as_ref()).is_some_and(|start| m.at.file.starts_with(start));
+    mistakes.extend(below.filter(is_of_the_mod));
     res.set_campaign(Some(c));
     mistakes.extend(mistakes_of_layers(res, known));
     mistakes.extend(mistakes_of_recordings(res, &c.resources));
     let file = format!("{}/campaign.txt", c.resources.name);
     mistakes.extend(recordings_in_the_title(res, &file, &in_the_menus));
-    mistakes.extend(c.problems.clone());
     let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
         Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
         Chapter::Mission { .. } => None,

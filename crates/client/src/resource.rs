@@ -9,7 +9,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -348,8 +348,10 @@ impl Resources {
     fn add_layers(&self, mods: &str, whole: bool, layers: &mut Vec<Layer>) -> String {
         let mut actual = Vec::new();
         let mut added = Vec::new();
+        // To find a mod reads its files, and a list can repeat a name.
+        let mut asked = HashSet::new();
         for name in mods.split(',').map(str::trim) {
-            if name.is_empty() {
+            if name.is_empty() || !asked.insert(name) {
                 continue;
             }
             if let Some(m) = self.packages.find_mod(name) {
@@ -619,9 +621,12 @@ impl Resources {
         let Some(mods) = mods else {
             return;
         };
-        let installed = self.packages.mods().into_iter().map(|m| m.name);
         // Others cannot be in a list of mods.
-        let installed = installed.filter(|m| !m.contains(',') && m.trim() == m);
+        let installed = self
+            .packages
+            .mod_names()
+            .into_iter()
+            .filter(|m| !m.contains(',') && m.trim() == m);
         let installed: Vec<String> = installed.collect();
         let mut found: Vec<&str> = Vec::new();
         let mut missing: Vec<&str> = Vec::new();
@@ -884,15 +889,21 @@ impl Resources {
 
     /// What decides whether two players can play together: the SHA-256 of
     /// the simulation version, the rules and the computer players' scripts,
-    /// mods included, without any map's.
+    /// mods included, without any map's. A mod that brings maps counts too: a
+    /// player without it would not have the words of its maps.
     pub fn content_hash(&self) -> soundrts_protocol::ContentHash {
         let layers = self.layers.without_map();
-        let text = format!(
+        let mut text = format!(
             "{}\n{}\n{}",
             soundrts_world::SIM_VERSION,
             layers.game_text(GameFile::Rules),
             layers.game_text(GameFile::Ai)
         );
+        for package in self.loaded_mods() {
+            if package.isdir("multi") {
+                text.push_str(&format!("\nmaps of {}", package.name));
+            }
+        }
         let hash = soundrts_protocol::MapHash::of(text.as_bytes());
         #[expect(clippy::expect_used, reason = "a SHA-256 is 64 hex digits")]
         soundrts_protocol::ContentHash::new(hash.as_str()).expect("64 hex digits")

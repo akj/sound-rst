@@ -294,8 +294,10 @@ fn map_of(
     }
     let map = match &read.game {
         Some(SavedGame::Training(map)) => cx.res.map_of_a_save(map, text),
-        // It does not say which: any of the same text.
-        _ => {
+        // Another map of the same text can have other words.
+        Some(SavedGame::Mission { .. }) => None,
+        // The record of a server does not say which map it is.
+        None => {
             let maps = cx.res.multiplayer_maps();
             maps.into_iter().find(|m| &m.definition == text)
         }

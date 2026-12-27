@@ -569,3 +569,21 @@ fn a_training_save_is_of_the_map_that_the_mod_brought() {
     let _ = load_game(&mut h.client, &save);
     assert_eq!(words.borrow().as_deref(), Some("footman"));
 }
+
+/// A player without the mod would hear an objective without its words.
+#[test]
+fn a_mod_that_brings_maps_counts_when_players_meet_on_a_server() {
+    let user = tempfile::tempdir().unwrap();
+    for name in ["isles/multi/isle.txt", "words/single/saga/0.txt"] {
+        let path = user.path().join("mods").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, ISLE).unwrap();
+    }
+    let config = soundrts::config::Config::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let without = h.client.res.content_hash();
+    h.client.res.set_mods("words");
+    assert_eq!(h.client.res.content_hash(), without);
+    h.client.res.set_mods("isles");
+    assert_ne!(h.client.res.content_hash(), without);
+}

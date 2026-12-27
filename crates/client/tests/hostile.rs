@@ -1537,9 +1537,10 @@ fn a_help_file_over_the_limit_is_ignored() {
     );
 }
 
-/// It took 22 seconds when each mention read the mod again.
+/// It took 22 seconds when each mention read the mod again, in what a mod
+/// needs or in the mods of a campaign.
 #[test]
-fn a_mod_that_needs_itself_many_times_is_read_once() {
+fn a_mod_that_is_named_many_times_is_read_once() {
     let user = tempfile::tempdir().unwrap();
     let lands = user.path().join("mods/lands");
     std::fs::create_dir_all(&lands).unwrap();
@@ -1551,7 +1552,7 @@ fn a_mod_that_needs_itself_many_times_is_read_once() {
     let config = Default::default();
     let mut h = Harness::with_player_folder("en", Script::new(), config, user);
     let start = std::time::Instant::now();
-    h.client.res.set_mods("lands");
+    h.client.res.set_mods(&"lands,".repeat(16_000));
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     assert_eq!(h.client.res.loaded_mod_names(), ["lands"]);
 }

@@ -128,7 +128,6 @@ fn a_campaign_is_checked_with_its_missions() {
         "the campaign story: 14 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
          story: there is no chapter 3, so chapter 4 is not in the campaign\n\
-         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
          story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
          replaces it\n\
@@ -140,6 +139,7 @@ fn a_campaign_is_checked_with_its_missions() {
          story/0.txt, line 5: prologue\\ is not a name or a count\n\
          story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
          story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
+         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
          map story/2: no square z9\n"
@@ -460,6 +460,8 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
         &mods,
         &[
             ("lands/rules.txt", "def dragoon\nis_a knight\n"),
+            ("lands/ui/menu_help.txt", "of_others\n"),
+            ("others/text/en.txt", "of_others = the others\n"),
             ("lands/single/saga/mods.txt", "orc"),
             ("lands/single/saga/0.txt", &start),
             ("lands/single/tale/mods.txt", "broken,gone"),
@@ -481,18 +483,20 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
         let checked = check_with(&paths, mods, "", package.to_str().unwrap());
         checked.map(|c| c.text)
     };
-    let told = check("", &mods.join("lands")).unwrap();
+    // The help of the mod is right over `others`, but not in its campaign.
+    let told = check("others", &mods.join("lands")).unwrap();
     let lines: Vec<&str> = told.lines().collect();
     assert_eq!(
-        lines[..3],
+        lines[..4],
         [
-            "the mod lands: 3 mistakes.",
+            "the mod lands: 4 mistakes.",
+            "lands/ui/menu_help.txt, line 1: of_others names no phrase and no sound",
             "lands/single/tale: it needs the mod gone, which is not installed",
             "lands/single/tale: there is no chapter 1, so chapter 2 is not in the campaign",
         ]
     );
     assert_eq!(
-        lines[3],
+        lines[4],
         "lands/single/tale: it is not checked: the mods that it is read over have a mistake: \
          the rules are refused: broken/rules.txt, line 2: error in footman.hp_max: fourty is \
          not a number"
@@ -500,6 +504,19 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
     assert_eq!(
         check("lands", &mods.join("lands/single/saga")).unwrap(),
         "the campaign saga: no mistake found.\n"
+    );
+    std::fs::write(
+        mods.join("lands/single/tale/campaign.txt"),
+        "title footman\n",
+    )
+    .unwrap();
+    for chapter in ["0.txt", "2.txt"] {
+        std::fs::remove_file(mods.join("lands/single/tale").join(chapter)).unwrap();
+    }
+    std::fs::remove_file(mods.join("lands/single/tale/mods.txt")).unwrap();
+    assert_eq!(
+        check("lands", &mods.join("lands/single/tale")).unwrap(),
+        "the campaign tale: 1 mistake.\nlands/single/tale: it has no chapter to play\n"
     );
     assert_eq!(
         check("", &mods.join("isles")).unwrap(),
