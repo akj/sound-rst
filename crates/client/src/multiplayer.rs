@@ -41,7 +41,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the menus wait for the network in silence, in seconds: longer
 /// than most servers take to welcome a player, and than the local network is
 /// asked. Escape gives up; the other keys pressed meanwhile go to what comes
-/// next.
+/// next, and are dropped if that is the word that the wait is slow.
 const QUIET_WAIT: f64 = 0.75;
 
 /// How long to wait for servers of the local network to answer.
@@ -116,9 +116,6 @@ fn wait_for<T>(
     );
     while !menu.ended() {
         let quiet = cx.clock.now() < quiet_until;
-        if !quiet && let Some(phrase) = slow.take() {
-            cx.voice.item(&msg(phrase));
-        }
         // All the events are looked at before any is handled: a menu drops
         // the keys that wait behind the one it handles.
         cx.input.input_point(InputPoint::Menu, cx.voice.is_idle());
@@ -131,6 +128,11 @@ fn wait_for<T>(
             drop(poll);
             menu.handle(cx, Some(events.swap_remove(escape)))?;
             return Ok(None);
+        }
+        if !quiet && let Some(phrase) = slow.take() {
+            // The keys pressed before it do not cut it off.
+            events.clear();
+            cx.voice.item(&msg(phrase));
         }
         let mut events = events.into_iter();
         let next = if quiet { None } else { events.next() };
@@ -1062,6 +1064,21 @@ mod tests {
             .at(30.0)
             .tap(Key::LShift);
         assert_eq!(with_an_answer_after(0.5, script).said_since(0), ["cancel"]);
+    }
+
+    /// Control is the key that silences a screen reader.
+    #[test]
+    fn a_key_typed_before_a_slow_server_answers_does_not_cut_off_processing() {
+        for key in [Key::LCtrl, Key::Down] {
+            let script = Script::new().at(0.2).tap(key).at(30.0).tap(Key::LShift);
+            let h = with_an_answer_after(3.0, script);
+            assert_eq!(
+                h.said_since(0)[..2],
+                ["processing", "welcome andrew on the server of test"]
+            );
+            let events = h.utterance_log.events_from(0);
+            assert!(!matches!(events[1], VoiceEvent::Cut { .. }), "{events:?}");
+        }
     }
 
     #[test]
