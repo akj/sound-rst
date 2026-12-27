@@ -129,8 +129,12 @@ fn wait_for<T>(
             menu.handle(cx, Some(events.swap_remove(escape)))?;
             return Ok(None);
         }
-        if !quiet && let Some(phrase) = slow.take() {
-            // The keys pressed before it do not cut it off.
+        // The keys pressed before it do not cut it off, nor does Control or
+        // Alt when it is released.
+        if !quiet
+            && !cx.input.control_or_alt_held()
+            && let Some(phrase) = slow.take()
+        {
             events.clear();
             cx.voice.item(&msg(phrase));
         }
@@ -1066,11 +1070,18 @@ mod tests {
         assert_eq!(with_an_answer_after(0.5, script).said_since(0), ["cancel"]);
     }
 
-    /// Control is the key that silences a screen reader.
+    /// Control is the key that silences a screen reader. It acts when it is
+    /// released: here also after "processing" is due.
     #[test]
     fn a_key_typed_before_a_slow_server_answers_does_not_cut_off_processing() {
-        for key in [Key::LCtrl, Key::Down] {
-            let script = Script::new().at(0.2).tap(key).at(30.0).tap(Key::LShift);
+        for (key, up) in [(Key::LCtrl, 0.3), (Key::LCtrl, 0.8), (Key::Down, 0.3)] {
+            let script = Script::new()
+                .at(0.2)
+                .key_down(key)
+                .at(up)
+                .key_up(key)
+                .at(30.0)
+                .tap(Key::LShift);
             let h = with_an_answer_after(3.0, script);
             assert_eq!(
                 h.said_since(0)[..2],
