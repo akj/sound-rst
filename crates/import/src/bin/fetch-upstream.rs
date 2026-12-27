@@ -17,7 +17,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 
-use soundrts_import::{import_game, is_original_game};
+use soundrts_import::{import_game, is_original_game, read_game};
 
 const URL: &str = "https://github.com/soundmud/soundrts.git";
 
@@ -59,7 +59,7 @@ fn fetch_and_import() -> Result<(), String> {
     );
 
     let data = vendor.join("game-data");
-    let report = import_game(&original, &data)?;
+    let report = import_game(&read_game(&original)?, &data)?;
     for warning in &report.warnings {
         println!("{warning}");
     }
