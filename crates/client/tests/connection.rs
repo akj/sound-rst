@@ -199,8 +199,10 @@ fn a_connection_to_a_server_that_stops_reading_closes_in_time() {
     });
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(conn.poll(), None);
+    let _alone = closing_alone();
     let start = Instant::now();
     drop(conn);
+    conn::finish_closing();
     assert!(
         start.elapsed() < Duration::from_secs(5),
         "closing took {:?}",
@@ -241,11 +243,17 @@ fn a_server_is_told_that_the_player_leaves_before_the_program_ends() {
     let _alone = closing_alone();
     let (told, closed) = mpsc::channel();
     let addr = bad_server(move |mut ws| async move {
+        // More than the client keeps: it stops to hand them over.
+        for _ in 0..conn::EVENT_QUEUE + 10 {
+            let again = Message::Text(welcome().to_json().into());
+            ws.send(again).await.unwrap();
+        }
         while let Some(Ok(m)) = ws.next().await {
             told.send(m).unwrap();
         }
     });
     let (mut connection, _) = conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
     connection.send(ClientMsg::LeaveGame);
     drop(connection);
     conn::finish_closing();
@@ -462,8 +470,10 @@ fn a_connection_given_up_while_it_opens_stops_at_once() {
     let mut opening = dialer.start();
     let _socket = held.join().unwrap().unwrap();
     assert!(opening.poll().is_none());
+    let _alone = closing_alone();
     let start = Instant::now();
     drop(opening);
+    conn::finish_closing();
     assert!(
         start.elapsed() < Duration::from_secs(30),
         "giving up took {:?}",

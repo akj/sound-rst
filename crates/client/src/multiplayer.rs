@@ -115,28 +115,33 @@ fn wait_for<T>(
         vec![Choice::new(msg(Phrase::Cancel), Action::CloseMenu)],
     );
     loop {
-        if cx.clock.now() < quiet_until {
-            let events = cx.input.get_all();
-            match events.iter().find(|e| is_escape(e)) {
-                Some(escape) => {
-                    menu.handle(cx, Some(escape.clone()))?;
-                }
-                None => events.into_iter().for_each(|e| cx.input.post(e)),
-            }
-        } else {
+        // Looked for before any other key is handled: a menu drops the keys
+        // that wait behind the one it handles.
+        let events = cx.input.get_all();
+        if events.contains(&Event::Quit) {
+            return Err(Exit);
+        }
+        let escape = events.iter().find(|e| is_escape(e)).cloned();
+        if escape.is_some() {
+            menu.handle(cx, escape)?;
+            break;
+        }
+        events.into_iter().for_each(|e| cx.input.post(e));
+        if cx.clock.now() >= quiet_until {
             if let Some(phrase) = slow.take() {
                 cx.voice.item(&msg(phrase));
             }
             menu.step(cx)?;
         }
         if menu.ended() {
-            return Ok(None);
+            break;
         }
         if let Some(result) = poll() {
             return Ok(Some(result));
         }
         cx.clock.sleep(0.01);
     }
+    Ok(None)
 }
 
 fn is_escape(e: &Event) -> bool {
@@ -992,6 +997,7 @@ fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
 mod tests {
     use super::*;
     use crate::clock::Clock;
+    use crate::input::Mods;
     use crate::testkit::{FakeServer, Harness, Script, snapshot};
     use crate::voice::VoiceEvent;
 
@@ -1063,5 +1069,27 @@ mod tests {
             .at(30.0)
             .tap(Key::LShift);
         assert_eq!(with_an_answer_after(0.5, script).said_since(0), ["cancel"]);
+    }
+
+    #[test]
+    fn escape_pressed_with_another_key_gives_up_a_slow_server() {
+        let script = Script::new()
+            .at(0.9)
+            .tap(Key::Down)
+            .tap(Key::Escape)
+            .at(30.0)
+            .tap(Key::LShift);
+        assert_eq!(
+            with_an_answer_after(1.5, script).said_since(0),
+            ["processing", "cancel"]
+        );
+    }
+
+    #[test]
+    fn closing_the_window_ends_the_wait_though_escape_is_pressed_too() {
+        let mut h = Harness::new("en", Script::new().keep_open());
+        h.client.input.post(Event::Quit);
+        h.press(Key::Escape, Mods::NONE);
+        assert_eq!(wait_for(&mut h.client, None, || Some(())), Err(Exit));
     }
 }

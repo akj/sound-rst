@@ -613,13 +613,12 @@ impl SocketLink {
 
 impl Drop for SocketLink {
     fn drop(&mut self) {
-        // Without a sender, the thread closes the socket, within
-        // CLOSE_TIMEOUT; without a receiver, one waiting to hand over a
-        // message, or to write to a server that no longer reads, gives up at
-        // once. In this order: a thread that saw only the receiver gone
-        // would stop without telling the server.
-        self.out = None;
+        // Without a receiver, a thread waiting to hand over a message, or to
+        // write to a server that no longer reads, stops waiting; without a
+        // sender, it closes the socket once the last message is sent. It has
+        // CLOSE_TIMEOUT for both.
         self.events = None;
+        self.out = None;
         if let Some(thread) = self.thread.take() {
             let mut closing = closing();
             closing.retain(|(_, t)| !t.is_finished());
@@ -660,14 +659,21 @@ pub fn finish_closing() {
 /// How long to wait for the server to answer a close.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// What a message is on the socket.
+fn frames(msg: Outgoing) -> VecDeque<Message> {
+    fragments(match msg {
+        Outgoing::Msg(m) => Message::Text(m.to_json().into()),
+        Outgoing::Command(bytes) => Message::Binary(bytes.into()),
+    })
+}
+
 /// Why the connection's loop ended.
 enum End {
-    /// The client dropped the connection: close the socket.
+    /// The client dropped the connection: send what is left, then close the
+    /// socket.
     Dropped,
     /// The connection is over, for this reason.
     Lost(String),
-    /// The client no longer reads: just stop.
-    Abandoned,
 }
 
 /// Why a connection to a server that stopped answering is lost.
@@ -828,13 +834,9 @@ where
             writing = true;
         }
         tokio::select! {
-            // A dropped connection is closed cleanly first.
             biased;
             msg = out.recv(), if !writing => match msg {
-                Some(msg) => outgoing = fragments(match msg {
-                    Outgoing::Msg(m) => Message::Text(m.to_json().into()),
-                    Outgoing::Command(bytes) => Message::Binary(bytes.into()),
-                }),
+                Some(msg) => outgoing = frames(msg),
                 None => break End::Dropped,
             },
             written = sink.flush(), if writing => match written {
@@ -842,7 +844,7 @@ where
                 Err(e) => break End::Lost(e.to_string()),
             },
             // Before what the server sends, of which there may be no end.
-            _ = events.closed() => break End::Abandoned,
+            _ = events.closed() => break End::Dropped,
             incoming = stream.next() => {
                 let received = match incoming {
                     Some(Ok(Message::Text(text))) => Some(Received::Text(text)),
@@ -856,7 +858,7 @@ where
                 if let Some(received) = received
                     && events.send(received).await.is_err()
                 {
-                    break End::Abandoned;
+                    break End::Dropped;
                 }
                 // Once handed over: a client slow to read is not a
                 // silent server.
@@ -874,6 +876,16 @@ where
         End::Dropped => {
             let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
             let _ = tokio::time::timeout_at(deadline, async {
+                // The last message can say that the player leaves a game.
+                let mut left = Some(outgoing);
+                while let Some(message) = left {
+                    for frame in message {
+                        if sink.send(frame).await.is_err() {
+                            return;
+                        }
+                    }
+                    left = out.recv().await.map(frames);
+                }
                 if sink.close().await.is_ok() {
                     // The time is looked at here too: a server that never
                     // pauses leaves the timer no turn.
@@ -892,7 +904,6 @@ where
                 _ = events.closed() => {}
             }
         }
-        End::Abandoned => {}
     }
 }
 
@@ -901,7 +912,7 @@ where
 mod tests {
     use std::io;
     use std::pin::Pin;
-    use std::task::{Context, Poll, Wake, Waker};
+    use std::task::{Context, Poll};
 
     use soundrts_protocol::{ContentHash, Login, MapBytes, MapData, MapFileName, PROTOCOL_VERSION};
     use tokio::io::ReadBuf;
@@ -1039,44 +1050,6 @@ mod tests {
         assert!(link.poll().is_none());
         let waiting = std::iter::from_fn(|| unsent.try_recv().ok()).count();
         assert_eq!(waiting, OUT_QUEUE);
-    }
-
-    /// The connection's thread as it wakes when the receiver is dropped: it
-    /// looks at once whether the sender is gone too.
-    struct WokenByTheDrop {
-        out: Mutex<tokio_mpsc::Receiver<Outgoing>>,
-        sees: Mutex<Option<tokio_mpsc::error::TryRecvError>>,
-    }
-
-    impl Wake for WokenByTheDrop {
-        fn wake(self: Arc<Self>) {
-            *self.sees.lock().unwrap() = self.out.lock().unwrap().try_recv().err();
-        }
-    }
-
-    #[test]
-    fn a_dropped_connection_never_looks_abandoned_before_it_looks_dropped() {
-        let (out_tx, out_rx) = tokio_mpsc::channel(1);
-        let (events_tx, events_rx) = tokio_mpsc::channel(1);
-        let link = SocketLink {
-            out: Some(out_tx),
-            events: Some(events_rx),
-            overfull: false,
-            inflater: Inflater::default(),
-            thread: None,
-            address: ServerAddress::parse("127.0.0.1").unwrap(),
-        };
-        let thread = Arc::new(WokenByTheDrop {
-            out: Mutex::new(out_rx),
-            sees: Mutex::new(None),
-        });
-        let waker = Waker::from(thread.clone());
-        let mut abandoned = Box::pin(events_tx.closed());
-        let poll = abandoned.as_mut().poll(&mut Context::from_waker(&waker));
-        assert!(poll.is_pending());
-        drop(link);
-        let sees = *thread.sees.lock().unwrap();
-        assert_eq!(sees, Some(tokio_mpsc::error::TryRecvError::Disconnected));
     }
 
     /// The address as text, once read: `None` if it is not one.
