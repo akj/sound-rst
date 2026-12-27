@@ -157,7 +157,12 @@ pub fn maps_of(package: &Package) -> (Vec<Map>, Vec<Problem>) {
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
 /// The mods, the campaign and the map of [`Resources::loaded`].
-pub struct Loaded(String, bool, Option<Package>, Option<Layer>);
+pub struct Loaded {
+    mods: String,
+    mods_of_a_save: bool,
+    campaign: Option<Package>,
+    map: Option<Layer>,
+}
 
 /// The resource stack.
 pub struct Resources {
@@ -339,8 +344,8 @@ impl Resources {
     }
 
     /// Adds the existing mods of the list as layers; returns the list of
-    /// those that exist.
-    fn add_layers(&self, mods: &str, layers: &mut Vec<Layer>) -> String {
+    /// those that exist. A `whole` list also has each mod that they need.
+    fn add_layers(&self, mods: &str, whole: bool, layers: &mut Vec<Layer>) -> String {
         let mut actual = Vec::new();
         let mut added = Vec::new();
         for name in mods.split(',').map(str::trim) {
@@ -349,7 +354,7 @@ impl Resources {
             }
             if let Some(m) = self.packages.find_mod(name) {
                 // Another can need it, and it is a layer once.
-                if self.mods_of_a_save && mods == self.mods {
+                if whole {
                     layers.push(Layer::Mod(m));
                 } else if !added.contains(&m.name) {
                     self.add_layer(m, &mut added, layers);
@@ -376,8 +381,9 @@ impl Resources {
             .cloned()
             .map(Layer::Game)
             .collect();
-        let mods = self.add_layers(mods, &mut layers);
-        let soundpacks = self.add_layers(&self.soundpacks, &mut layers);
+        let whole = self.mods_of_a_save && mods == self.mods;
+        let mods = self.add_layers(mods, whole, &mut layers);
+        let soundpacks = self.add_layers(&self.soundpacks, false, &mut layers);
         layers.extend(campaign.map(Layer::Campaign));
         layers.extend(map);
         let player = Package::from_path(&self.player).ok();
@@ -595,7 +601,7 @@ impl Resources {
     /// the soundpacks.
     pub fn loaded_mods(&self) -> Vec<Package> {
         let mut layers = Vec::new();
-        self.add_layers(&self.mods, &mut layers);
+        self.add_layers(&self.mods, self.mods_of_a_save, &mut layers);
         let mods = layers.iter().filter_map(Layer::package);
         mods.cloned().collect()
     }
@@ -649,17 +655,20 @@ impl Resources {
 
     /// The mods, the campaign and the map that are loaded.
     pub fn loaded(&self) -> Loaded {
-        Loaded(
-            self.mods.clone(),
-            self.mods_of_a_save,
-            self.campaign.clone(),
-            self.map.clone(),
-        )
+        Loaded {
+            mods: self.mods.clone(),
+            mods_of_a_save: self.mods_of_a_save,
+            campaign: self.campaign.clone(),
+            map: self.map.clone(),
+        }
     }
 
     /// Loads them again, if others are loaded since.
     pub fn restore(&mut self, loaded: Loaded) {
-        Loaded(self.mods, self.mods_of_a_save, self.campaign, self.map) = loaded;
+        self.mods = loaded.mods;
+        self.mods_of_a_save = loaded.mods_of_a_save;
+        self.campaign = loaded.campaign;
+        self.map = loaded.map;
         self.reload();
     }
 

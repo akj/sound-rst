@@ -420,11 +420,15 @@ fn a_mod_is_checked_with_its_campaigns_and_maps() {
             ("single/saga/1.txt", &start("dragon_rider")),
             ("multi/isle.txt", &start("dragoon goblin")),
             ("multi/bad.zip", "not a zip file"),
+            ("single/tale.zip", "a campaign in a zip file"),
+            ("single/empty/notes.txt", "later"),
         ],
     );
     assert_eq!(
         check(lands.to_str().unwrap()),
-        "the mod lands: 4 mistakes.\n\
+        "the mod lands: 6 mistakes.\n\
+         lands/single/tale.zip: the game does not read it: a campaign is a folder\n\
+         lands/single/empty: it has no chapter to play\n\
          lands/single/saga/campaign.txt, line 1: no_such names no phrase and no sound\n\
          map saga/1: unknown: dragon_rider (in \"player 10 10 a1 dragon_rider\")\n\
          lands/multi/bad.zip: couldn't load the map: invalid Zip archive: Could not find EOCD\n\

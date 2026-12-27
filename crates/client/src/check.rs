@@ -147,7 +147,20 @@ pub fn check_with(
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
             let mod_is_right = base_is_right(&res).is_ok();
+            for file in p
+                .subpackage("single")
+                .map_or_else(Vec::new, |s| s.filenames())
+            {
+                let at = FileLine::whole(format!("{}/single/{file}", p.name));
+                let what = "the game does not read it: a campaign is a folder";
+                mistakes.push(Problem::new(at, what));
+            }
             for c in campaigns_of(p, Some(&p.name)) {
+                // Another problem can say why already.
+                if c.chapters.is_empty() && c.problems.is_empty() {
+                    let at = FileLine::whole(&c.resources.name);
+                    mistakes.push(Problem::new(at, "it has no chapter to play"));
+                }
                 match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built, &mut mistakes)
                 {
                     Ok(()) => {}
