@@ -350,7 +350,7 @@ with_unlimited_resources_and_no_requirements = avec des ressources illimitées e
 
 13.7. Quit the game. Add a fourth line to your `fr.txt` with the single word `oops`, and save. Start the game and press Down. Expected: "Un seul joueur, jouer seul sur votre ordinateur": the game ignores the whole file.
 
-13.8. Run the command of 13.1 again. Expected: the first line says that the game refuses your `fr.txt` whole, and ends with "line 4: not 'name = words'."
+13.8. Run the command of 13.1 again. Expected: the first line is the path of your `fr.txt`, then ", line 4: not 'name = words', so the whole file is refused."
 
 13.9. Delete the `text` folder you made, and put back the `language` line of `settings.toml` as you noted it in 13.4.
 

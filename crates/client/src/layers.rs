@@ -204,11 +204,7 @@ impl Layer {
     /// The text file at `path`, named by its layer for a message.
     fn read_text(&self, path: &str) -> Option<TextFile> {
         match self.package() {
-            Some(package) => {
-                let text = package.read_text(path)?;
-                let path = format!("{}/{path}", package.name);
-                Some(TextFile { path, text })
-            }
+            Some(package) => package.text_file(path),
             None => path
                 .strip_prefix(TEXT_FOLDER)
                 .and_then(|p| p.strip_prefix('/'))

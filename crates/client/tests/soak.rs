@@ -42,7 +42,7 @@ fn soak(map: &str, seed: i64) {
             &h.client.res,
             &h.client.paths.custom_bindings(),
         );
-        b.load(&text, &GameCommand::parse, &h.client.log);
+        b.load(&text, &GameCommand::parse);
         b.iter().map(|(c, g)| (*c, g.clone())).collect()
     };
     chords.sort_by_key(|(c, _)| format!("{c:?}"));

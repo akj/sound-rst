@@ -64,7 +64,7 @@ fn computers_alone(map: &str, seed: i64) -> World {
     );
     w.load_and_build_map(&common::read(&format!("res/multi/{map}.txt")))
         .unwrap();
-    let seats = usize::try_from(w.map.nb_players_max).unwrap();
+    let seats = usize::try_from(w.map.header.nb_players_max).unwrap();
     let controllers: Vec<_> = (0..seats)
         .map(|i| computer("aggressive", &(i + 1).to_string()))
         .collect();

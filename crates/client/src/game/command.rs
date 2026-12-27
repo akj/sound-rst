@@ -809,7 +809,7 @@ mod tests {
             },
         ];
         let mut b = Bindings::new();
-        b.load(&files, &GameCommand::parse, &crate::log::Log::silent());
+        b.load(&files, &GameCommand::parse);
         let mut seen: Vec<(String, GameCommand)> = Vec::new();
         for (_, c) in b.iter() {
             let d = c.description();

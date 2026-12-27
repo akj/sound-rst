@@ -141,8 +141,12 @@ fn the_menus_say_the_titles_of_a_campaign_and_its_missions_in_their_own_words() 
         .at(50.0)
         .tap(Key::Down)
         .at(60.0)
-        .tap(Key::Escape)
+        .tap(Key::Down)
         .at(70.0)
+        .tap(Key::Down)
+        .at(80.0)
+        .tap(Key::Escape)
+        .at(90.0)
         .tap(Key::Escape);
     let mut h = with_files(
         script,
@@ -150,16 +154,21 @@ fn the_menus_say_the_titles_of_a_campaign_and_its_missions_in_their_own_words() 
             ("single/saga/campaign.txt", "title my_saga\n"),
             ("single/saga/text/en.txt", "my_saga = The Saga of Skye\n"),
             ("single/saga/0.txt", &format!("title my_saga\n{MAP}")),
+            ("single/saga/1.txt", MAP),
+            ("campaigns.ini", "[saga]\nchapter = 1\n"),
         ],
     );
     let _ = soundrts::singleplayer::single_player_menu(&mut h.client);
     assert_eq!(
-        h.said_since(0)[3..7],
+        h.said_since(0)[3..9],
         [
             "The Saga of Skye",
             "The Saga of Skye",
             "The Saga of Skye",
-            "The Saga of Skye ,"
+            // A mission without a title is called by its number, once.
+            "continue 1 ,",
+            "The Saga of Skye ,",
+            "1 ,"
         ]
     );
 }
@@ -181,7 +190,7 @@ fn the_load_menu_says_a_save_in_the_words_of_its_map() {
             ("multi/xisle/map.txt", &title),
             (
                 "multi/xisle/text/fr.txt",
-                "my_isle = L'I\u{302}le de Skye & environs!\n",
+                "my_isle = L'I\u{302}le de\tSkye & environs!\n",
             ),
         ],
     );

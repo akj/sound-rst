@@ -7,7 +7,7 @@
 //!
 //! Definitions are applied to every later line, of the same file or a
 //! later one, so a line can grow with each definition it uses. A line past
-//! one of the limits below is refused with a warning that names its file
+//! one of the limits below is refused, as a problem that names its file
 //! and its line; past [`MAX_BINDINGS_BYTES`], the rest of the files are.
 #![deny(
     clippy::unwrap_used,
@@ -21,10 +21,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 
-use soundrts_world::defs::{preprocess, source_lines};
+use soundrts_world::defs::{FileProblems, Problem, code_lines};
 
 use crate::input::{Key, KeyDown, Mods};
-use crate::log::Log;
 use crate::package::TextFile;
 use crate::resource::Resources;
 
@@ -353,40 +352,37 @@ impl<C> Bindings<C> {
     }
 
     /// Adds the bindings of `files`, in order, each command read by
-    /// `parse`. A line with an error is reported with its file and its
-    /// line, and ignored.
-    pub fn load(&mut self, files: &[TextFile], parse: CommandParser<C>, log: &Log) {
+    /// `parse`. A line with an error is ignored. Returns these lines.
+    pub fn load(&mut self, files: &[TextFile], parse: CommandParser<C>) -> Vec<Problem> {
+        let mut problems = Vec::new();
         // Each line costs the most bytes it held, a refused line the most
         // it could, so the work of applying the definitions stays bounded.
         let mut left = MAX_BINDINGS_BYTES;
         for file in files {
-            let numbers = source_lines(&file.text);
-            for (i, raw) in preprocess(&file.text).split('\n').enumerate() {
-                // What follows a file's last newline, or a file without a
-                // line, is blank and no line: the limit counts the same
-                // lines however many files hold them.
-                if raw.chars().all(|c| c == ' ' || c == '\t') {
-                    continue;
-                }
-                let line_number = numbers.get(i).copied().unwrap_or(0);
-                let at = format!("{} line {line_number}", file.path);
-                let expanded = self.apply_definitions(raw);
+            let mut of_the_file = FileProblems::of(&file.path);
+            for (number, raw) in code_lines(&file.text) {
+                let expanded = self.apply_definitions(&raw);
                 let cost = expanded
                     .as_ref()
                     .map_or(MAX_BINDING_LINE_BYTES, |(_, peak)| *peak)
                     .max(1);
                 let Some(l) = left.checked_sub(cost) else {
-                    log.warning(format!(
-                        "{at}: the bindings hold more than {MAX_BINDINGS_BYTES} bytes; this line and the rest are ignored"
-                    ));
-                    return;
+                    let what = format!(
+                        "the bindings hold more than {MAX_BINDINGS_BYTES} bytes; line {number} and the rest are ignored"
+                    );
+                    // Told even after the most problems of a file.
+                    problems.extend(of_the_file.list());
+                    problems.push(file.problem(what));
+                    return problems;
                 };
                 left = l;
                 let Some((line, _)) = expanded else {
-                    let start: String = raw.chars().take(80).collect();
-                    log.warning(format!(
-                        "{at} is ignored (longer than {MAX_BINDING_LINE_BYTES} bytes once its definitions are applied): {start}"
-                    ));
+                    of_the_file.add(number, {
+                        let start: String = raw.chars().take(80).collect();
+                        format!(
+                            "it is ignored (longer than {MAX_BINDING_LINE_BYTES} bytes once its definitions are applied): {start}"
+                        )
+                    });
                     continue;
                 };
                 let result = if line.starts_with("#define ") {
@@ -401,10 +397,12 @@ impl<C> Bindings<C> {
                     Ok(())
                 };
                 if let Err(e) = result {
-                    log.warning(format!("{at} is ignored ({e}): {line}"));
+                    of_the_file.add(number, format!("it is ignored ({e}): {line}"));
                 }
             }
+            problems.extend(of_the_file.list());
         }
+        problems
     }
 
     pub fn get(&self, chord: &Chord) -> Option<&C> {
@@ -470,12 +468,11 @@ mod tests {
     #[test]
     fn the_upstream_bindings_parse_completely() {
         let text = std::fs::read_to_string(game_root().join("res/ui/bindings.txt")).unwrap();
-        let log = Log::silent();
         let mut b = Bindings::new();
-        b.load(&file(&text), &any, &log);
+        assert_eq!(b.load(&file(&text), &any), []);
         // Every line with a colon is a binding; each distinct chord is bound.
-        let keys: Vec<String> = preprocess(&text)
-            .split('\n')
+        let keys: Vec<String> = code_lines(&text)
+            .map(|(_, line)| line)
             .filter(|l| l.contains(':') && !l.starts_with("#define"))
             .map(|l| l.split(':').next().unwrap().to_owned())
             .collect();
@@ -515,14 +512,12 @@ mod tests {
     #[test]
     fn the_clients_keys_are_free_in_the_original_and_name_its_commands() {
         let text = std::fs::read_to_string(game_root().join("res/ui/bindings.txt")).unwrap();
-        let log = Log::silent();
         let mut upstream = Bindings::new();
-        upstream.load(&file(&text), &any, &log);
+        upstream.load(&file(&text), &any);
         let mut client = Bindings::new();
         client.load(
             &file(CLIENT_BINDINGS),
             &crate::game::command::GameCommand::parse,
-            &log,
         );
         assert_eq!(client.len(), CLIENT_BINDINGS.lines().count());
         // The one exception: the modifiers pressed alone.
@@ -547,7 +542,6 @@ mod tests {
         b.load(
             &file("SHIFT a: select_order -1\nLSHIFT: history_stop\n"),
             &any,
-            &Log::silent(),
         );
         let press = |key, physical, mods| KeyDown {
             key,
@@ -569,18 +563,26 @@ mod tests {
     }
 
     #[test]
-    fn bad_lines_are_ignored_with_a_warning() {
+    fn bad_lines_are_ignored_and_told() {
         let mut b = Bindings::new();
-        b.load(
+        let problems = b.load(
             &file("WIN a: x\nb: unknown\nnonsense\nc: known\n"),
             &|name, args| match name {
                 "known" => any(name, args),
                 _ => Err(BindingError(format!("'{name}' is not a command"))),
             },
-            &Log::silent(),
         );
         assert_eq!(b.len(), 1);
         assert_eq!(b.get(&chord("c")), Some(&command("known", "")));
+        assert_eq!(
+            soundrts_world::defs::sentences(&problems),
+            [
+                "bindings.txt, line 1: it is ignored ('WIN' is not an allowed key modifier): WIN a: x",
+                "bindings.txt, line 2: it is ignored ('unknown' is not a command): b: unknown",
+                "bindings.txt, line 3: it is ignored (the line must be a binding or a definition): \
+                 nonsense",
+            ]
+        );
     }
 
     /// Definitions that double at each step: `Z1` is `Z0 Z0`, `Z2` is
@@ -599,7 +601,7 @@ mod tests {
         // not.
         let text = format!("{}a: one Z10\nb: two Z10 Z10\nc: three\n", doubling(10));
         let mut b = Bindings::new();
-        b.load(&file(&text), &any, &Log::silent());
+        b.load(&file(&text), &any);
         assert_eq!(b.get(&chord("a")).map(|c| c.1.len()), Some(1024));
         assert_eq!(b.get(&chord("b")), None);
         assert_eq!(b.get(&chord("c")), Some(&command("three", "")));
@@ -612,7 +614,7 @@ mod tests {
         // limits, Z40 would be 4 TB.
         let text = format!("{}a: one Z40\n", doubling(40));
         let mut b = Bindings::new();
-        b.load(&file(&text), &any, &Log::silent());
+        b.load(&file(&text), &any);
         assert_eq!(b.get(&chord("a")), Some(&command("one", "Z40")));
     }
 
@@ -623,7 +625,7 @@ mod tests {
             .collect();
         text.push_str("a: one N0 N31 N32\n");
         let mut b = Bindings::new();
-        b.load(&file(&text), &any, &Log::silent());
+        b.load(&file(&text), &any);
         assert_eq!(b.get(&chord("a")), Some(&command("one", "x0 x31 N32")));
     }
 
@@ -633,7 +635,7 @@ mod tests {
         let count = MAX_BINDINGS_BYTES / long.len() + 1;
         let text = format!("{}b: two\n", long.repeat(count));
         let mut b = Bindings::new();
-        b.load(&file(&text), &any, &Log::silent());
+        b.load(&file(&text), &any);
         assert!(b.get(&chord("a")).is_some());
         assert_eq!(b.get(&chord("b")), None);
     }
@@ -659,7 +661,7 @@ mod tests {
             text,
         });
         let mut b = Bindings::new();
-        b.load(&files, &any, &Log::silent());
+        b.load(&files, &any);
         assert_eq!(b.get(&chord("a")).map(|c| c.0.as_str()), Some("two"));
     }
 }

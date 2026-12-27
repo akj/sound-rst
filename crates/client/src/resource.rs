@@ -14,13 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use soundrts_protocol::{MapHash, MapInfo};
+use soundrts_world::defs::{FileLine, FileProblems, MAX_TEXT_BYTES, Problem};
 use soundrts_world::msg::{Msg, MsgPart};
 
 use crate::campaign::Campaign;
 use crate::layers::{GameFile, InterfaceFile, Layer, Layers};
 use crate::log::Log;
 use crate::mapfile::{Map, name_of, title_of};
-use crate::net::lobby::MAX_LOBBY_ROOMS;
 use crate::package::{Package, PackageStack, TextFile};
 use crate::parameters::Parameters;
 use crate::saves::MAX_TITLE_WORD_CHARS;
@@ -114,6 +114,9 @@ pub struct Resources {
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
     room_titles: HashMap<(MapHash, Msg), Msg>,
+    /// What is wrong with the files of the style, the phrases and the sounds
+    /// that are loaded.
+    problems: Vec<Problem>,
 }
 
 impl Resources {
@@ -131,7 +134,7 @@ impl Resources {
         params: Arc<Parameters>,
         log: Log,
     ) -> Resources {
-        let empty = SoundCache::new(&[], &[], params.clone(), log.clone());
+        let (empty, _) = SoundCache::new(&[], &[], params.clone(), log.clone());
         let mut r = Resources {
             packages: PackageStack::new(&package_paths),
             package_paths,
@@ -146,13 +149,14 @@ impl Resources {
             map: None,
             language: "en".to_owned(),
             preferred_language,
-            style: Style::new(log.clone()),
+            style: Style::default(),
             sounds: Sounds::new(empty),
             params,
             log,
             on_change: None,
             multi_maps: None,
             room_titles: HashMap::new(),
+            problems: Vec::new(),
         };
         r.reload();
         r
@@ -166,6 +170,12 @@ impl Resources {
 
     pub fn style(&self) -> &Style {
         &self.style
+    }
+
+    /// What is wrong with the files of the style, the phrases and the sounds
+    /// that are loaded.
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
     }
 
     /// The sound cache handle; it follows every reload.
@@ -289,8 +299,9 @@ impl Resources {
         }
     }
 
-    /// Reads the style and the sound cache again, for the current language.
-    pub fn load_style_and_sounds(&mut self) {
+    /// Reads the style and the sound cache again, for the current language,
+    /// and logs what is wrong with their files.
+    fn load_style_and_sounds(&mut self) {
         let language = self.language.as_str();
         let phrases = self.layers.phrases(&languages_read(language));
         let sounds = self.layers.sounds(language);
@@ -298,29 +309,33 @@ impl Resources {
         // The phrases and the sounds come first: the style is refused each
         // word that names none of them. A layer that only adds names adds
         // them after, so the style below it names only its own.
-        let mut cache = SoundCache::new(
+        let (mut cache, mut problems) = SoundCache::new(
             &phrases.replace,
             &sounds.replace,
             self.params.clone(),
             self.log.clone(),
         );
-        self.style.load(&style.replace, &|name| cache.has(name));
-        let ignored_sounds = cache.add_downloaded(&phrases.add_only, &sounds.add_only);
-        let ignored_style = self
+        problems.extend(self.style.load(&style.replace, &|name| cache.has(name)));
+        let (ignored_sounds, wrong) = cache.add_downloaded(&phrases.add_only, &sounds.add_only);
+        problems.extend(wrong);
+        let (ignored_style, wrong) = self
             .style
             .add_downloaded(&style.add_only, &|name| cache.has(name));
+        problems.extend(wrong);
         if ignored_style > 0 || ignored_sounds > 0 {
             let layer = self.map.as_ref().map_or("", Layer::describe);
             let map = self.map.as_ref().and_then(Layer::package);
             let map = map.map_or("", |m| m.name.as_str());
-            self.log.warning(format!(
-                "{layer} {map}: ignored {ignored_style} style attributes and {ignored_sounds} phrases or sounds the game already has"
-            ));
+            let what = format!(
+                "it is {layer}: {ignored_style} style attributes and {ignored_sounds} phrases or sounds that the game already has are ignored"
+            );
+            problems.push(Problem::new(FileLine::whole(map), what));
         }
         for (layer, file) in self.layers.refused(language) {
-            self.log
-                .warning(format!("{}: {} ignored", layer.describe(), file.path));
+            problems.push(file.problem(format!("it is ignored: it is of {}", layer.describe())));
         }
+        self.log.problems(&problems);
+        self.problems = problems;
         self.sounds.replace(cache);
         self.room_titles.clear();
     }
@@ -350,38 +365,32 @@ impl Resources {
     pub fn set_map(&mut self, map: Option<&Map>) {
         self.map = map.and_then(Map::layer);
         self.reload();
+        // Such a word says nothing in the game.
         if let Some(map) = map {
-            self.check_map(map);
-        }
-    }
-
-    /// Reports each word of a map that should name a phrase or a sound and
-    /// names none, with the map and the line, up to 20 of them. Such a word
-    /// says nothing in the game.
-    fn check_map(&self, map: &Map) {
-        for (line, word) in self
-            .words_that_name_nothing(&map.definition)
-            .iter()
-            .take(20)
-        {
-            self.log
-                .error(format!("map {}, line {line}: {word}", map.name));
+            let file = format!("map {}", map.name);
+            let unnamed = self.words_that_name_nothing(&file, &map.definition);
+            self.log.problems(unnamed.get(..20).unwrap_or(&unnamed));
         }
     }
 
     /// Each word of a map, a cut scene or a `campaign.txt` that should name a
-    /// phrase or a sound and names none, with its line.
-    pub fn words_that_name_nothing(&self, text: &str) -> Vec<(usize, String)> {
-        let words = soundrts_import::words_a_map_says(text).into_iter();
-        let mistakes = words.filter_map(|(line, word)| {
-            let what = match MsgPart::named(&word) {
-                Some(MsgPart::Name(n)) if !self.sounds.has(&n) => "names no phrase and no sound",
-                Some(_) => return None,
-                None => "is not a name or a count",
-            };
-            Some((line, format!("{word} {what}")))
-        });
-        mistakes.collect()
+    /// phrase or a sound and names none.
+    pub fn words_that_name_nothing(&self, file: &str, text: &str) -> Vec<Problem> {
+        // The game does not read such a text.
+        if text.len() > MAX_TEXT_BYTES {
+            return Vec::new();
+        }
+        let mut problems = FileProblems::of(file);
+        for (line, word) in soundrts_import::words_a_map_says(text) {
+            match MsgPart::named(&word) {
+                Some(MsgPart::Name(n)) if !self.sounds.has(&n) => {
+                    problems.add(line, format!("{word} names no phrase and no sound"));
+                }
+                Some(_) => {}
+                None => problems.add(line, format!("{word} is not a name or a count")),
+            }
+        }
+        problems.list()
     }
 
     /// The title of a map in the words that a game on it has for it. The
@@ -454,7 +463,7 @@ impl Resources {
         let language = self.best_language(&layers);
         let phrases = layers.phrases(&languages_read(&language));
         let sounds = layers.sounds(&language);
-        let mut cache = SoundCache::new(
+        let (mut cache, _) = SoundCache::new(
             &phrases.replace,
             &sounds.replace,
             self.params.clone(),
@@ -643,10 +652,11 @@ impl Resources {
             None => {
                 let map = self.map_with_words_for(info);
                 let words = self.room_title(info, map.as_deref()).split_off(1);
-                if self.room_titles.len() >= MAX_LOBBY_ROOMS {
-                    self.room_titles.clear();
+                // Only for the maps that the player has: a server can name
+                // any others, and their titles are quick.
+                if map.is_some() {
+                    self.room_titles.insert(key, words.clone());
                 }
-                self.room_titles.insert(key, words.clone());
                 words
             }
         };
@@ -973,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_line_of_a_mods_bindings_is_logged_with_the_mods_file_and_its_line() {
+    fn a_refused_line_of_a_mods_bindings_is_told_with_the_mods_file_and_its_line() {
         let root = game_root();
         let user = tempfile::tempdir().unwrap();
         let mods = user.path().join("mine");
@@ -984,8 +994,6 @@ mod tests {
             "; my keys\n\nF11: say_time\nF10: no_such_command\n",
         )
         .unwrap();
-        let log_path = user.path().join("client.log");
-        let log = Log::file_only(&log_path);
         let mut r = Resources::new(
             vec![root.join("res"), mods],
             root.join("no-player"),
@@ -993,16 +1001,19 @@ mod tests {
             "",
             Some("en".into()),
             Arc::new(Parameters::default()),
-            log.clone(),
+            Log::silent(),
         );
         r.set_mods("keys");
         let files = crate::bindings::game_bindings_text(&r, std::path::Path::new("no file"));
         let mut b = crate::bindings::Bindings::new();
-        b.load(&files, &crate::game::command::GameCommand::parse, &log);
-        let logged = std::fs::read_to_string(&log_path).unwrap();
-        let refused = "keys/ui/bindings.txt line 4 is ignored \
-                       ('no_such_command' is not a command): F10: no_such_command";
-        assert!(logged.contains(refused), "{logged}");
+        let problems = b.load(&files, &crate::game::command::GameCommand::parse);
+        assert_eq!(
+            soundrts_world::defs::sentences(&problems),
+            [
+                "keys/ui/bindings.txt, line 4: it is ignored ('no_such_command' is not a \
+                 command): F10: no_such_command"
+            ]
+        );
     }
 
     #[test]

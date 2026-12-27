@@ -55,12 +55,12 @@ fn a_mod_with_a_mistake_in_each_file_is_told_all_of_them() {
         check(broken.to_str().unwrap()),
         "the mod broken: 10 mistakes.\n\
          broken/mod.txt: it needs the mod missing, which is not installed\n\
-         broken/ui/style.txt line 2: footman.titel: the game has no attribute of this name\n\
-         broken/ui/style.txt line 3: footman.title: no_such names no phrase and no sound\n\
-         broken/ui/bindings.txt line 1 is ignored ('no_such' is not a command): q: no_such\n\
-         broken/text/fr.txt is refused: line 2: not 'name = words'\n\
-         broken/text/fr.txt is refused: line 3: no words after '='\n\
-         broken/ui/game_help.txt line 1: no_such names no phrase and no sound\n\
+         broken/ui/style.txt, line 2: footman.titel: the game has no attribute of this name\n\
+         broken/ui/style.txt, line 3: footman.title: no_such names no phrase and no sound\n\
+         broken/ui/bindings.txt, line 1: it is ignored ('no_such' is not a command): q: no_such\n\
+         broken/text/fr.txt, line 2: not 'name = words', so the whole file is refused\n\
+         broken/text/fr.txt, line 3: no words after '=', so the whole file is refused\n\
+         broken/ui/game_help.txt, line 1: no_such names no phrase and no sound\n\
          broken/rules.txt, line 3: error in footman.hp_max: fourty is not a number\n\
          broken/rules.txt, line 5: error in knight.cost: it gives 1 amount, and the number of \
          resource types is 2\n\
@@ -86,8 +86,8 @@ fn a_faction_that_names_a_script_that_is_not_there_is_told() {
     assert_eq!(
         check(elves.to_str().unwrap()),
         "the mod elves: 2 mistakes.\n\
-         elves/rules.txt, line 5: error in elves.agressive: ai.txt has no script agressive\n\
-         elves/rules.txt, line 4: error in elves.easy: ai.txt has no script elf_easy\n"
+         elves/rules.txt, line 4: error in elves.easy: ai.txt has no script elf_easy\n\
+         elves/rules.txt, line 5: error in elves.agressive: ai.txt has no script agressive\n"
     );
 }
 
@@ -112,7 +112,8 @@ fn a_campaign_is_checked_with_its_missions() {
             ),
             (
                 "0.txt",
-                "cut_scene_chapter\ntitle Capital\nsequence prologue ; the start\nsequnce prologue\n",
+                "cut_scene_chapter\ntitle Capital\nsequence prologue ; the start\nsequnce \
+                 prologue\nsequence prologue\\",
             ),
             ("1.txt", &mission),
             ("2.txt", &format!("{MAP}player 10 10 z9 peasant\n")),
@@ -124,22 +125,24 @@ fn a_campaign_is_checked_with_its_missions() {
     );
     assert_eq!(
         check(story.to_str().unwrap()),
-        "the campaign story: 13 mistakes.\n\
+        "the campaign story: 14 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
+         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
          story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
-         story/campaign.txt, line 2: the game passes over the whole line, because it holds a \
-         comma; mods.txt can name any mods\n\
-         story/0.txt, line 2: the game passes over the whole line, because it holds a capital \
-         letter\n\
-         story/0.txt, line 3: the game passes over the whole line, because it holds a comment\n\
-         story/0.txt, line 4: the game passes over it: it does not start with title or sequence\n\
+         story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
+         replaces it\n\
+         story/0.txt, line 2: Capital is not a name or a count\n\
+         story/0.txt, line 3: the game does not use it: the sequence line below, line 5, \
+         replaces it\n\
+         story/0.txt, line 4: the game does not use it: it does not start with title or \
+         sequence\n\
+         story/0.txt, line 5: prologue\\ is not a name or a count\n\
+         story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
+         story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
-         map story/2: no square z9\n\
-         story: there is no chapter 3, so chapter 4 is not in the campaign\n\
-         story/02.txt is not in the campaign: 2.txt is chapter 2\n\
-         story/3 is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n"
+         map story/2: no square z9\n"
     );
 }
 
@@ -185,18 +188,19 @@ fn every_choice_of_a_random_map_is_built() {
     );
 }
 
-/// The simulation reads the line, and the menu does not: it would offer no
-/// way to start the map.
+/// The menus read a map as a game does, so only a line that another one
+/// replaces is told.
 #[test]
-fn a_line_that_only_the_menu_passes_over_is_told() {
+fn a_line_of_a_map_that_a_later_line_replaces_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let start = "player 10 10 a1 peasant\n".repeat(2);
-    let map = format!("{MAP}nb_players_min 2\nnb_players_max 2 ; a duel\n{start}");
+    let map =
+        format!("{MAP}nb_players_min 1\nnb_players_min 2\nnb_players_max 2 ; a duel\n{start}");
     write(dir.path(), &[("duel.txt", &map)]);
     assert_eq!(
         check(dir.path().join("duel.txt").to_str().unwrap()),
         "the map duel: 1 mistake.\n\
-         map duel, line 5: the menu passes over the whole line, because it holds a comment\n"
+         map duel, line 4: the nb_players_min line below, line 5, replaces it\n"
     );
 }
 
@@ -263,7 +267,7 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     write(
         &saga,
         &[
-            ("campaign.txt", "title my_saga song/saga\n"),
+            ("campaign.txt", "title my_saga \\\nsong/saga no_such\\\n"),
             ("text/en.txt", "my_saga = The Saga of Skye\n"),
             ("0.txt", &format!("title song/saga\n{mission}")),
         ],
@@ -272,9 +276,10 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     // The menu of the chapters has the recordings of the campaign.
     assert_eq!(
         check(saga.to_str().unwrap()),
-        "the campaign saga: 1 mistake.\n\
-         saga/campaign.txt, line 1: the menu cannot play song/saga: a recording of the package, \
-         or of a mod that it needs, is not loaded there, so write the title in words\n"
+        "the campaign saga: 2 mistakes.\n\
+         saga/campaign.txt, line 2: the menu cannot play song/saga: a recording of the package, \
+         or of a mod that it needs, is not loaded there, so write the title in words\n\
+         saga/campaign.txt, line 2: no_such names no phrase and no sound\n"
     );
     let isle = dir.path().join("isle");
     write(
@@ -282,7 +287,9 @@ fn a_title_that_the_menus_cannot_say_is_told() {
         &[
             (
                 "map.txt",
-                &format!("{mission}title my_isle song/saga footman\nobjective song/saga\n"),
+                &format!(
+                    "{mission}title song/saga \\\n2\ntitle my_isle song/saga footman\nobjective song/saga\n"
+                ),
             ),
             ("text/en.txt", "my_isle = The Isle of Skye\n"),
         ],
@@ -290,8 +297,108 @@ fn a_title_that_the_menus_cannot_say_is_told() {
     record(&isle);
     assert_eq!(
         check(isle.to_str().unwrap()),
-        "the map isle: 1 mistake.\n\
-         map isle, line 5: the menu cannot play song/saga: a recording of the package, or of a \
+        "the map isle: 2 mistakes.\n\
+         map isle, line 5: the title line below, line 7, replaces it\n\
+         map isle, line 7: the menu cannot play song/saga: a recording of the package, or of a \
          mod that it needs, is not loaded there, so write the title in words\n"
+    );
+}
+
+/// The replaced titles and the words that name nothing count together, and
+/// a file that a map from a server cannot change is told.
+#[test]
+fn the_mistakes_of_a_file_are_told_together_and_a_hundred_of_them() {
+    let user = tempfile::tempdir().unwrap();
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let titles: String = (0..70).map(|n| format!("title no_such_{n}\n")).collect();
+    let map = format!("{titles}{MAP}player 10 10 a1 peasant\n");
+    let folder = user.path().join("downloaded/multi/isle");
+    write(
+        &folder,
+        &[
+            ("map.txt", &map),
+            ("ui/bindings.txt", "a: escape\n"),
+            ("text/en.txt", "footman = joe\n"),
+        ],
+    );
+    let checked = check_with(&paths, "", "", "isle").unwrap();
+    let lines: Vec<&str> = checked.text.lines().collect();
+    assert_eq!(checked.mistakes, 141);
+    assert_eq!(
+        lines[..3],
+        [
+            "the map isle: 141 mistakes.",
+            "map isle, line 1: the title line below, line 2, replaces it",
+            "map isle, line 1: no_such_0 names no phrase and no sound",
+        ]
+    );
+    assert_eq!(
+        lines[100..],
+        [
+            "map isle, line 50: no_such_49 names no phrase and no sound",
+            "map isle: 39 more mistakes",
+            "isle: it is a map from a server: 0 style attributes and 1 phrases or sounds that the \
+             game already has are ignored",
+            "isle/ui/bindings.txt: it is ignored: it is of a map from a server",
+        ]
+    );
+}
+
+/// The words of a campaign are read again for each mission with files of its
+/// own, and each mission can have the same mistake as another.
+#[test]
+fn the_files_of_a_campaign_and_of_each_mission_count_once() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let saga = dir.path().join("saga");
+    let helps: String = (0..104).map(|n| format!("word_{n}\n")).collect();
+    // Each mission has words for the first of the help.
+    let mission_words: String = (0..50).map(|n| format!("word_{n} = help\n")).collect();
+    let gets = format!("def easy\nget {}typo_a typo_b\n", "footman ".repeat(125));
+    write(
+        &saga,
+        &[
+            ("text/fr.txt", &"oops\n".repeat(102)),
+            ("ai.txt", &gets),
+            ("ui/menu_help.txt", &helps),
+        ],
+    );
+    for mission in ["0.zip", "1.zip"] {
+        let mut w = zip::ZipWriter::new(std::fs::File::create(saga.join(mission)).unwrap());
+        let map = format!("{MAP}player 10 10 a1 peasant\n");
+        for (name, text) in [
+            ("map.txt", map.as_str()),
+            ("rules.txt", "def footman\nhp_max x\n"),
+            ("text/en.txt", mission_words.as_str()),
+        ] {
+            w.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(text.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+    }
+    let answer = check(saga.to_str().unwrap());
+    let lines: Vec<&str> = answer.lines().collect();
+    assert_eq!(lines[0], "the campaign saga: 210 mistakes.");
+    assert_eq!(lines[101], "saga/text/fr.txt: 2 more mistakes");
+    assert_eq!(lines[202], "saga/ui/menu_help.txt: 4 more mistakes");
+    let quoted = format!("get {}", "footman ".repeat(24));
+    assert_eq!(
+        lines[203..],
+        [
+            format!(
+                "saga/ai.txt, line 2: in easy, \"{quoted}foot...\": get: unknown unit: 'typo_a'"
+            ),
+            format!(
+                "saga/ai.txt, line 2: in easy, \"{quoted}foot...\": get: unknown unit: 'typo_b'"
+            ),
+            "saga/0/rules.txt, line 2: error in footman.hp_max: x is not a number".to_owned(),
+            "saga/1/rules.txt, line 2: error in footman.hp_max: x is not a number".to_owned(),
+            "Correct the rules, then check again. Not built until then: saga/0, saga/1".to_owned(),
+        ]
     );
 }

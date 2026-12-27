@@ -41,7 +41,7 @@ fn the_rules_load_and_the_computers_have_no_warning() {
     let rules = Rules::load(&rules_text()).unwrap();
     assert_eq!(rules.factions(), RACES);
     let ai = AiScripts::load(&ai_text());
-    assert_eq!(ai.warnings, Vec::<String>::new());
+    assert_eq!(ai.warnings, []);
 }
 
 /// A game of the mod on a map of the game, between two computers, each

@@ -327,10 +327,11 @@ fn parse_header(line: &[u8]) -> Option<SaveHeader> {
 fn clean_title(title: &Msg) -> Msg {
     let clean = |s: &str| -> String {
         s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
             .filter(|c| {
-                let of_direction = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
-                    | '\u{2066}'..='\u{2069}');
-                !c.is_control() && !of_direction && !matches!(c, '<' | '>')
+                let of_direction = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+                !of_direction && !matches!(c, '<' | '>')
             })
             .take(MAX_TITLE_WORD_CHARS)
             .collect()

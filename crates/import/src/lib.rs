@@ -394,12 +394,16 @@ fn rewrite(
 
 /// Applies `line` to the code of each line of a definition file, and keeps
 /// its comments. `line` gets the number of the line, from 1, whether the
-/// line continues the one before (which ended with a backslash), and the
-/// code.
+/// line continues words of the one before (which ended with a backslash),
+/// and the code without such a backslash. The last line of a text goes on
+/// nowhere, and keeps its backslash.
 fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> String {
+    // What the game takes for a blank as it joins lines.
+    let is_blank = |c: char| c == ' ' || c == '\t';
     let mut out = String::with_capacity(text.len());
     let mut continues = false;
-    for (i, whole) in text.split('\n').enumerate() {
+    let mut lines = text.split('\n').enumerate().peekable();
+    while let Some((i, whole)) = lines.next() {
         if i > 0 {
             out.push('\n');
         }
@@ -407,14 +411,19 @@ fn each_line(text: &str, mut line: impl FnMut(usize, bool, &str) -> String) -> S
             Some(at) => whole.split_at(at),
             None => (whole, ""),
         };
-        if code.trim().is_empty() {
+        if code.chars().all(is_blank) {
             // A comment or a blank line does not end a continued line.
             out.push_str(whole);
             continue;
         }
+        let goes_on = code.trim_end_matches(is_blank).strip_suffix('\\');
+        let goes_on = goes_on.filter(|_| lines.peek().is_some());
+        let (code, end) = code.split_at(goes_on.map_or(code.len(), str::len));
         out.push_str(&line(i.saturating_add(1), continues, code));
+        out.push_str(end);
         out.push_str(comment);
-        continues = code.trim_end().ends_with('\\');
+        // A backslash alone starts a line without a word.
+        continues = goes_on.is_some() && (continues || !code.trim().is_empty());
     }
     out
 }
@@ -455,7 +464,7 @@ fn convert_style(text: &str, namer: &Namer, file: &str, report: &mut Report) -> 
             }
             let plain = matches!(attribute.as_str(), "def" | "clear")
                 || STYLE_PLAIN.contains(&attribute.as_str());
-            if plain || word == "\\" || word.starts_with('$') {
+            if plain || word.starts_with('$') {
                 return None;
             }
             if STYLE_SYNTAX.contains(&word) {
@@ -501,7 +510,7 @@ fn map_words(text: &str, mut name: impl FnMut(usize, &str) -> Option<String>) ->
             keyword = code.split_whitespace().next().unwrap_or("").to_owned();
             saying = None;
         }
-        let mut name = |word: &str| (word != "\\").then(|| name(number, word)).flatten();
+        let mut name = |word: &str| name(number, word);
         let named = match keyword.as_str() {
             "title" => true,
             "sequence" => cut_scene,
@@ -568,12 +577,15 @@ pub fn words_a_map_says(text: &str) -> Vec<(usize, String)> {
 
 /// The `title` line of a `campaign.txt`.
 fn convert_campaign(text: &str, namer: &Namer, file: &str, report: &mut Report) -> String {
-    each_line(text, |number, _, code| {
-        let mut words = 0_usize;
-        let title = code.split_whitespace().next() == Some("title");
+    let mut title = false;
+    each_line(text, |number, continues, code| {
+        let mut first = !continues;
         rewrite(code, false, |word| {
-            words = words.saturating_add(1);
-            (title && words > 1).then(|| namer.word(word, &format!("{file} line {number}"), report))
+            if std::mem::take(&mut first) {
+                title = word == "title";
+                return None;
+            }
+            title.then(|| namer.word(word, &format!("{file} line {number}"), report))
         })
     })
 }

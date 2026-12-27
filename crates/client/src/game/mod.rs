@@ -336,14 +336,14 @@ impl GameInterface {
 
     /// The order kinds for the menus, from the current style.
     pub fn update_orders_list(&mut self, cx: &Client) {
-        self.orders_list = order::orders_list(cx.res.style(), &cx.log);
+        self.orders_list = order::orders_list(cx.res.style());
     }
 
     /// Reads the bindings of the game and the player's own.
     pub fn load_bindings(&mut self, cx: &Client) {
         let files = game_bindings_text(&cx.res, &cx.paths.custom_bindings());
         let mut b = Bindings::new();
-        b.load(&files, &GameCommand::parse, &cx.log);
+        cx.log.problems(&b.load(&files, &GameCommand::parse));
         self.bindings = b;
     }
 

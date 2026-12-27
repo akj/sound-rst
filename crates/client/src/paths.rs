@@ -519,7 +519,9 @@ mod tests {
             crate::client::open_resources(&paths, params, "mine,gone", "gone,pack", None, &log);
         assert_eq!(
             log.take_kept(),
-            ["default/ui/style.txt line 2: unit.title: no_such_title names no phrase and no sound"]
+            [
+                "default/ui/style.txt, line 2: unit.title: no_such_title names no phrase and no sound"
+            ]
         );
         assert_eq!((&*res.mods, &*res.soundpacks), ("mine", "pack"));
         let shortcut = res.style().get("unit").shortcut.clone();

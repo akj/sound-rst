@@ -284,10 +284,10 @@ fn read(kind: Kind, base: &str, text: &str) {
             };
             // Some names exist and some do not.
             let exists = |name: &str| !name.len().is_multiple_of(3);
-            let mut style = Style::new(log.clone());
+            let mut style = Style::default();
             style.load(&[file(base), file(text)], &exists);
             look_up(&style);
-            let mut style = Style::new(log);
+            let mut style = Style::default();
             style.load(&[file(base)], &exists);
             style.add_downloaded(&[file(text)], &exists);
             look_up(&style);
@@ -298,7 +298,7 @@ fn read(kind: Kind, base: &str, text: &str) {
                 text: text.to_owned(),
             };
             let mut b = Bindings::new();
-            b.load(&[file(base), file(text)], &any, &log);
+            b.load(&[file(base), file(text)], &any);
             for chord in ["a", "SHIFT z", "CTRL SHIFT F2", "ALT F4"] {
                 if let Ok(c) = Chord::parse(chord) {
                     let _ = b.get(&c);
@@ -307,16 +307,16 @@ fn read(kind: Kind, base: &str, text: &str) {
             assert!(b.len() < 100_000);
         }
         Kind::Translation => {
-            let _ = read_language_file(text);
             let file = |text: &str| TextFile {
                 path: "text/en.txt".to_owned(),
                 text: text.to_owned(),
             };
+            let _ = read_language_file(&file(text));
             let params = Arc::new(Parameters::default());
-            let mut cache =
+            let (mut cache, _) =
                 SoundCache::new(&[file(base), file(text)], &[], params.clone(), log.clone());
             translate(&mut cache);
-            let mut cache = SoundCache::new(&[file(base)], &[], params, log);
+            let (mut cache, _) = SoundCache::new(&[file(base)], &[], params, log);
             cache.add_downloaded(&[file(text)], &[]);
             translate(&mut cache);
         }
@@ -369,7 +369,10 @@ fn a_hostile_language_file_in_the_players_folder_is_refused() {
         "Un seul joueur, , jouer seul sur votre ordinateur"
     );
     let log = h.log_text();
-    assert!(log.contains("text/fr.txt is refused: line 2:"), "{log}");
+    assert!(
+        log.contains("text/fr.txt, line 2: not 'name = words'"),
+        "{log}"
+    );
 }
 
 #[test]

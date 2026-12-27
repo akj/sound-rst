@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
+use soundrts_world::defs::Problem;
 use soundrts_world::msg::Phrase;
 
 use crate::client::open_resources;
@@ -78,8 +79,8 @@ pub struct Untranslated {
     pub missing: Vec<Missing>,
     /// Each id of the language that English lacks, with its file.
     pub unknown: Vec<(String, String)>,
-    /// Each file of the language that is refused, with the reason.
-    pub refused: Vec<(String, String)>,
+    /// Why files of the language are refused.
+    pub refused: Vec<Problem>,
 }
 
 /// What the language of `files` lacks against the English of
@@ -96,7 +97,7 @@ pub fn untranslated(english_files: &[TextFile], files: &[TextFile]) -> Untransla
         .collect();
     let mut result = Untranslated::default();
     for file in english_files {
-        let Ok(lines) = read_language_file(&file.text) else {
+        let Ok(lines) = read_language_file(file) else {
             continue;
         };
         for (id, words) in lines {
@@ -111,7 +112,7 @@ pub fn untranslated(english_files: &[TextFile], files: &[TextFile]) -> Untransla
     }
     let mut translated = HashSet::new();
     for file in files {
-        match read_language_file(&file.text) {
+        match read_language_file(file) {
             Ok(lines) => {
                 for (id, _) in lines {
                     if !index.contains_key(id) {
@@ -120,7 +121,7 @@ pub fn untranslated(english_files: &[TextFile], files: &[TextFile]) -> Untransla
                     translated.insert(id.to_owned());
                 }
             }
-            Err(e) => result.refused.push((file.path.clone(), e)),
+            Err(wrong) => result.refused.extend(wrong),
         }
     }
     result.english = english.len();
@@ -186,11 +187,8 @@ pub fn report(options: &Options, language: &str) -> Result<String, String> {
     }
     let u = untranslated_in(&res, language);
     let file = res.player_language_file(language);
-    for (path, why) in &u.refused {
-        let _ = writeln!(
-            out,
-            "The game refuses {path} whole, so none of its lines count: {why}."
-        );
+    for problem in &u.refused {
+        let _ = writeln!(out, "{problem}.");
     }
     if u.missing.is_empty() {
         let _ = writeln!(out, "{language} has all the {} phrases.", u.english);
@@ -236,6 +234,7 @@ pub fn report(options: &Options, language: &str) -> Result<String, String> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use soundrts_world::defs::sentences;
 
     fn file(path: &str, text: &str) -> TextFile {
         TextFile {
@@ -266,10 +265,11 @@ mod tests {
         );
         let mut errors = Vec::new();
         for (language, text) in PORT_LANGUAGE_FILES {
-            let lines = match read_language_file(text) {
+            let file = file(&format!("text/{language}.txt"), text);
+            let lines = match read_language_file(&file) {
                 Ok(lines) => lines,
-                Err(e) => {
-                    errors.push(format!("text/{language}.txt, {e}"));
+                Err(wrong) => {
+                    errors.extend(sentences(&wrong));
                     continue;
                 }
             };
@@ -323,11 +323,8 @@ mod tests {
             [("me/text/fr.txt".to_owned(), "helo".to_owned())]
         );
         assert_eq!(
-            u.refused,
-            [(
-                "bad/text/fr.txt".to_owned(),
-                "line 1: not 'name = words'".to_owned()
-            )]
+            sentences(&u.refused),
+            ["bad/text/fr.txt, line 1: not 'name = words', so the whole file is refused"]
         );
     }
 

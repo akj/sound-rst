@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use regex::Regex;
 
-use crate::defs::{MAX_NUMBER, bounded, check_size, preprocess_within_limits};
+use crate::defs::{MAX_NUMBER, bounded, check_size, keyword_lines, preprocess_within_limits};
 use crate::entity::{Place, PlayerId, SquareId};
 use crate::msg::{Msg, MsgPart};
 use crate::nofloat::{PRECISION, floordiv, py_float, py_int, to_int};
@@ -121,14 +121,73 @@ pub struct Start {
     pub(crate) triggers: Vec<Trigger>,
 }
 
+/// The lines of a map that the menus read too, before a game is built. A
+/// later line of the same keyword takes the place of an earlier one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MapHeader {
+    /// What the `title` line names: phrases, sounds and counts.
+    pub title: Msg,
+    pub nb_players_min: i64,
+    pub nb_players_max: i64,
+}
+
+impl Default for MapHeader {
+    fn default() -> Self {
+        MapHeader {
+            title: Vec::new(),
+            nb_players_min: 1,
+            nb_players_max: 1,
+        }
+    }
+}
+
+impl MapHeader {
+    /// The header of a map, and each of its lines that a later one replaces.
+    /// What the map is refused for is told when a game is built: a line with
+    /// a mistake says nothing here.
+    pub fn read(map_definition: &str) -> (MapHeader, Vec<(usize, String)>) {
+        let mut header = MapHeader::default();
+        let keywords = ["title", "nb_players_min", "nb_players_max"];
+        let lines = keyword_lines(map_definition, &keywords).unwrap_or_default();
+        for (keyword, (_, value)) in &lines.last {
+            let words: Vec<String> = value.split_whitespace().map(str::to_owned).collect();
+            let _ = header.take(keyword, &words);
+        }
+        (header, lines.replaced)
+    }
+
+    /// Reads a line, if it is one of the header.
+    fn take(&mut self, keyword: &str, args: &[String]) -> Option<Result<(), String>> {
+        let count = || whole_number(keyword, args);
+        Some(match keyword {
+            "title" => named(args).map(|title| self.title = title),
+            "nb_players_min" => count().map(|n| self.nb_players_min = n),
+            "nb_players_max" => count().map(|n| self.nb_players_max = n),
+            _ => return None,
+        })
+    }
+}
+
+/// What the words of a line name.
+fn named(words: &[String]) -> Result<Msg, String> {
+    MsgPart::all_named(words.iter().map(String::as_str))
+        .map_err(|word| format!("{word} is not a name or a count"))
+}
+
+/// The number that a line of `keyword` holds.
+fn whole_number(keyword: &str, args: &[String]) -> Result<i64, String> {
+    let n = args.first().and_then(|x| py_int(x).ok());
+    let n = n.ok_or_else(|| format!("{keyword} must be an integer"))?;
+    bounded(n).ok_or_else(|| format!("{n} is beyond {MAX_NUMBER}"))
+}
+
 /// A map definition as parsed. Sizes are in squares here, except
 /// `square_width`, which is multiplied by [`PRECISION`] when the map is
 /// built.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MapDef {
-    /// What the `title`, `objective` and `intro` lines name: phrases,
-    /// sounds and counts.
-    pub title: Msg,
+    pub header: MapHeader,
+    /// What the `objective` and `intro` lines name.
     pub objective: Msg,
     pub intro: Msg,
     pub timer_coefficient: i64,
@@ -160,8 +219,6 @@ pub struct MapDef {
     pub additional_meadows: Vec<String>,
     pub remove_meadows: Vec<String>,
     pub high_grounds: Vec<String>,
-    pub nb_players_min: i64,
-    pub nb_players_max: i64,
     pub scenario: i64,
     pub global_food_limit: i64,
 }
@@ -169,7 +226,7 @@ pub struct MapDef {
 impl Default for MapDef {
     fn default() -> Self {
         MapDef {
-            title: Vec::new(),
+            header: MapHeader::default(),
             objective: Vec::new(),
             intro: Vec::new(),
             timer_coefficient: 1,
@@ -196,8 +253,6 @@ impl Default for MapDef {
             additional_meadows: Vec::new(),
             remove_meadows: Vec::new(),
             high_grounds: Vec::new(),
-            nb_players_min: 1,
-            nb_players_max: 1,
             scenario: 0,
             global_food_limit: crate::world::GLOBAL_FOOD_LIMIT,
         }
@@ -538,29 +593,23 @@ impl World {
                     }
                 }
             }
-            let named = |words: &[String]| -> Result<Msg, MapError> {
-                MsgPart::all_named(words.iter().map(String::as_str))
-                    .map_err(|word| map_error(line, &format!("{word} is not a name or a count")))
-            };
+            if let Some(read) = self.map_mut().header.take(w, args) {
+                read.map_err(|e| map_error(line, &e))?;
+                continue;
+            }
+            let named = |words| named(words).map_err(|e| map_error(line, &e));
             match w {
-                "title" => self.map_mut().title = named(args)?,
                 "objective" => self.map_mut().objective = named(args)?,
                 "intro" => self.map_mut().intro = named(args)?,
                 "square_width"
                 | "nb_rows"
                 | "nb_columns"
                 | "nb_lines"
-                | "nb_players_min"
-                | "nb_players_max"
                 | "scenario"
                 | "nb_meadows_by_square"
                 | "global_food_limit"
                 | "timer_coefficient" => {
-                    let v = args
-                        .first()
-                        .and_then(|x| py_int(x).ok())
-                        .ok_or_else(|| map_error(line, &format!("{w} must be an integer")))?;
-                    let v = number(line, v)?;
+                    let v = whole_number(w, args).map_err(|e| map_error(line, &e))?;
                     let m = self.map_mut();
                     match w {
                         "square_width" => m.square_width = v,
@@ -570,8 +619,6 @@ impl World {
                         }
                         "nb_columns" => m.nb_columns = v,
                         "nb_lines" => m.nb_lines = v,
-                        "nb_players_min" => m.nb_players_min = v,
-                        "nb_players_max" => m.nb_players_max = v,
                         "scenario" => m.scenario = v,
                         "nb_meadows_by_square" => m.nb_meadows_by_square = v,
                         "global_food_limit" => m.global_food_limit = v,
@@ -737,7 +784,7 @@ impl World {
                 "{passages} passages, more than {MAX_PASSAGES}"
             )));
         }
-        if self.map.nb_players_min > self.map.nb_players_max {
+        if self.map.header.nb_players_min > self.map.header.nb_players_max {
             return Err(MapError("nb_players_min > nb_players_max".into()));
         }
         let start_units = self
@@ -756,7 +803,7 @@ impl World {
                 "the starts give {start_units} units, more than {MAX_START_UNITS}"
             )));
         }
-        if (self.map.players_starts.len() as i64) < self.map.nb_players_max {
+        if (self.map.players_starts.len() as i64) < self.map.header.nb_players_max {
             return Err(MapError(
                 "not enough starting places for nb_players_max".into(),
             ));
@@ -1277,15 +1324,15 @@ impl World {
         };
         let mut f = String::new();
         let m = &self.map;
-        let _ = writeln!(f, "title {}", join(&m.title));
+        let _ = writeln!(f, "title {}", join(&m.header.title));
         let _ = writeln!(f, "objective {}", join(&m.objective));
         f.push('\n');
         let _ = writeln!(f, "square_width {}", floordiv(m.square_width, PRECISION));
         let _ = writeln!(f, "nb_columns {}", m.nb_columns);
         let _ = writeln!(f, "nb_lines {}", m.nb_lines);
         f.push('\n');
-        let _ = writeln!(f, "nb_players_min {}", m.nb_players_min);
-        let _ = writeln!(f, "nb_players_max {}", m.nb_players_max);
+        let _ = writeln!(f, "nb_players_min {}", m.header.nb_players_min);
+        let _ = writeln!(f, "nb_players_max {}", m.header.nb_players_max);
         let _ = writeln!(
             f,
             "starting_squares {}",
@@ -1529,7 +1576,7 @@ mod tests {
         let trees = world().parse_map(text).map_err(|e| e.0)?;
         let mut said: Said = Vec::new();
         for (kind, m) in [
-            ("title", &w.map.title),
+            ("title", &w.map.header.title),
             ("objective", &w.map.objective),
             ("intro", &w.map.intro),
         ] {

@@ -10,20 +10,23 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use soundrts_world::defs::MAX_TEXT_BYTES;
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_TEXT_BYTES, Problem, What, by_file, code_lines,
+};
 use soundrts_world::map::random_ways;
 use soundrts_world::msg::is_name;
-use soundrts_world::{AiScripts, Controller, Rules, World, multiplayer_default_triggers};
+use soundrts_world::{
+    AiScripts, Controller, MapHeader, Rules, World, multiplayer_default_triggers,
+};
 
 use crate::audio::SoundBuffer;
 use crate::bindings::{Bindings, game_bindings_text};
-use crate::campaign::{Campaign, Chapter, chapter_of, lines_passed_over};
+use crate::campaign::{Campaign, Chapter, chapter_of};
 use crate::client::{open_resources, read_help_table};
 use crate::game::command::GameCommand;
-use crate::game::order::orders_list;
 use crate::layers::{InterfaceFile, language_folder};
 use crate::log::Log;
 use crate::mapfile::Map;
@@ -32,7 +35,7 @@ use crate::package::Package;
 use crate::paths::Paths;
 use crate::probe::read_config;
 use crate::resource::Resources;
-use crate::sound_cache::{Kept, MAX_LANGUAGE_FILE_BYTES, SOUNDS_FOLDER, language_lines};
+use crate::sound_cache::{Kept, SOUNDS_FOLDER};
 
 /// The most ways in which a map with a `#random_choice` is built.
 const MOST_WAYS: usize = 500;
@@ -75,7 +78,6 @@ pub fn check_with(
 ) -> Result<Checked, String> {
     let log = Log::silent();
     let params = read_config(paths, &log).parameters.clone();
-    log.keep_mistakes();
     let language = Some("en".to_owned());
     let mut res = open_resources(paths, params, mods, soundpacks, language, &log);
     // Other players do not have the words of the one who checks.
@@ -91,7 +93,7 @@ pub fn check_with(
         return Err("give the path or the name of a package".to_owned());
     }
     let target = find(&mut res, package)?;
-    let mut mistakes = Vec::new();
+    let mut mistakes: Vec<Problem> = Vec::new();
     // The words of the title, as the menu of campaigns has them.
     let mut in_the_menus = Vec::new();
     let what = match &target {
@@ -111,19 +113,7 @@ pub fn check_with(
                 ));
             }
             mistakes.append(&mut below.missing);
-            let text = p.read_text("mod.txt").unwrap_or_default();
-            let name = &p.name;
-            if !text.trim().is_empty() && !text.starts_with("mods ") {
-                mistakes.push(format!(
-                    "{name}/mod.txt line 1: it is not 'mods' and the names of the mods that it needs"
-                ));
-            }
-            let more = (1_usize..).zip(text.lines()).skip(1);
-            for (number, _) in more.filter(|(_, line)| !line.trim().is_empty()) {
-                mistakes.push(format!(
-                    "{name}/mod.txt line {number}: the game reads only the first line"
-                ));
-            }
+            mistakes.extend(p.read_mod_file().1);
             let required = below.mods.get(of_the_player..).unwrap_or_default();
             res.set_mods(&format!("{},{}", res.mods, required.join(",")));
             let kind = if p.is_a_soundpack() {
@@ -134,8 +124,8 @@ pub fn check_with(
             format!("the {kind} {}", p.name)
         }
         Target::Campaign(c) => {
-            let text = c.resources.read_text("campaign.txt").unwrap_or_default();
-            in_the_menus = title_words(&res, &text);
+            let file = c.resources.text_file("campaign.txt");
+            in_the_menus = title_words(&res, file.as_ref().map_or("", |f| &f.text));
             if let Some(needed) = &c.mods {
                 let mut below = Below::default();
                 for name in names(needed) {
@@ -153,59 +143,50 @@ pub fn check_with(
     }
 
     // What is wrong without the package is not its mistake.
-    let mut seen: HashSet<String> = mistakes_of_layers(&mut res, &log).into_iter().collect();
+    let mut known = Known::default();
+    mistakes_of_layers(&mut res, &mut known);
     // Which maps wait for rules without a mistake.
     let mut not_built = Vec::new();
     match &target {
         Target::Mod(p) => {
             res.set_top(Some(p.clone()));
-            mistakes.extend(mistakes_of_layers(&mut res, &log));
+            mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
         }
         Target::Campaign(c) => {
             res.set_campaign(Some(c));
+            mistakes.extend(mistakes_of_layers(&mut res, &mut known));
+            mistakes.extend(mistakes_of_recordings(&res, &c.resources));
             let file = format!("{}/campaign.txt", c.name);
             mistakes.extend(recordings_in_the_title(&res, &file, &in_the_menus));
-            mistakes.extend(mistakes_of_layers(&mut res, &log));
-            mistakes.extend(mistakes_of_recordings(&res, &c.resources));
-            let text = c.resources.read_text("campaign.txt").unwrap_or_default();
-            let file = format!("{}/campaign.txt", c.name);
-            mistakes.extend(mistakes_of_story(&res, &file, &text, &["title", "mods"], 0));
-            for chapter in &c.chapters {
-                if let Chapter::CutScene { number, .. } = chapter {
-                    let file = format!("{number}.txt");
-                    let text = c.resources.read_text(&file).unwrap_or_default();
-                    let file = format!("{}/{file}", c.name);
-                    mistakes.extend(mistakes_of_story(
-                        &res,
-                        &file,
-                        &text,
-                        &["title", "sequence"],
-                        1,
-                    ));
+            mistakes.extend(c.problems.clone());
+            let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
+                Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
+                Chapter::Mission { .. } => None,
+            });
+            for file in std::iter::once("campaign.txt".to_owned()).chain(cut_scenes) {
+                if let Some(file) = c.resources.text_file(&file) {
+                    mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
                 }
             }
             for chapter in &c.chapters {
                 if let Chapter::Mission { map, .. } = chapter {
-                    mistakes.extend(mistakes_of_map(&mut res, &log, map, true, &mut not_built));
+                    mistakes.extend(mistakes_of_map(&mut res, map, &mut known, &mut not_built));
                 }
             }
-            mistakes.extend(c.lost.clone());
         }
-        Target::Map(m) => {
-            mistakes.extend(mistakes_of_map(&mut res, &log, m, false, &mut not_built))
-        }
+        Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built)),
     }
 
-    mistakes.retain(|m| seen.insert(m.clone()));
-    let mut text = match mistakes.len() {
+    let mistakes = by_file(mistakes);
+    let count = mistakes.iter().map(Problem::count).sum();
+    let mut text = match count {
         0 => format!("{what}: no mistake found.\n"),
         1 => format!("{what}: 1 mistake.\n"),
         n => format!("{what}: {n} mistakes.\n"),
     };
     for m in &mistakes {
-        text.push_str(m);
-        text.push('\n');
+        text.push_str(&format!("{m}\n"));
     }
     if !not_built.is_empty() {
         let maps = not_built.join(", ");
@@ -214,7 +195,7 @@ pub fn check_with(
         ));
     }
     Ok(Checked {
-        mistakes: mistakes.len(),
+        mistakes: count,
         text,
     })
 }
@@ -232,7 +213,7 @@ struct Below {
     /// Those whose own needs are being followed.
     seen: HashSet<String>,
     /// The mistake for each mod that is not installed.
-    missing: Vec<String>,
+    missing: Vec<Problem>,
 }
 
 impl Below {
@@ -242,7 +223,8 @@ impl Below {
             return;
         }
         let Some(package) = res.packages.find_mod(name) else {
-            let what = format!("{file}: it needs the mod {name}, which is not installed");
+            let what = format!("it needs the mod {name}, which is not installed");
+            let what = Problem::new(FileLine::whole(file), what);
             return self.missing.push(what);
         };
         self.add_required(res, &package);
@@ -327,38 +309,88 @@ fn open(path: &Path) -> Result<Target, String> {
     Err("it holds no file that the game reads".to_owned())
 }
 
-/// Every mistake in the files of the layers: the phrases, the style and the
-/// keys in every language, the help, the rules and the computer players.
-fn mistakes_of_layers(res: &mut Resources, log: &Log) -> Vec<String> {
-    let mut mistakes = log.take_kept();
-    for language in res.available_languages() {
-        // The game stops at the first of a language file.
-        for file in res.files_of_language(&language) {
-            if file.text.len() <= MAX_LANGUAGE_FILE_BYTES {
-                let wrong = language_lines(&file.text).filter_map(Result::err);
-                mistakes.extend(wrong.map(|e| format!("{} is refused: {e}", file.path)));
+/// What is told already, as the same files are read again: in each language,
+/// and for each map over them.
+#[derive(Default)]
+struct Known {
+    problems: HashSet<Problem>,
+    /// The files with more mistakes than their reader lists. One reading of
+    /// such a file counts them all, so no other reading adds to it.
+    counted: HashSet<String>,
+}
+
+impl Known {
+    /// The problems of these readings of the same files that are new. Of a
+    /// file with more than its reader lists, those of the reading that has
+    /// the most.
+    fn new_of(&mut self, readings: Vec<Vec<Problem>>) -> Vec<Problem> {
+        let mut most: HashMap<String, (usize, usize)> = HashMap::new();
+        for (i, reading) in readings.iter().enumerate() {
+            let mut totals: HashMap<&str, (usize, bool)> = HashMap::new();
+            for problem in reading {
+                let total = totals.entry(&problem.at.file).or_default();
+                total.0 = total.0.saturating_add(problem.count());
+                total.1 |= matches!(problem.what, What::More(_));
             }
+            for (file, (total, _)) in totals.into_iter().filter(|(_, (_, more))| *more) {
+                let best = most.entry(file.to_owned()).or_insert((i, total));
+                if total > best.1 {
+                    *best = (i, total);
+                }
+            }
+        }
+        let mut new = Vec::new();
+        for (i, reading) in readings.into_iter().enumerate() {
+            for problem in reading {
+                let file = &problem.at.file;
+                let is_of_another = most.get(file).is_some_and(|(best, _)| *best != i);
+                if !is_of_another
+                    && !self.counted.contains(file)
+                    && self.problems.insert(problem.clone())
+                {
+                    new.push(problem);
+                }
+            }
+        }
+        self.counted.extend(most.into_keys());
+        new
+    }
+
+    /// The next map can have the same mistakes in its files, which every
+    /// game calls the same.
+    fn forget_the_map(&mut self) {
+        let is_of_a_map = |file: &str| file.starts_with("map/");
+        self.problems.retain(|m| !is_of_a_map(&m.at.file));
+        self.counted.retain(|file| !is_of_a_map(file));
+    }
+}
+
+/// Every mistake in the files of the layers that is not `known` yet: the
+/// phrases, the style and the keys in every language, the help, the rules
+/// and the computer players.
+fn mistakes_of_layers(res: &mut Resources, known: &mut Known) -> Vec<Problem> {
+    let mut readings = Vec::new();
+    for language in res.available_languages() {
+        let mut mistakes = Vec::new();
+        for file in res.files_of_language(&language) {
             // What a text that is not UTF-8 is read as.
-            if let Some(line) = file.text.split('\n').position(|l| l.contains('\u{fffd}')) {
-                mistakes.push(format!(
-                    "{}: line {}: a letter cannot be read: save the file as UTF-8",
-                    file.path,
-                    line.saturating_add(1)
-                ));
+            let mut lines = (1_usize..).zip(file.text.split('\n'));
+            if let Some((line, _)) = lines.find(|(_, l)| l.contains('\u{fffd}')) {
+                let what = "a letter cannot be read: save the file as UTF-8";
+                mistakes.push(Problem::new(FileLine::new(file.path, line), what));
             }
         }
         res.set_language(&language);
-        let no_file = Path::new("");
-        let files = game_bindings_text(res, no_file);
-        Bindings::new().load(&files, &GameCommand::parse, log);
-        orders_list(res.style(), log);
-        mistakes.extend(log.take_kept());
+        mistakes.extend(res.problems().to_vec());
+        let files = game_bindings_text(res, Path::new(""));
+        mistakes.extend(Bindings::new().load(&files, &GameCommand::parse));
+        readings.push(mistakes);
     }
     res.set_language("en");
+    let mut mistakes = Vec::new();
     for help in [InterfaceFile::MENU_HELP, InterfaceFile::GAME_HELP] {
-        read_help_table(res, help, log);
+        mistakes.extend(read_help_table(res, help).1);
     }
-    mistakes.extend(log.take_kept());
     let ai = AiScripts::load(&[res.ai_text()]);
     match Rules::check(&[res.rules_text()]) {
         Ok(rules) => mistakes.extend(ai.check(&rules)),
@@ -368,22 +400,26 @@ fn mistakes_of_layers(res: &mut Resources, log: &Log) -> Vec<String> {
             mistakes.extend(ai.warnings);
         }
     }
-    mistakes
+    readings.push(mistakes);
+    known.new_of(readings)
 }
 
-/// Each word of the `title` lines of a map or of a `campaign.txt`, with its
-/// line and the recording that it plays with what is loaded. None for a text
-/// over the limit, which is not checked.
+/// Each word of the title of a map or of a `campaign.txt`, with its line and
+/// the recording that it plays with what is loaded. None for a text over the
+/// limit, which is not checked.
 type TitleWords = Vec<(usize, String, Option<Kept>)>;
 
 fn title_words(res: &Resources, text: &str) -> TitleWords {
     if text.len() > MAX_TEXT_BYTES {
         return Vec::new();
     }
-    let lines: Vec<&str> = text.split('\n').collect();
+    // The last `title` line counts, and it can go on in the lines below.
+    let lines: Vec<(usize, String)> = code_lines(text).collect();
+    let says_title = |line: &str| line.split_whitespace().next() == Some("title");
+    let title = lines.iter().rposition(|(_, line)| says_title(line));
     let is_title = |line: usize| {
-        let line = lines.get(line.saturating_sub(1));
-        line.and_then(|l| l.split_whitespace().next()) == Some("title")
+        let above = lines.partition_point(|(start, _)| *start <= line);
+        title.is_some() && above.checked_sub(1) == title
     };
     let words = soundrts_import::words_a_map_says(text).into_iter();
     words
@@ -398,7 +434,7 @@ fn title_words(res: &Resources, text: &str) -> TitleWords {
 /// Each of the `words` that plays another recording now that the package of
 /// the title is loaded than it did in the menus. They say a title in the
 /// words of its package, but cannot play its recordings.
-fn recordings_in_the_title(res: &Resources, file: &str, words: &TitleWords) -> Vec<String> {
+fn recordings_in_the_title(res: &Resources, file: &str, words: &TitleWords) -> Vec<Problem> {
     let sounds = res.sounds();
     let of_the_package = words.iter().filter(|(_, word, in_the_menus)| {
         let recording = sounds.recording(word);
@@ -406,71 +442,17 @@ fn recordings_in_the_title(res: &Resources, file: &str, words: &TitleWords) -> V
     });
     of_the_package
         .map(|(line, word, _)| {
-            format!(
-                "{file}, line {line}: the menu cannot play {word}: a recording of the package, or \
-                 of a mod that it needs, is not loaded there, so write the title in words"
-            )
+            let what = format!(
+                "the menu cannot play {word}: a recording of the package, or of a mod that it \
+                 needs, is not loaded there, so write the title in words"
+            );
+            Problem::new(FileLine::new(file, *line), what)
         })
         .collect()
 }
 
-/// Every mistake in a file of a campaign that holds only lines of
-/// `keywords`, after the first `skip` lines.
-fn mistakes_of_story(
-    res: &Resources,
-    file: &str,
-    text: &str,
-    keywords: &[&str],
-    skip: usize,
-) -> Vec<String> {
-    if text.len() > MAX_TEXT_BYTES {
-        return vec![format!(
-            "{file}: more than {MAX_TEXT_BYTES} bytes, so not checked"
-        )];
-    }
-    let mut found = mistakes_of_lines(res, text, keywords, "the game");
-    for (number, line) in (1_usize..).zip(text.split('\n')).skip(skip) {
-        let first = line.split_whitespace().next();
-        if first.is_some_and(|w| !w.starts_with(';') && !keywords.contains(&w)) {
-            let known = keywords.join(" or ");
-            found.push((
-                number,
-                format!("the game passes over it: it does not start with {known}"),
-            ));
-        }
-    }
-    found.sort_by_key(|(line, _)| *line);
-    let found = found.into_iter();
-    found
-        .map(|(line, e)| format!("{file}, line {line}: {e}"))
-        .collect()
-}
-
-/// Each line of `keywords` that `reader` passes over, and each word that
-/// names nothing in the others, with its line.
-fn mistakes_of_lines(
-    res: &Resources,
-    text: &str,
-    keywords: &[&str],
-    reader: &str,
-) -> Vec<(usize, String)> {
-    let passed_over = lines_passed_over(text, keywords);
-    let mut found: Vec<(usize, String)> = res.words_that_name_nothing(text);
-    // Such a word is why the line is passed over.
-    found.retain(|(line, what)| {
-        !(what.ends_with("is not a name or a count") && passed_over.iter().any(|(l, _)| l == line))
-    });
-    let passed_over = passed_over.into_iter();
-    found.extend(passed_over.map(|(line, why)| {
-        let what = format!("{reader} passes over the whole line, because {why}");
-        (line, what)
-    }));
-    found.sort_by_key(|(line, _)| *line);
-    found
-}
-
 /// Each recording in the folders of `package` that cannot be played.
-fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<String> {
+fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<Problem> {
     let languages = res.available_languages();
     let of_languages = languages
         .iter()
@@ -498,7 +480,8 @@ fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<String> {
                 let read = bytes.and_then(|b| SoundBuffer::decode(b, name, &package.name, 1.0));
                 read.err().map(|e| format!("it cannot be played: {e}"))
             };
-            mistakes.extend(wrong.map(|w| format!("{}/{path}: {w}", package.name)));
+            let at = FileLine::whole(format!("{}/{path}", package.name));
+            mistakes.extend(wrong.map(|w| Problem::new(at, w)));
         }
     }
     // Only its words are in another language.
@@ -506,10 +489,10 @@ fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<String> {
         for help in ["ui/game_help.txt", "ui/menu_help.txt"] {
             let path = format!("{}/{help}", language_folder(language));
             if package.isfile(&path) {
-                mistakes.push(format!(
-                    "{}/{path}: the game never reads it: the help is {help}, in every language",
-                    package.name
-                ));
+                let at = FileLine::whole(format!("{}/{path}", package.name));
+                let what =
+                    format!("the game never reads it: the help is {help}, in every language");
+                mistakes.push(Problem::new(at, what));
             }
         }
     }
@@ -521,59 +504,56 @@ fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<String> {
 /// have a mistake, it goes to `not_built`.
 fn mistakes_of_map(
     res: &mut Resources,
-    log: &Log,
     map: &Map,
-    is_a_mission: bool,
+    known: &mut Known,
     not_built: &mut Vec<String>,
-) -> Vec<String> {
+) -> Vec<Problem> {
     let name = &map.name;
     // A mission is called by its number in the campaign.
     let mut map = map.clone();
     map.resources = map.resources.map(|r| r.with_name(name));
-    let is_read = map.definition.len() <= MAX_TEXT_BYTES;
     let in_the_menus = title_words(res, &map.definition);
     res.set_map(Some(&map));
-    log.take_kept();
     let file = format!("map {name}");
     let mut mistakes = recordings_in_the_title(res, &file, &in_the_menus);
     // A longer text is refused as it is built.
-    if is_read {
-        // The counts of players of a mission are not used.
-        let keywords: &[&str] = match is_a_mission {
-            true => &["title"],
-            false => &["title", "nb_players_min", "nb_players_max"],
-        };
-        let found = mistakes_of_lines(res, &map.definition, keywords, "the menu").into_iter();
-        mistakes.extend(found.map(|(line, e)| format!("map {name}, line {line}: {e}")));
+    if map.definition.len() <= MAX_TEXT_BYTES {
+        let mut replaced = FileProblems::of(&file);
+        for (line, what) in MapHeader::read(&map.definition).1 {
+            replaced.add(line, what);
+        }
+        mistakes.extend(replaced.list());
+        mistakes.extend(res.words_that_name_nothing(&file, &map.definition));
     }
     if let Some(package) = &map.resources {
         // A game calls every map `map`, so that players of a game have the
         // same rules.
-        let of_the_map = |m: String| match m.strip_prefix("map/") {
-            Some(rest) => format!("{name}/{rest}"),
-            None => m,
-        };
-        mistakes.extend(mistakes_of_layers(res, log).into_iter().map(of_the_map));
+        for mut mistake in mistakes_of_layers(res, known) {
+            if let Some(rest) = mistake.at.file.strip_prefix("map/") {
+                mistake.at.file = format!("{name}/{rest}");
+            }
+            mistakes.push(mistake);
+        }
+        known.forget_the_map();
         mistakes.extend(mistakes_of_recordings(res, package));
     }
     match Rules::load(&[res.rules_text()]) {
         Ok(rules) => {
             let ai = AiScripts::load(&[res.ai_text()]);
             let (ways, count) = random_ways(&map.definition, MOST_WAYS);
+            let of_the_map = |what: String| Problem::new(FileLine::whole(&file), what);
             for way in &ways {
-                let wrong = build(&rules, &ai, way).into_iter();
-                mistakes.extend(wrong.map(|w| format!("map {name}: {w}")));
+                mistakes.extend(build(&rules, &ai, way).into_iter().map(of_the_map));
             }
             if count > MOST_WAYS {
-                mistakes.push(format!(
-                    "map {name}: of its {count} random choices, only {MOST_WAYS} were checked"
-                ));
+                mistakes.push(of_the_map(format!(
+                    "of its {count} random choices, only {MOST_WAYS} were checked"
+                )));
             }
         }
         Err(_) => not_built.push(name.clone()),
     }
     res.set_map(None);
-    log.take_kept();
     mistakes
 }
 
@@ -593,7 +573,7 @@ fn build(rules: &Rules, ai: &AiScripts, map: &str) -> Vec<String> {
     });
     let mut wrong: Vec<String> = refused.into_iter().collect();
     // A server refuses such a map, and so does a game with nobody in it.
-    if wrong.is_empty() && world.map.nb_players_min < 1 {
+    if wrong.is_empty() && world.map.header.nb_players_min < 1 {
         wrong.push("nb_players_min is less than 1".to_owned());
     }
     wrong.extend(world.drain_warnings());

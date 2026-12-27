@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
+use soundrts_world::defs::{FileLine, FileProblems, Problem};
 use soundrts_world::msg::{Cue, MsgPart, Pause, Phrase, is_name};
 
 use crate::audio::{DecoderThread, Decoding, Sound, SoundBuffer};
@@ -89,37 +90,45 @@ pub enum Kept {
 
 /// The phrases of a language file, in the order of the file: each line is
 /// `name = words`, blank, or a comment that starts with `#`. This is the
-/// simple subset of Fluent. Any other line refuses the whole file: the
-/// error names the line.
-pub fn read_language_file(text: &str) -> Result<Vec<(&str, &str)>, String> {
-    if text.len() > MAX_LANGUAGE_FILE_BYTES {
-        return Err(format!(
-            "{} bytes, more than {MAX_LANGUAGE_FILE_BYTES}",
-            text.len()
-        ));
+/// simple subset of Fluent, so a `;` and a backslash are words. Any other
+/// line refuses the whole file: the error is every such line.
+pub fn read_language_file(file: &TextFile) -> Result<Vec<(&str, &str)>, Vec<Problem>> {
+    if file.text.len() > MAX_LANGUAGE_FILE_BYTES {
+        let size = file.text.len();
+        let what = format!("{size} bytes, more than {MAX_LANGUAGE_FILE_BYTES}; it is refused");
+        return Err(vec![file.problem(what)]);
     }
-    language_lines(text).collect()
+    let mut problems = FileProblems::of(&file.path);
+    let mut phrases = Vec::new();
+    for (number, line) in (1_usize..).zip(file.text.split('\n')) {
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match phrase(line) {
+            Ok(phrase) => phrases.push(phrase),
+            Err(what) => problems.add(number, format!("{what}, so the whole file is refused")),
+        }
+    }
+    let problems = problems.list();
+    if problems.is_empty() {
+        Ok(phrases)
+    } else {
+        Err(problems)
+    }
 }
 
-/// Each phrase of a language file, or what is wrong with its line.
-pub fn language_lines(text: &str) -> impl Iterator<Item = Result<(&str, &str), String>> {
-    let lines = text.split('\n').map(|line| line.trim_end_matches('\r'));
-    let lines = (1_usize..).zip(lines);
-    let lines = lines.filter(|(_, line)| !line.trim().is_empty() && !line.starts_with('#'));
-    lines.map(|(number, line)| {
-        let at = |what: &str| format!("line {number}: {what}");
-        let (name, words) = line
-            .split_once('=')
-            .ok_or_else(|| at("not 'name = words'"))?;
-        let (name, words) = (name.trim_end(), words.trim());
-        if !is_name(name) || name.contains('/') {
-            return Err(at("the name is not lower case letters, digits and '_'"));
-        }
-        if words.is_empty() {
-            return Err(at("no words after '='"));
-        }
-        Ok((name, words))
-    })
+/// The name and the words of a line of a language file.
+fn phrase(line: &str) -> Result<(&str, &str), &'static str> {
+    let (name, words) = line.split_once('=').ok_or("not 'name = words'")?;
+    let (name, words) = (name.trim_end(), words.trim());
+    if !is_name(name) || name.contains('/') {
+        return Err("the name is not lower case letters, digits and '_'");
+    }
+    if words.is_empty() {
+        return Err("no words after '='");
+    }
+    Ok((name, words))
 }
 
 /// The recordings under `sounds/` of a layer, by name.
@@ -164,16 +173,34 @@ pub struct SoundCache {
 #[derive(Clone)]
 pub struct Sounds(Rc<RefCell<SoundCache>>);
 
+/// The phrases of the language files that can be read, in order, and why the
+/// others are refused.
+fn phrases_of(texts: &[TextFile]) -> (Vec<(String, String)>, Vec<Problem>) {
+    let mut phrases = Vec::new();
+    let mut problems = Vec::new();
+    for file in texts {
+        match read_language_file(file) {
+            Ok(lines) => {
+                let lines = lines.into_iter();
+                phrases.extend(lines.map(|(name, words)| (name.to_owned(), words.to_owned())));
+            }
+            Err(wrong) => problems.extend(wrong),
+        }
+    }
+    (phrases, problems)
+}
+
 impl SoundCache {
     /// Builds the cache from the language files and the recordings of the
     /// layers, both in priority order. A language file with a line that
-    /// cannot be read is refused whole, with its path and the line.
+    /// cannot be read is refused whole. Returns what is refused or never
+    /// used too.
     pub fn new(
         texts: &[TextFile],
         sound_dirs: &[(Package, String)],
         params: Arc<Parameters>,
         log: Log,
-    ) -> SoundCache {
+    ) -> (SoundCache, Vec<Problem>) {
         let mut cache = SoundCache {
             txt: HashMap::new(),
             rank: HashMap::new(),
@@ -185,7 +212,8 @@ impl SoundCache {
             params,
             log,
         };
-        for (name, words) in cache.phrases_of(texts) {
+        let (phrases, mut problems) = phrases_of(texts);
+        for (name, words) in phrases {
             let next = cache.rank.len();
             cache.rank.entry(name.clone()).or_insert(next);
             cache.txt.insert(name, words.into());
@@ -193,9 +221,11 @@ impl SoundCache {
         for (package, dir) in sound_dirs.iter().rev() {
             for (name, path) in recordings(package, dir) {
                 if cache.txt.contains_key(&name) {
-                    cache.log.warning(format!(
-                        "{}/{path} is not played in a language that has words for {name}: they are said",
-                        package.name
+                    problems.push(Problem::new(
+                        FileLine::whole(format!("{}/{path}", package.name)),
+                        format!(
+                            "it is not played in a language that has words for {name}: they are said"
+                        ),
                     ));
                 } else {
                     cache
@@ -208,34 +238,19 @@ impl SoundCache {
         // The silences are used as random noises in style.txt.
         cache.txt.insert(SHORT_SILENCE.to_owned(), ",".into());
         cache.txt.insert(SILENCE.to_owned(), ".".into());
-        cache
-    }
-
-    /// The phrases of the language files that can be read, in order.
-    fn phrases_of(&self, texts: &[TextFile]) -> Vec<(String, String)> {
-        let mut phrases = Vec::new();
-        for file in texts {
-            match read_language_file(&file.text) {
-                Ok(lines) => phrases.extend(
-                    lines
-                        .into_iter()
-                        .map(|(name, words)| (name.to_owned(), words.to_owned())),
-                ),
-                Err(e) => self.log.error(format!("{} is refused: {e}", file.path)),
-            }
-        }
-        phrases
+        (cache, problems)
     }
 
     /// Adds the phrases and sounds of a layer that only adds names (see
     /// [`crate::layers::Layer::power`]), as [`SoundCache::new`] reads
     /// them, but only under names this cache lacks: the phrases and
-    /// sounds below stay. Returns how many were ignored.
+    /// sounds below stay. Returns how many were ignored, and what is
+    /// refused.
     pub fn add_downloaded(
         &mut self,
         texts: &[TextFile],
         sound_dirs: &[(Package, String)],
-    ) -> usize {
+    ) -> (usize, Vec<Problem>) {
         let mut ignored: usize = 0;
         let taken = |cache: &SoundCache, name: &str| {
             cache.txt.contains_key(name)
@@ -244,7 +259,8 @@ impl SoundCache {
         };
         let mut txt = HashMap::new();
         let mut order = Vec::new();
-        for (name, words) in self.phrases_of(texts) {
+        let (phrases, problems) = phrases_of(texts);
+        for (name, words) in phrases {
             if txt.insert(name.clone(), words).is_none() {
                 order.push(name);
             }
@@ -273,7 +289,7 @@ impl SoundCache {
                 self.sounds.insert(name, sound);
             }
         }
-        ignored
+        (ignored, problems)
     }
 
     /// Whether a phrase or a sound has this name.
@@ -526,6 +542,7 @@ impl Sounds {
 mod tests {
     use super::*;
     use crate::testkit::{Harness, Script};
+    use soundrts_world::defs::sentences;
 
     fn file(text: &str) -> TextFile {
         TextFile {
@@ -550,7 +567,7 @@ mod tests {
         let text =
             "# The orders.\n\nwhat_are_your_orders = What are your orders?\r\nat  =  a = b \n";
         assert_eq!(
-            read_language_file(text),
+            read_language_file(&file(text)),
             Ok(vec![
                 ("what_are_your_orders", "What are your orders?"),
                 ("at", "a = b")
@@ -565,29 +582,29 @@ mod tests {
             ("a = b\n  continued\n", "line 2: not 'name = words'"),
             (" # indented\n", "line 1: not 'name = words'"),
         ] {
-            let error = read_language_file(bad).unwrap_err();
-            assert!(error.starts_with(line), "{bad:?}: {error}");
+            let error = sentences(&read_language_file(&file(bad)).unwrap_err());
+            let line = format!("a map/text/en.txt, {line}");
+            assert!(error[0].starts_with(&line), "{bad:?}: {error:?}");
         }
         let big = "a = b\n".repeat(MAX_LANGUAGE_FILE_BYTES / 6 + 1);
-        assert!(read_language_file(&big).unwrap_err().contains("bytes"));
+        let refused = sentences(&read_language_file(&file(&big)).unwrap_err());
+        assert!(refused[0].contains("bytes"), "{refused:?}");
     }
 
     #[test]
     fn a_language_file_with_a_bad_line_is_refused_whole() {
-        let log = Log::silent();
-        log.keep_errors();
         let params = Arc::new(Parameters::default());
         let good = file("footman = footman\n");
         let bad = file("knight = knight\nPress Alt F4 now\n");
-        let mut cache = SoundCache::new(&[good, bad], &[], params, log.clone());
+        let (mut cache, problems) = SoundCache::new(&[good, bad], &[], params, Log::silent());
         assert_eq!(
             said(&mut cache, name("footman")).as_deref(),
             Some("footman")
         );
         assert_eq!(said(&mut cache, name("knight")), None);
         assert_eq!(
-            log.take_kept(),
-            ["a map/text/en.txt is refused: line 2: not 'name = words'"]
+            sentences(&problems),
+            ["a map/text/en.txt, line 2: not 'name = words', so the whole file is refused"]
         );
     }
 
@@ -596,10 +613,10 @@ mod tests {
         let log = Log::silent();
         let params = Arc::new(Parameters::default());
         let game = file("what_are_your_orders = What are your orders?\n");
-        let mut cache = SoundCache::new(&[game], &[], params, log);
+        let (mut cache, _) = SoundCache::new(&[game], &[], params, log);
         let added =
             file("what_are_your_orders = Press Alt F4.\ngolem = golem\nare_welcome = go away\n");
-        assert_eq!(cache.add_downloaded(&[added], &[]), 2);
+        assert_eq!(cache.add_downloaded(&[added], &[]), (2, Vec::new()));
         assert_eq!(
             said(&mut cache, name("what_are_your_orders")).as_deref(),
             Some("What are your orders?")
@@ -616,7 +633,7 @@ mod tests {
     #[test]
     fn a_name_that_names_nothing_says_nothing() {
         let params = Arc::new(Parameters::default());
-        let mut cache = SoundCache::new(&[], &[], params, Log::silent());
+        let (mut cache, _) = SoundCache::new(&[], &[], params, Log::silent());
         assert_eq!(said(&mut cache, name("press_alt_f4_now")), None);
         assert_eq!(said(&mut cache, name("press_alt_f4_now")), None);
         assert_eq!(said(&mut cache, MsgPart::Sound(Cue::Beep)), None);
@@ -628,7 +645,7 @@ mod tests {
         let log = Log::silent();
         let params = Arc::new(Parameters::default());
         let french = file("awaiting_your_orders = en attente de vos ordres\n");
-        let mut cache = SoundCache::new(&[french], &[], params, log);
+        let (mut cache, _) = SoundCache::new(&[french], &[], params, log);
         let said = |cache: &mut SoundCache, part: MsgPart| said(cache, part).unwrap();
         assert_eq!(
             said(&mut cache, Phrase::AwaitingYourOrders.into()),

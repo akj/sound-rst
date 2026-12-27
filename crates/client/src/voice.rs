@@ -235,7 +235,7 @@ impl VoiceChannel {
                 },
             })
             .collect();
-        texts.join(" ")
+        texts.join(" ").replace('\0', " ")
     }
 
     /// Whether a message has recorded sounds that can be played.
@@ -1058,7 +1058,7 @@ impl Voice {
             .reviewed
             .as_ref()
             .or(self.said_last.as_ref())
-            .map(|m| self.channel.words(m).replace('\0', " "))
+            .map(|m| self.channel.words(m))
             .filter(|w| !w.is_empty());
         let answer = match copied {
             Some(_) => msg(Phrase::Copied),

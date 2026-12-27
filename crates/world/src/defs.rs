@@ -1,6 +1,8 @@
-//! The text conventions shared by the definition files: `rules.txt`,
-//! `ai.txt`, `style.txt` and the maps, and the limits on the size of the
-//! rules, scripts and maps, which may come from a server.
+//! The text conventions shared by the files that a person writes line by
+//! line: `rules.txt`, `ai.txt`, `style.txt`, the key bindings, the help, the
+//! maps and the files of a campaign; what is wrong with a line of any file
+//! ([`Problem`]); and the limits on the size of the rules, scripts and maps,
+//! which may come from a server.
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -8,6 +10,11 @@
     clippy::string_slice,
     clippy::arithmetic_side_effects
 )]
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 /// The largest rules, scripts or map text, all layers together, in bytes.
 /// The original's largest is a map of 15 KB.
@@ -26,6 +33,217 @@ pub const MAX_LINE_BYTES: usize = 4096;
 /// original's largest is `inf`, read as 2147483000. The simulation adds and
 /// multiplies these numbers in 64 bits, which hold the product of any two.
 pub const MAX_NUMBER: i64 = i32::MAX as i64;
+
+/// Where something is in the files: a line, or a file as a whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FileLine {
+    /// The file's name, with its layer: `orc/rules.txt`. Empty if it has
+    /// none.
+    pub file: String,
+    /// The line, counted from 1. None for the file as a whole.
+    pub line: Option<usize>,
+}
+
+impl FileLine {
+    pub fn new(file: impl Into<String>, line: usize) -> FileLine {
+        FileLine {
+            file: file.into(),
+            line: Some(line),
+        }
+    }
+
+    /// The file as a whole.
+    pub fn whole(file: impl Into<String>) -> FileLine {
+        FileLine {
+            file: file.into(),
+            line: None,
+        }
+    }
+}
+
+/// `orc/rules.txt, line 3`, or without the part that is not there.
+impl fmt::Display for FileLine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.file.as_str(), self.line) {
+            ("", Some(line)) => write!(f, "line {line}"),
+            (file, Some(line)) => write!(f, "{file}, line {line}"),
+            (file, None) => f.write_str(file),
+        }
+    }
+}
+
+/// What is wrong with a file that a person wrote. A reader of a file gives
+/// what it read and its problems, and its caller refuses the file, logs the
+/// problems or prints them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Problem {
+    pub at: FileLine,
+    pub what: What,
+}
+
+/// What a [`Problem`] is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum What {
+    Mistake(String),
+    /// So many more mistakes of the file, which are not told.
+    More(usize),
+}
+
+/// The most characters of what is wrong: it can quote a name or a line, and
+/// one of these can fill its file.
+const MAX_PROBLEM_CHARS: usize = 1000;
+
+impl Problem {
+    pub fn new(at: FileLine, what: impl Into<String>) -> Problem {
+        let mut what = what.into();
+        if let Some((end, _)) = what.char_indices().nth(MAX_PROBLEM_CHARS) {
+            what.truncate(end);
+            what.shrink_to_fit();
+        }
+        let what = What::Mistake(what);
+        Problem { at, what }
+    }
+
+    /// How many mistakes it tells of.
+    pub fn count(&self) -> usize {
+        match self.what {
+            What::Mistake(_) => 1,
+            What::More(n) => n,
+        }
+    }
+}
+
+/// `orc/rules.txt, line 3: what is wrong`.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.at != FileLine::default() {
+            write!(f, "{}: ", self.at)?;
+        }
+        match &self.what {
+            What::Mistake(what) => f.write_str(what),
+            What::More(1) => f.write_str("1 more mistake"),
+            What::More(n) => write!(f, "{n} more mistakes"),
+        }
+    }
+}
+
+/// The start of a text that comes before what is wrong in a problem: a name
+/// or a line can fill its file, and what is wrong has to stay.
+pub fn start_of(text: &str, chars: usize) -> Cow<'_, str> {
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => format!("{}...", text.get(..end).unwrap_or_default()).into(),
+        None => text.into(),
+    }
+}
+
+/// The problems of each file together, each once: those of its lines from
+/// top to bottom, then those of the file as a whole, [`MAX_PROBLEMS`] of
+/// each at most, then how many more there are. The files stay in the order
+/// in which they come.
+pub fn by_file(problems: Vec<Problem>) -> Vec<Problem> {
+    #[derive(Default)]
+    struct OfAFile {
+        lines: BTreeMap<usize, Vec<Problem>>,
+        whole: Vec<Problem>,
+        more: usize,
+    }
+    let mut seen = HashSet::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut files: BTreeMap<String, OfAFile> = BTreeMap::new();
+    for problem in problems {
+        let name = &problem.at.file;
+        if !files.contains_key(name) {
+            names.push(name.clone());
+        }
+        let file = files.entry(name.clone()).or_default();
+        match (&problem.what, problem.at.line) {
+            (What::More(n), _) => {
+                file.more = file.more.saturating_add(*n);
+            }
+            (What::Mistake(_), _) if !seen.insert(problem.clone()) => {}
+            (What::Mistake(_), Some(line)) => file.lines.entry(line).or_default().push(problem),
+            (What::Mistake(_), None) => file.whole.push(problem),
+        }
+    }
+    let mut all = Vec::new();
+    for name in names {
+        let file = files.remove(&name).unwrap_or_default();
+        let mut lines = file.lines.into_values().flatten();
+        all.extend(lines.by_ref().take(MAX_PROBLEMS));
+        let mut whole = file.whole.into_iter();
+        all.extend(whole.by_ref().take(MAX_PROBLEMS));
+        let more = file.more.saturating_add(lines.count());
+        let more = more.saturating_add(whole.count());
+        if more > 0 {
+            all.push(Problem {
+                at: FileLine::whole(name),
+                what: What::More(more),
+            });
+        }
+    }
+    all
+}
+
+/// The most problems that a reader gives of one file. A file can have a bad
+/// line for each two of its bytes.
+pub const MAX_PROBLEMS: usize = 100;
+
+/// The problems of one file, as its reader finds them.
+pub struct FileProblems<'a> {
+    file: &'a str,
+    problems: Vec<Problem>,
+    /// A hash of each problem, so that it counts once.
+    seen: HashSet<u64>,
+    more: usize,
+}
+
+/// The most problems of a file that are compared with the others. Past
+/// them, each counts.
+const MAX_SEEN: usize = 100_000;
+
+impl<'a> FileProblems<'a> {
+    pub fn of(file: &'a str) -> FileProblems<'a> {
+        FileProblems {
+            file,
+            problems: Vec::new(),
+            seen: HashSet::new(),
+            more: 0,
+        }
+    }
+
+    /// Adds a problem of a line, once.
+    pub fn add(&mut self, line: usize, what: String) {
+        if self.seen.len() < MAX_SEEN {
+            let mut hash = DefaultHasher::new();
+            (line, &what).hash(&mut hash);
+            if !self.seen.insert(hash.finish()) {
+                return;
+            }
+        }
+        if self.problems.len() < MAX_PROBLEMS {
+            let at = FileLine::new(self.file, line);
+            self.problems.push(Problem::new(at, what));
+        } else {
+            self.more = self.more.saturating_add(1);
+        }
+    }
+
+    /// The first [`MAX_PROBLEMS`], then how many more there are.
+    pub fn list(mut self) -> Vec<Problem> {
+        if self.more > 0 {
+            self.problems.push(Problem {
+                at: FileLine::whole(self.file),
+                what: What::More(self.more),
+            });
+        }
+        self.problems
+    }
+}
+
+/// Each problem as a sentence.
+pub fn sentences(problems: &[Problem]) -> Vec<String> {
+    problems.iter().map(Problem::to_string).collect()
+}
 
 /// The start of a comment line that names the file of the lines after it,
 /// up to the next such line. Whoever joins the files of several layers into
@@ -146,14 +364,12 @@ impl Source {
         self.files.partition_point(|f| f.above < line)
     }
 
-    /// Where line `line` is, counted from 1: `orc/rules.txt, line 3`, or
-    /// `line 3` if its file has no name.
-    pub fn place(&self, line: usize) -> String {
+    /// Where line `line` is in its file, counted from 1.
+    pub fn place(&self, line: usize) -> FileLine {
         let file = self.file_of(line).checked_sub(1);
         match file.and_then(|i| self.files.get(i)) {
-            Some(f) if f.name.is_empty() => format!("line {}", line.saturating_sub(f.above)),
-            Some(f) => format!("{}, line {}", f.name, line.saturating_sub(f.above)),
-            None => format!("line {line}"),
+            Some(f) => FileLine::new(f.name.as_str(), line.saturating_sub(f.above)),
+            None => FileLine::new("", line),
         }
     }
 }
@@ -199,9 +415,9 @@ pub fn preprocess_within_limits(s: &str) -> Result<String, String> {
 ///
 /// Expects `\n` line ends. Whoever reads the file converts them first.
 pub fn preprocess(s: &str) -> String {
-    let (lines, (_, last)) = kept_lines(s);
+    let (lines, last) = kept_lines(s);
     let mut out = String::with_capacity(s.len());
-    for (_, line) in lines {
+    for line in lines {
         match joined(line) {
             Some(joined) => {
                 out.push_str(joined);
@@ -217,37 +433,110 @@ pub fn preprocess(s: &str) -> String {
     out
 }
 
-/// For each line of [`preprocess`] of `s`, the number of the line of `s`
-/// it starts on, counted from 1.
-pub fn source_lines(s: &str) -> Vec<usize> {
-    let (lines, (last_number, _)) = kept_lines(s);
-    let mut numbers = Vec::new();
-    let mut start = None;
-    for (n, line) in lines {
-        let first = *start.get_or_insert(n);
-        if joined(line).is_none() {
-            numbers.push(first);
-            start = None;
+/// The lines of a text without comments, joined where a backslash ends them
+/// (see [`preprocess`]), each with the number of the line it starts on,
+/// counted from 1. No line is blank. The text is read as the lines are
+/// taken.
+pub fn code_lines(text: &str) -> impl Iterator<Item = (usize, String)> {
+    let mut rest = (1_usize..).zip(text.split('\n')).peekable();
+    std::iter::from_fn(move || {
+        let mut start = None;
+        let mut whole = String::new();
+        while let Some((number, line)) = rest.next() {
+            let code = line.split_once(';').map_or(line, |(code, _)| code);
+            if is_blank(code) {
+                continue;
+            }
+            start.get_or_insert(number);
+            // The last line has none to join, and keeps its backslash.
+            if let Some(joined) = joined(code).filter(|_| rest.peek().is_some()) {
+                whole.push_str(joined);
+                whole.push(' ');
+                continue;
+            }
+            whole.push_str(code);
+            if !whole.trim().is_empty() {
+                break;
+            }
+            (start, whole) = (None, String::new());
         }
-    }
-    numbers.push(start.unwrap_or(last_number));
-    numbers
+        let start = start.filter(|_| !whole.trim().is_empty())?;
+        Some((start, whole))
+    })
 }
 
-/// The lines of `s` without their comments, each with its number from 1,
-/// without the blank ones; and apart, the last piece of the text, which has
-/// no line end. A blank line goes together with its line end, so the last
-/// piece stays.
-fn kept_lines(s: &str) -> (Vec<(usize, &str)>, (usize, &str)) {
-    let mut lines: Vec<(usize, &str)> = s
+/// [`code_lines`], for a text that must stay within the limits of
+/// [`preprocess_within_limits`].
+pub fn code_lines_within_limits(
+    text: &str,
+) -> Result<impl Iterator<Item = (usize, String)>, String> {
+    preprocess_within_limits(text)?;
+    Ok(code_lines(text))
+}
+
+/// The lines of a text that start with a keyword, by keyword.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct KeywordLines {
+    /// The number of the last line of each keyword, and what is after it.
+    pub last: BTreeMap<&'static str, (usize, String)>,
+    /// Each line of a keyword that a later line replaces.
+    pub replaced: Vec<(usize, String)>,
+    /// Each line that starts with another word.
+    pub others: Vec<usize>,
+}
+
+/// The lines of `keywords` in a text. A text of more than
+/// [`MAX_TEXT_BYTES`] has none, and is the error.
+///
+/// Of the choices of a `#random_choice` of a map, only one is in a game, so
+/// `replaced` leaves out their lines, though the last line still counts.
+pub fn keyword_lines(text: &str, keywords: &[&'static str]) -> Result<KeywordLines, String> {
+    check_size(text.len())?;
+    let mut lines = KeywordLines::default();
+    let mut in_a_choice = false;
+    let mut always: BTreeMap<&str, usize> = BTreeMap::new();
+    for (number, line) in code_lines(text) {
+        let line = line.trim();
+        match line {
+            "#random_choice" => in_a_choice = true,
+            "#end_random_choice" => in_a_choice = false,
+            _ => {}
+        }
+        let (first, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let Some(&keyword) = keywords.iter().find(|k| **k == first) else {
+            lines.others.push(number);
+            continue;
+        };
+        let value = value.trim_start().to_owned();
+        lines.last.insert(keyword, (number, value));
+        if in_a_choice {
+            continue;
+        }
+        if let Some(earlier) = always.insert(keyword, number) {
+            let what = format!("the {keyword} line below, line {number}, replaces it");
+            lines.replaced.push((earlier, what));
+        }
+    }
+    // Told from top to bottom.
+    lines.replaced.sort();
+    Ok(lines)
+}
+
+/// The lines of `s` without their comments and without the blank ones; and
+/// apart, the last piece of the text, which has no line end. A blank line
+/// goes together with its line end, so the last piece stays.
+fn kept_lines(s: &str) -> (Vec<&str>, &str) {
+    let mut lines: Vec<&str> = s
         .split('\n')
         .map(|line| line.split_once(';').map_or(line, |(code, _)| code))
-        .enumerate()
-        .map(|(i, line)| (i.saturating_add(1), line))
         .collect();
-    let last = lines.pop().unwrap_or((1, ""));
-    lines.retain(|(_, line)| !line.chars().all(|c| c == ' ' || c == '\t'));
+    let last = lines.pop().unwrap_or("");
+    lines.retain(|line| !is_blank(line));
     (lines, last)
+}
+
+fn is_blank(line: &str) -> bool {
+    line.chars().all(|c| c == ' ' || c == '\t')
 }
 
 /// A line ending with a backslash, without it: it joins the next one.
@@ -297,11 +586,14 @@ mod tests {
 
     #[test]
     fn each_line_left_knows_the_line_it_starts_on() {
+        let lines = |s: &str| -> Vec<(usize, String)> { super::code_lines(s).collect() };
         let s = "a\n; comment\n\nb \\\n; between\nc\nd";
         assert_eq!(preprocess(s), "a\nb  c\nd");
-        assert_eq!(super::source_lines(s), [1, 4, 7]);
-        assert_eq!(super::source_lines("a\n"), [1, 2]);
-        assert_eq!(super::source_lines("a\\\n"), [1]);
+        let line = |n: usize, s: &str| (n, s.to_owned());
+        assert_eq!(lines(s), [line(1, "a"), line(4, "b  c"), line(7, "d")]);
+        assert_eq!(lines("a\n"), [line(1, "a")]);
+        assert_eq!(lines("\\\n\na\\\n"), [line(1, " a ")]);
+        assert_eq!(lines(" \\\n;a\n"), []);
     }
 
     #[test]
@@ -311,10 +603,10 @@ mod tests {
         assert_eq!(orc, "; file: orc/rules.txt\ndef a\nclass soldier\n");
         let text = format!("def z\n{orc}{}", with_file_name("jl4/rules.txt", "def b\n"));
         let source = Source::new(&[text]);
-        assert_eq!(source.place(1), "line 1");
-        assert_eq!(source.place(3), "orc/rules.txt, line 1");
-        assert_eq!(source.place(4), "orc/rules.txt, line 2");
-        assert_eq!(source.place(6), "jl4/rules.txt, line 1");
+        assert_eq!(source.place(1).to_string(), "line 1");
+        assert_eq!(source.place(3).to_string(), "orc/rules.txt, line 1");
+        assert_eq!(source.place(4).to_string(), "orc/rules.txt, line 2");
+        assert_eq!(source.place(6).to_string(), "jl4/rules.txt, line 1");
         // A name cannot end its line, and the text stays a comment.
         assert_eq!(
             with_file_name("a\ndef evil ; x", ""),

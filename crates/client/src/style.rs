@@ -16,14 +16,16 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
-use soundrts_world::defs::{preprocess, source_lines};
+use soundrts_world::defs::{
+    FileLine, FileProblems, MAX_PROBLEMS, Problem, What, code_lines, start_of,
+};
 use soundrts_world::events::Reason;
 use soundrts_world::msg::{Msg, MsgPart, is_name};
+use soundrts_world::nofloat::py_float;
 
-use crate::log::Log;
 use crate::package::TextFile;
 
 /// The largest style text of one layer, in bytes; a larger one is ignored
@@ -49,10 +51,6 @@ pub const MAX_STYLE_DEPTH: usize = 16;
 /// this bounds the memory a style takes. The original's style, with every
 /// mod, comes to 235 KB.
 pub const MAX_STYLE_SIZE: usize = 16 * 1024 * 1024;
-
-/// The most lines of one style text that are reported as refused. The rest
-/// are refused without a line in the log.
-const MAX_REPORTS: usize = 100;
 
 /// What an attribute says: the phrases and sounds it names, and counts. A
 /// `$1` is kept as written: the place of a title's argument.
@@ -168,36 +166,29 @@ pub fn parse_noise(words: &[String]) -> Result<Noise, String> {
 }
 
 /// Where an attribute is being read, and what its words may name.
-struct Reader<'a> {
-    file: &'a str,
+struct Reader<'a, 'f> {
     line: usize,
     object: &'a str,
     attr: &'a str,
     exists: &'a dyn Fn(&str) -> bool,
-    log: &'a Log,
-    reports: &'a mut usize,
+    problems: &'a mut FileProblems<'f>,
 }
 
-impl Reader<'_> {
+impl Reader<'_, '_> {
     /// Reports a word or an attribute that is refused, with its file and
     /// its line.
-    fn refuse(&mut self, what: &str) {
-        *self.reports = self.reports.saturating_add(1);
-        if *self.reports <= MAX_REPORTS {
-            self.log.error(format!(
-                "{} line {}: {}.{}: {what}",
-                self.file, self.line, self.object, self.attr
-            ));
-        }
+    fn refuse(&mut self, what: impl std::fmt::Display) {
+        let what = format!("{}.{}: {what}", self.object, self.attr);
+        self.problems.add(self.line, what);
     }
 
     /// Whether `word` is a name that exists. If not, it is refused.
     fn names(&mut self, word: &str) -> bool {
         if !is_name(word) {
-            self.refuse(&format!("{word} is not a name"));
+            self.refuse(format!("{word} is not a name"));
             false
         } else if !(self.exists)(word) {
-            self.refuse(&format!("{word} names no phrase and no sound"));
+            self.refuse(format!("{word} names no phrase and no sound"));
             false
         } else {
             true
@@ -218,7 +209,7 @@ impl Reader<'_> {
                     }
                 }
                 Some(part) => said.push(part),
-                None => self.refuse(&format!("{word} is not a name or a count")),
+                None => self.refuse(format!("{word} is not a name or a count")),
             }
         }
         said
@@ -258,7 +249,10 @@ impl Reader<'_> {
             },
             Ok(noise) => noise,
             Err(e) => {
-                self.refuse(&format!("problem with noise: {} ({e})", words.join(" ")));
+                self.refuse(format!(
+                    "problem with noise: {} ({e})",
+                    start_of(&words.join(" "), 200)
+                ));
                 Noise::Invalid(words.to_vec())
             }
         }
@@ -702,47 +696,140 @@ type Objects = IndexMap<String, TypeStyle>;
 #[derive(Default)]
 pub struct Style {
     dict: Objects,
-    log: Log,
+}
+
+/// The objects of `files`, each file adding to or overriding the previous
+/// ones, with their values read but not yet inherited, and what is refused.
+fn parse(files: &[TextFile], exists: &dyn Fn(&str) -> bool) -> (Objects, Vec<Problem>) {
+    let mut dict = Objects::new();
+    let mut problems = Vec::new();
+    for file in files {
+        if file.text.len() > MAX_STYLE_BYTES {
+            let size = file.text.len();
+            let what = format!("{size} bytes, more than {MAX_STYLE_BYTES}; ignored");
+            problems.push(file.problem(what));
+            continue;
+        }
+        problems.extend(read(&mut dict, file, exists));
+    }
+    for (name, object) in &mut dict {
+        if let Some(parents) = object.is_a.as_mut()
+            && parents.len() > MAX_STYLE_PARENTS
+        {
+            problems.push(of_the_style(format!(
+                "{} has more than {MAX_STYLE_PARENTS} parents; the others are ignored",
+                start_of(name, 100)
+            )));
+            parents.truncate(MAX_STYLE_PARENTS);
+        }
+    }
+    (dict, problems)
+}
+
+/// Reads the lines of a file into `dict`.
+fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> Vec<Problem> {
+    let mut problems = FileProblems::of(&file.path);
+    // The object that the lines are of, by its place: its name can fill the
+    // file, and is looked up once.
+    let mut current: Option<usize> = None;
+    let mut name = "(the name is missing)".to_owned();
+    // After an object refused for the limit, its lines are ignored without
+    // a problem each.
+    let mut refused = false;
+    for (line, text) in code_lines(&file.text) {
+        let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        let Some((first, rest)) = words.split_first() else {
+            continue;
+        };
+        let mut r = Reader {
+            line,
+            object: &name,
+            attr: &start_of(first, 100),
+            exists,
+            problems: &mut problems,
+        };
+        match first.as_str() {
+            "clear" => {
+                dict.clear();
+                current = None;
+            }
+            "def" => match rest.first() {
+                Some(n) if dict.contains_key(n) || dict.len() < MAX_STYLE_OBJECTS => {
+                    name = start_of(n, 100).into_owned();
+                    refused = false;
+                    let entry = dict.entry(n.clone());
+                    current = Some(entry.index());
+                    entry.or_default();
+                }
+                Some(n) => {
+                    let n = start_of(n, 100);
+                    let what = format!("more than {MAX_STYLE_OBJECTS} objects; {n} ignored");
+                    problems.add(line, what);
+                    refused = true;
+                }
+                None => r.refuse("a definition without a name"),
+            },
+            _ if refused => {}
+            _ => match current.and_then(|i| dict.get_index_mut(i)) {
+                Some((_, object)) => {
+                    if !object.set(first, rest, &mut r) {
+                        r.refuse("the game has no attribute of this name");
+                    }
+                    if first == "index" && rest.first().is_some_and(|w| py_float(w).is_err()) {
+                        r.refuse("it is not a number");
+                    }
+                }
+                None => r.refuse("an attribute before the first definition"),
+            },
+        }
+    }
+    problems.list()
+}
+
+/// A problem of the style as a whole, once its files are merged.
+fn of_the_style(what: String) -> Problem {
+    Problem::new(FileLine::whole("style"), what)
 }
 
 impl Style {
-    pub fn new(log: Log) -> Style {
-        Style {
-            log,
-            ..Style::default()
-        }
-    }
-
     /// Reads definitions; each file adds to or overrides the previous
     /// ones. `exists` says whether a phrase or a sound has a name: a word
-    /// that names none is refused, with its file and its line.
-    pub fn load(&mut self, files: &[TextFile], exists: &dyn Fn(&str) -> bool) {
-        self.dict = self.parse(files, exists);
-        self.apply_inheritance();
+    /// that names none is refused. Returns what is refused or ignored.
+    pub fn load(&mut self, files: &[TextFile], exists: &dyn Fn(&str) -> bool) -> Vec<Problem> {
+        let (dict, mut problems) = parse(files, exists);
+        self.dict = dict;
+        problems.extend(self.apply_inheritance());
+        problems
     }
 
     /// Adds the style of a layer that only adds names (see
     /// [`crate::layers::Layer::power`]): the attributes this style lacks,
     /// its own, inherited or by level, and nothing else, even through
     /// inheritance. Returns how many attributes were ignored because the
-    /// style has them.
-    pub fn add_downloaded(&mut self, files: &[TextFile], exists: &dyn Fn(&str) -> bool) -> usize {
+    /// style has them, and what is refused or ignored.
+    pub fn add_downloaded(
+        &mut self,
+        files: &[TextFile],
+        exists: &dyn Fn(&str) -> bool,
+    ) -> (usize, Vec<Problem>) {
         if files.is_empty() {
-            return 0;
+            return (0, Vec::new());
         }
         let before = self.dict.clone();
         let mut ignored: usize = 0;
-        for (name, attributes) in self.parse(files, exists) {
+        let (dict, mut problems) = parse(files, exists);
+        for (name, attributes) in dict {
             if !self.dict.contains_key(&name) && self.dict.len() >= MAX_STYLE_OBJECTS {
-                self.log.warning(format!(
-                    "style: more than {MAX_STYLE_OBJECTS} objects; {name} ignored"
-                ));
+                problems.push(of_the_style(format!(
+                    "more than {MAX_STYLE_OBJECTS} objects; {} ignored",
+                    start_of(&name, 100)
+                )));
                 continue;
             }
             let object = self.dict.entry(name).or_default();
             ignored = ignored.saturating_add(object.fill_from(&attributes, true).had);
         }
-        self.apply_inheritance();
+        problems.extend(self.apply_inheritance());
         // A level added to a parent reaches the children, where it can
         // stand in front of the `attack_hit` they had.
         for (name, object) in &mut self.dict {
@@ -752,99 +839,31 @@ impl Style {
                 });
             }
         }
-        ignored
-    }
-
-    /// The objects of `files`, each file adding to or overriding the
-    /// previous ones, with their values read but not yet inherited.
-    fn parse(&self, files: &[TextFile], exists: &dyn Fn(&str) -> bool) -> Objects {
-        let mut dict = Objects::new();
-        for file in files {
-            if file.text.len() > MAX_STYLE_BYTES {
-                self.log.warning(format!(
-                    "{}: {} bytes, more than {MAX_STYLE_BYTES}; ignored",
-                    file.path,
-                    file.text.len()
-                ));
-                continue;
-            }
-            self.read(&mut dict, file, exists);
-        }
-        for (name, object) in &mut dict {
-            if let Some(parents) = object.is_a.as_mut()
-                && parents.len() > MAX_STYLE_PARENTS
-            {
-                self.log.warning(format!(
-                    "style: {name} has more than {MAX_STYLE_PARENTS} parents; the others are ignored"
-                ));
-                parents.truncate(MAX_STYLE_PARENTS);
-            }
-        }
-        dict
-    }
-
-    fn read(&self, dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) {
-        let numbers = source_lines(&file.text);
-        let text = preprocess(&file.text);
-        let mut name = "(the name is missing)".to_owned();
-        // After an object refused for the limit, its lines are ignored
-        // without a warning each.
-        let mut refused = false;
-        let mut reports = 0_usize;
-        for (i, line) in text.split('\n').enumerate() {
-            let words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-            let Some((first, rest)) = words.split_first() else {
-                continue;
-            };
-            let mut r = Reader {
-                file: &file.path,
-                line: numbers.get(i).copied().unwrap_or(0),
-                object: &name,
-                attr: first,
-                exists,
-                log: &self.log,
-                reports: &mut reports,
-            };
-            match first.as_str() {
-                "clear" => dict.clear(),
-                "def" => match rest.first() {
-                    Some(n) if dict.contains_key(n) || dict.len() < MAX_STYLE_OBJECTS => {
-                        name = n.clone();
-                        refused = false;
-                        dict.entry(name.clone()).or_default();
-                    }
-                    Some(n) => {
-                        self.log.warning(format!(
-                            "style: more than {MAX_STYLE_OBJECTS} objects; {n} ignored"
-                        ));
-                        refused = true;
-                    }
-                    None => r.refuse("a definition without a name"),
-                },
-                _ if refused => {}
-                _ => match dict.get_mut(&name) {
-                    Some(object) => {
-                        if !object.set(first, rest, &mut r) {
-                            r.refuse("the game has no attribute of this name");
-                        }
-                    }
-                    None => r.refuse("an attribute before the first definition"),
-                },
-            }
-        }
-        if reports > MAX_REPORTS {
-            self.log.error(format!(
-                "{}: {} more lines are refused",
-                file.path,
-                reports.saturating_sub(MAX_REPORTS)
-            ));
-        }
+        (ignored, problems)
     }
 
     /// Copies each missing attribute from the parents, until nothing
     /// changes, at most [`MAX_STYLE_DEPTH`] times over and until the style
     /// holds [`MAX_STYLE_SIZE`].
-    fn apply_inheritance(&mut self) {
+    fn apply_inheritance(&mut self) -> Vec<Problem> {
+        let mut no_parent = BTreeSet::new();
+        let stopped = self.inherit(&mut no_parent);
+        let more = no_parent.len().saturating_sub(MAX_PROBLEMS);
+        let told = no_parent.into_iter().take(MAX_PROBLEMS);
+        let mut problems: Vec<Problem> = told.map(of_the_style).collect();
+        problems.extend(stopped.map(of_the_style));
+        if more > 0 {
+            problems.push(Problem {
+                at: FileLine::whole("style"),
+                what: What::More(more),
+            });
+        }
+        problems
+    }
+
+    /// Adds each parent that is not there to `no_parent`. Returns why the
+    /// inheritance stopped early, if it did.
+    fn inherit(&mut self, no_parent: &mut BTreeSet<String>) -> Option<String> {
         let mut total = self.size();
         for _ in 0..=MAX_STYLE_DEPTH {
             let mut modified = false;
@@ -858,8 +877,12 @@ impl Style {
                 for p in &parents {
                     let (Some(parent), Some(object)) = (self.dict.get(p), self.dict.get(&ko))
                     else {
-                        self.log
-                            .warning(format!("error in {ko}.is_a: {p} doesn't exist"));
+                        let what = format!(
+                            "{}.is_a: {} doesn't exist",
+                            start_of(&ko, 100),
+                            start_of(p, 100)
+                        );
+                        no_parent.insert(what);
                         continue;
                     };
                     let mut child = object.clone();
@@ -869,10 +892,9 @@ impl Style {
                     }
                     total = total.saturating_add(filled.bytes);
                     if total > MAX_STYLE_SIZE {
-                        self.log.warning(format!(
-                            "style: more than {MAX_STYLE_SIZE} bytes once inherited; inheritance stops"
+                        return Some(format!(
+                            "more than {MAX_STYLE_SIZE} bytes once inherited; inheritance stops"
                         ));
-                        return;
                     }
                     if let Some(object) = self.dict.get_mut(&ko) {
                         *object = child;
@@ -881,12 +903,12 @@ impl Style {
                 }
             }
             if !modified {
-                return;
+                return None;
             }
         }
-        self.log.warning(format!(
-            "style: inheritance deeper than {MAX_STYLE_DEPTH} generations; it stops there"
-        ));
+        Some(format!(
+            "inheritance deeper than {MAX_STYLE_DEPTH} generations; it stops there"
+        ))
     }
 
     /// The style of a type, with what it inherits. A type that no style
@@ -925,6 +947,7 @@ impl Style {
 )]
 mod tests {
     use super::*;
+    use soundrts_world::defs::sentences;
 
     fn words(s: &str) -> Vec<String> {
         s.split_whitespace().map(str::to_owned).collect()
@@ -943,7 +966,7 @@ mod tests {
     }
 
     fn loaded(texts: &[&str]) -> Style {
-        let mut style = Style::new(Log::silent());
+        let mut style = Style::default();
         let files: Vec<TextFile> = texts.iter().map(|t| file(t)).collect();
         style.load(&files, &exists);
         style
@@ -1061,14 +1084,12 @@ mod tests {
 
     #[test]
     fn a_word_that_names_nothing_and_an_attribute_the_game_lacks_are_refused_with_their_line() {
-        let log = Log::silent();
-        log.keep_errors();
-        let mut style = Style::new(log.clone());
+        let mut style = Style::default();
         let text = "; a mod\ndef footman\ntitle footman no_such Footman\n\n\
                     alert alert/horn no_sound \\\n alert/bell\ntitel footman\n\
                     noise loop ambience/no_camp\nnoise_if_damaged repeat x\n\
                     color red\nmove_on_ noise/a\nshortcut\n";
-        style.load(&[file(text)], &exists);
+        let problems = style.load(&[file(text)], &exists);
         let footman = style.get("footman");
         assert_eq!(footman.title_msg(), [name("footman")]);
         assert_eq!(mine(&footman.alert), words("alert/horn alert/bell"));
@@ -1079,31 +1100,29 @@ mod tests {
         );
         assert_eq!(footman.shortcut, Some(Vec::new()));
         assert_eq!(
-            log.take_kept(),
+            sentences(&problems),
             [
-                "orc/ui/style.txt line 3: footman.title: no_such names no phrase and no sound",
-                "orc/ui/style.txt line 3: footman.title: Footman is not a name or a count",
-                "orc/ui/style.txt line 5: footman.alert: no_sound names no phrase and no sound",
-                "orc/ui/style.txt line 7: footman.titel: the game has no attribute of this name",
-                "orc/ui/style.txt line 8: footman.noise: ambience/no_camp names no phrase and no sound",
-                "orc/ui/style.txt line 9: footman.noise_if_damaged: problem with noise: repeat x (bad interval: x)",
-                "orc/ui/style.txt line 11: footman.move_on_: the game has no attribute of this name",
+                "orc/ui/style.txt, line 3: footman.title: no_such names no phrase and no sound",
+                "orc/ui/style.txt, line 3: footman.title: Footman is not a name or a count",
+                "orc/ui/style.txt, line 5: footman.alert: no_sound names no phrase and no sound",
+                "orc/ui/style.txt, line 7: footman.titel: the game has no attribute of this name",
+                "orc/ui/style.txt, line 8: footman.noise: ambience/no_camp names no phrase and no sound",
+                "orc/ui/style.txt, line 9: footman.noise_if_damaged: problem with noise: repeat x (bad interval: x)",
+                "orc/ui/style.txt, line 11: footman.move_on_: the game has no attribute of this name",
             ]
         );
     }
 
     #[test]
     fn a_style_with_many_bad_lines_reports_the_first_ones() {
-        let log = Log::silent();
-        log.keep_errors();
-        let mut style = Style::new(log.clone());
-        let text = format!("def a\n{}", "titel x\n".repeat(MAX_REPORTS + 50));
-        style.load(&[file(&text)], &exists);
-        let warnings = log.take_kept();
-        assert_eq!(warnings.len(), MAX_REPORTS + 1);
+        let mut style = Style::default();
+        let text = format!("def a\n{}", "titel x\n".repeat(MAX_PROBLEMS + 50));
+        let warnings = style.load(&[file(&text)], &exists);
+        let warnings = sentences(&warnings);
+        assert_eq!(warnings.len(), MAX_PROBLEMS + 1);
         assert_eq!(
             warnings.last().unwrap(),
-            "orc/ui/style.txt: 50 more lines are refused"
+            "orc/ui/style.txt: 50 more mistakes"
         );
     }
 
@@ -1154,8 +1173,16 @@ mod tests {
         let mut text: String = (0..n)
             .map(|i| format!("def a{i}\nis_a a{}\n", i + 1))
             .collect();
-        text.push_str(&format!("def a{n}\ntitle one\n"));
-        let style = loaded(&[&text]);
+        text.push_str(&format!("def a{n}\ntitle one\ndef b\nis_a gone\n"));
+        let mut style = Style::default();
+        let problems = style.load(&[file(&text)], &exists);
+        assert_eq!(
+            sentences(&problems),
+            [
+                "style: b.is_a: gone doesn't exist",
+                "style: inheritance deeper than 16 generations; it stops there",
+            ]
+        );
         let has = |i: usize| style.get(&format!("a{i}")).title.is_some();
         assert!(has(n - 1));
         assert!(has(n - MAX_STYLE_DEPTH - 1));
@@ -1180,7 +1207,7 @@ mod tests {
     fn a_downloaded_style_adds_and_never_replaces() {
         let mut style =
             loaded(&["def unit\ntitle unit\nattack_hit combat/sword\n\ndef footman\nis_a unit\n"]);
-        let ignored = style.add_downloaded(
+        let (ignored, _) = style.add_downloaded(
             &[file(
                 "clear\ndef footman\ntitle evil\nattack_hit_level_2 combat/evil\n\
                  noise loop ambience/golem\n\
@@ -1214,7 +1241,7 @@ mod tests {
         let mut style =
             loaded(&["def unit\ntitle unit\n\ndef footman\nis_a unit\nattack_hit combat/sword\n"]);
         let text = "def unit\nattack_hit_level_2 combat/evil\n";
-        let ignored = style.add_downloaded(&[file(text)], &exists);
+        let (ignored, _) = style.add_downloaded(&[file(text)], &exists);
         assert_eq!(ignored, 0);
         let hit = |object: &str| style.get(object).attack_hit_at(2).unwrap().mine().clone();
         assert_eq!(hit("unit"), words("combat/evil"));
@@ -1282,11 +1309,9 @@ mod tests {
             ),
         ] {
             assert_eq!(imported(line), expected);
-            let log = Log::silent();
-            log.keep_errors();
-            let mut style = Style::new(log.clone());
-            style.load(&[file(&format!("def x\n{expected}\n"))], &|_| true);
-            assert_eq!(log.take_kept(), Vec::<String>::new(), "{expected}");
+            let mut style = Style::default();
+            let problems = style.load(&[file(&format!("def x\n{expected}\n"))], &|_| true);
+            assert_eq!(problems, [], "{expected}");
         }
     }
 }
