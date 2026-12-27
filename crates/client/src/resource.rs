@@ -122,7 +122,9 @@ pub fn campaigns_of(package: &Package, of_mod: Option<&str>) -> Vec<Campaign> {
     let Some(single) = package.subpackage("single") else {
         return Vec::new();
     };
+    // A system or a tool can leave hidden folders there.
     let folders = single.dirnames().into_iter();
+    let folders = folders.filter(|n| !n.starts_with('.'));
     let campaigns = folders.filter_map(|n| {
         let campaign = single.subpackage(&n)?;
         Some(match of_mod {
@@ -662,19 +664,21 @@ impl Resources {
         let mut missing: Vec<&str> = Vec::new();
         for name in mods {
             let folder = name_of_folder(&installed, name);
-            // By other capitals, only a folder of Windows is this mod.
+            if found.contains(&folder) {
+                continue;
+            }
+            // By other capitals, only a folder of Windows is this mod. The
+            // names have no zip file that a zipped package holds.
+            let is_listed = installed.iter().any(|i| i == folder);
+            let can_be_it = is_listed || folder.ends_with(".zip");
             let is_it = || {
                 self.packages
                     .find_mod(name)
                     .is_some_and(|m| m.name == folder)
             };
-            if !installed.iter().any(|i| i == folder) {
-                missing.push(name);
-            } else if !found.contains(&folder) {
-                match folder == name || is_it() {
-                    true => found.push(folder),
-                    false => missing.push(name),
-                }
+            match (is_listed && folder == name) || (can_be_it && !name.contains(',') && is_it()) {
+                true => found.push(folder),
+                false => missing.push(name),
             }
         }
         if !missing.is_empty() {
@@ -876,8 +880,13 @@ impl Resources {
     /// The map that a training game was saved on, if it is still there with
     /// this text. Another map of the same text can have other words.
     pub fn map_of_a_save(&mut self, saved: &SavedMap, text: &str) -> Option<Arc<Map>> {
+        // The mod goes by the name of its folder now.
+        let of_mod = saved.of_mod.as_ref().map(|name| {
+            let of_mod = self.packages.find_mod(name);
+            of_mod.map_or_else(|| name.clone(), |m| m.name)
+        });
         self.multiplayer_maps().into_iter().find(|m| {
-            m.of_mod == saved.of_mod
+            m.of_mod == of_mod
                 && m.name == saved.map
                 && saved.file.as_ref().is_none_or(|file| *file == m.file_name)
                 && m.definition == text

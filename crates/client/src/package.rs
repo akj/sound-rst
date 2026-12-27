@@ -665,9 +665,10 @@ fn zip_folder(dir: &Path) -> std::io::Result<Vec<u8>> {
     pack(names, &dir.display().to_string(), read)
 }
 
-/// The files `names` of `folder` as the bytes of a zip file.
+/// The files `names` of `folder` as the bytes of a zip file. Two players with
+/// the same files have the same bytes, so that a server knows it for one map.
 fn pack(
-    names: Vec<String>,
+    mut names: Vec<String>,
     folder: &str,
     read: impl Fn(&str) -> std::io::Result<Vec<u8>>,
 ) -> std::io::Result<Vec<u8>> {
@@ -676,6 +677,7 @@ fn pack(
             "{folder} has more than {MAX_ENTRIES} files"
         )));
     }
+    names.sort_unstable();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -740,7 +742,8 @@ impl PackageStack {
         let name = self.all.iter().rev().find_map(|p| {
             let mods = p.subpackage("mods")?;
             if !mods.isdir(name) {
-                return None;
+                // It can be a zip file in a zipped package.
+                return mods.subpackage(name).map(|_| name.to_owned());
             }
             // Only a folder of Windows is found by other capitals.
             let folders = p.folder().map(|_| mods.dirnames()).unwrap_or_default();

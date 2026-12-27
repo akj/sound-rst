@@ -425,6 +425,7 @@ fn a_mod_is_checked_with_its_campaigns_and_maps() {
             // A system can leave such files.
             ("single/.DS_Store", "hidden"),
             ("multi/.DS_Store", "hidden"),
+            ("single/.git/HEAD", "hidden"),
         ],
     );
     assert_eq!(

@@ -503,6 +503,13 @@ fn a_save_takes_no_mod_of_a_zip_file_by_other_capitals() {
     )
     .unwrap();
     w.write_all(b"").unwrap();
+    let mut seas = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    seas.start_file("rules.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    let seas = seas.finish().unwrap().into_inner();
+    w.start_file("mods/seas.zip", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(&seas).unwrap();
     w.finish().unwrap();
     let config = soundrts::config::Config::default();
     let mut h = Harness::with_player_folder("en", Script::new(), config, user);
@@ -512,6 +519,10 @@ fn a_save_takes_no_mod_of_a_zip_file_by_other_capitals() {
     };
     assert_eq!(loaded("lands"), ["lands"]);
     assert!(loaded("Lands").is_empty());
+    // A mod that is a zip file in it is found by its whole name.
+    assert_eq!(loaded("seas.zip"), ["seas.zip"]);
+    h.client.res.set_mods("seas.zip");
+    assert_eq!(h.client.res.loaded_mod_names(), ["seas.zip"]);
 }
 
 /// A zip file is read as a folder is, also a map that is a folder in it.
@@ -525,7 +536,7 @@ fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
     let options = zip::write::SimpleFileOptions::default();
     w.add_directory("multi/isle/text", options).unwrap();
     w.add_directory("multi/isle", options).unwrap();
-    for name in ["multi/isle/map.txt", "multi/isle/text/en.txt"] {
+    for name in ["multi/isle/text/en.txt", "multi/isle/map.txt"] {
         w.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
         w.write_all(ISLE.as_bytes()).unwrap();
@@ -541,6 +552,17 @@ fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
     let mut names: Vec<_> = packed.file_names().map(|n| n.unwrap()).collect();
     names.sort();
     assert_eq!(names, ["map.txt", "text/en.txt"]);
+    // A player with the same mod in a folder has the same map.
+    let isle = user.path().join("lands/multi/isle");
+    std::fs::create_dir_all(isle.join("text")).unwrap();
+    for name in ["map.txt", "text/en.txt"] {
+        std::fs::write(isle.join(name), ISLE).unwrap();
+    }
+    let folder = soundrts::package::Package::from_path(&user.path().join("lands")).unwrap();
+    assert_eq!(
+        soundrts::resource::maps_of(&folder).0[0].hash(),
+        maps[0].hash()
+    );
 }
 
 /// Two maps of a mod, one of another mod and one of the game can have the same
