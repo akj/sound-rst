@@ -193,7 +193,9 @@ fn config(login: &str) -> Config {
 /// A player who trusts `trust`, connects to `address` from the multiplayer
 /// menu, and closes the window once on the server: what was said.
 fn connect_from_the_menu(trust: Trust, address: &ServerAddress) -> (Harness, Vec<String>) {
-    let mut h = Harness::with_config("en", Script::new(), config("andrew"));
+    let script = Script::new().wait_for("welcome");
+    let mut h = Harness::with_config("en", script, config("andrew"));
+    h.clock.follow_real_time();
     h.client.net_config.trust = trust;
     let _ = soundrts::multiplayer::connect(&mut h.client, address, None);
     let said = h.said_since(0);

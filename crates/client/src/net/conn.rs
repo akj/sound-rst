@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -56,7 +56,8 @@ pub trait Link {
     fn poll(&mut self) -> Option<NetEvent>;
 }
 
-/// A connection to a server. Dropping it closes it.
+/// A connection to a server. Dropping it closes it, without waiting: see
+/// [`finish_closing`].
 pub struct Connection {
     link: Box<dyn Link>,
     transport: Transport,
@@ -492,16 +493,25 @@ impl Opening {
     }
 }
 
-/// Starts the thread that connects as `dialer` says.
+/// Starts the thread that connects as `dialer` says, once the connections to
+/// the same server dropped before are closed: a server that a player leaves
+/// and enters again has taken them out first, so their login is free.
 fn start(dialer: Dialer) -> Opening {
     let timeout = dialer.timeout;
-    let transport = dialer.address.transport();
+    let address = dialer.address.clone();
+    let closing = take_closing(|a| *a == address);
+    let first_closes = if closing.iter().all(|(_, t)| t.is_finished()) {
+        Duration::ZERO
+    } else {
+        CLOSE_TIMEOUT
+    };
     let (events_tx, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
     let (out_tx, out_rx) = tokio_mpsc::channel(OUT_QUEUE);
     let (connected_tx, connected_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("soundrts-connection".into())
         .spawn(move || {
+            join_all(closing);
             let channels = Channels {
                 out: out_rx,
                 events: events_tx,
@@ -520,12 +530,12 @@ fn start(dialer: Dialer) -> Opening {
             overfull: false,
             inflater: Inflater::default(),
             thread: Some(thread),
-            transport,
+            address,
         },
         connected: connected_rx,
         // The thread gives up on its own at the timeout; the margin covers
         // a slow thread start.
-        deadline: Instant::now() + timeout + Duration::from_secs(1),
+        deadline: Instant::now() + first_closes + timeout + Duration::from_secs(1),
     })
 }
 
@@ -535,7 +545,7 @@ fn welcomed(link: SocketLink, first: NetEvent) -> Opened {
         NetEvent::Msg(ServerMsg::Welcome { lobby }) => {
             super::lobby::check_snapshot(&lobby)
                 .map_err(|e| ConnectError::NotAServer(e.to_string()))?;
-            let transport = link.transport;
+            let transport = link.address.transport();
             Ok((Connection::over(Box::new(link), transport), lobby))
         }
         NetEvent::Msg(ServerMsg::Rejected { reason }) => Err(ConnectError::Rejected(reason)),
@@ -566,7 +576,7 @@ struct SocketLink {
     overfull: bool,
     inflater: Inflater,
     thread: Option<JoinHandle<()>>,
-    transport: Transport,
+    address: ServerAddress,
 }
 
 impl Link for SocketLink {
@@ -602,6 +612,7 @@ impl SocketLink {
     /// Ends the connection, whose thread then stops.
     fn unreadable(&mut self, why: &Invalid) -> NetEvent {
         self.events = None;
+        self.out = None;
         NetEvent::Closed(format!("cannot read a message from the server: {why}"))
     }
 }
@@ -609,27 +620,66 @@ impl SocketLink {
 impl Drop for SocketLink {
     fn drop(&mut self) {
         // Without a receiver, a thread waiting to hand over a message, or to
-        // write to a server that no longer reads, gives up at once; without
-        // a sender, it closes the socket, within CLOSE_TIMEOUT.
+        // write to a server that no longer reads, stops waiting; without a
+        // sender, it closes the socket once the last message is sent. It has
+        // CLOSE_TIMEOUT for both.
         self.events = None;
         self.out = None;
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let mut closing = closing();
+            closing.retain(|(_, t)| !t.is_finished());
+            closing.push((self.address.clone(), thread));
         }
     }
+}
+
+/// The connections dropped, each by its server and its thread, which sends
+/// what was left to send and closes the socket within [`CLOSE_TIMEOUT`].
+static CLOSING: Mutex<Closing> = Mutex::new(Vec::new());
+
+type Closing = Vec<(ServerAddress, JoinHandle<()>)>;
+
+fn closing() -> MutexGuard<'static, Closing> {
+    CLOSING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The connections closing to the servers that `which` picks, for the caller
+/// to wait for.
+fn take_closing(which: impl Fn(&ServerAddress) -> bool) -> Closing {
+    closing().extract_if(.., |(a, _)| which(a)).collect()
+}
+
+fn join_all(closing: Closing) {
+    for (_, thread) in closing {
+        let _ = thread.join();
+    }
+}
+
+/// Waits until every connection dropped is closed, about [`CLOSE_TIMEOUT`]
+/// at most. A program that ends without it may end before a server is told
+/// that the player leaves.
+pub fn finish_closing() {
+    join_all(take_closing(|_| true));
 }
 
 /// How long to wait for the server to answer a close.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// What a message is on the socket.
+fn frames(msg: Outgoing) -> VecDeque<Message> {
+    fragments(match msg {
+        Outgoing::Msg(m) => Message::Text(m.to_json().into()),
+        Outgoing::Command(bytes) => Message::Binary(bytes.into()),
+    })
+}
+
 /// Why the connection's loop ended.
 enum End {
-    /// The client dropped the connection: close the socket.
+    /// The client dropped the connection: send what is left, then close the
+    /// socket.
     Dropped,
     /// The connection is over, for this reason.
     Lost(String),
-    /// The client no longer reads: just stop.
-    Abandoned,
 }
 
 /// Why a connection to a server that stopped answering is lost.
@@ -739,10 +789,11 @@ where
     } = channels;
     let (timeout, liveness) = (dialer.timeout, dialer.liveness);
     // A client that gives the connection up meanwhile waits for none of
-    // it.
+    // it, and one that gave it up already does not connect.
     let connecting = tokio::select! {
-        c = tokio::time::timeout(timeout, connect) => c,
+        biased;
         _ = events.closed() => return,
+        c = tokio::time::timeout(timeout, connect) => c,
     };
     let mut ws = match connecting {
         Ok(Ok(ws)) => ws,
@@ -757,8 +808,9 @@ where
     };
     let hello = Message::Text(dialer.hello.to_json().into());
     let said = tokio::select! {
-        s = tokio::time::timeout(timeout, ws.send(hello)) => s,
+        biased;
         _ = events.closed() => return,
+        s = tokio::time::timeout(timeout, ws.send(hello)) => s,
     };
     match said {
         Ok(Ok(())) => {}
@@ -790,13 +842,9 @@ where
             writing = true;
         }
         tokio::select! {
-            // A dropped connection is closed cleanly first.
             biased;
             msg = out.recv(), if !writing => match msg {
-                Some(msg) => outgoing = fragments(match msg {
-                    Outgoing::Msg(m) => Message::Text(m.to_json().into()),
-                    Outgoing::Command(bytes) => Message::Binary(bytes.into()),
-                }),
+                Some(msg) => outgoing = frames(msg),
                 None => break End::Dropped,
             },
             written = sink.flush(), if writing => match written {
@@ -804,7 +852,7 @@ where
                 Err(e) => break End::Lost(e.to_string()),
             },
             // Before what the server sends, of which there may be no end.
-            _ = events.closed() => break End::Abandoned,
+            _ = events.closed() => break End::Dropped,
             incoming = stream.next() => {
                 let received = match incoming {
                     Some(Ok(Message::Text(text))) => Some(Received::Text(text)),
@@ -818,7 +866,7 @@ where
                 if let Some(received) = received
                     && events.send(received).await.is_err()
                 {
-                    break End::Abandoned;
+                    break End::Dropped;
                 }
                 // Once handed over: a client slow to read is not a
                 // silent server.
@@ -836,6 +884,16 @@ where
         End::Dropped => {
             let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
             let _ = tokio::time::timeout_at(deadline, async {
+                // The last message can say that the player leaves a game.
+                let mut left = Some(outgoing);
+                while let Some(message) = left {
+                    for frame in message {
+                        if sink.send(frame).await.is_err() {
+                            return;
+                        }
+                    }
+                    left = out.recv().await.map(frames);
+                }
                 if sink.close().await.is_ok() {
                     // The time is looked at here too: a server that never
                     // pauses leaves the timer no turn.
@@ -854,7 +912,6 @@ where
                 _ = events.closed() => {}
             }
         }
-        End::Abandoned => {}
     }
 }
 
@@ -988,7 +1045,7 @@ mod tests {
             overfull: false,
             inflater: Inflater::default(),
             thread: None,
-            transport: Transport::Plain,
+            address: ServerAddress::parse("127.0.0.1").unwrap(),
         };
         for _ in 0..OUT_QUEUE {
             link.send(Outgoing::Msg(ClientMsg::LeaveRoom));
