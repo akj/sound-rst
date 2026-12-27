@@ -115,10 +115,13 @@ impl Campaign {
     /// Reads the campaign in `package`, named after the last part of `path`.
     pub fn new(package: Package, path: &str) -> Campaign {
         let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        let name = base
-            .rsplit_once('.')
-            .map_or(base, |(stem, _)| stem)
-            .to_owned();
+        let name = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+        Campaign::named(package, name)
+    }
+
+    /// The campaign of a package, with exactly this name.
+    fn named(package: Package, name: &str) -> Campaign {
+        let name = name.to_owned();
         let resources = package.with_name(&name);
         let mut problems = Vec::new();
         let mut lines = Keywords::new();
@@ -146,10 +149,12 @@ impl Campaign {
         campaign
     }
 
-    /// The campaign that the mod `of_mod` brings. It plays with the mods that
-    /// are on, or with those that it names and this one.
-    pub fn in_mod(mut self, of_mod: &str) -> Campaign {
-        if let Some(mods) = &mut self.mods
+    /// The campaign that the mod `of_mod` brings in the folder `name`. It
+    /// plays with the mods that are on, or with those that it names and this
+    /// one.
+    pub fn in_mod(package: Package, name: &str, of_mod: &str) -> Campaign {
+        let mut campaign = Campaign::named(package, name);
+        if let Some(mods) = &mut campaign.mods
             && !mods.split(',').any(|m| m.trim() == of_mod)
         {
             let named = mods.trim();
@@ -158,8 +163,8 @@ impl Campaign {
                 _ => format!("{named},{of_mod}"),
             };
         }
-        self.of_mod = Some(of_mod.to_owned());
-        self
+        campaign.of_mod = Some(of_mod.to_owned());
+        campaign
     }
 
     /// The chapters from 0 to the last before a number without a file, or a
@@ -254,18 +259,22 @@ impl Campaign {
     }
 
     /// The name in `campaigns.ini`: the campaign's name with only letters,
-    /// digits and underscores, after its mod's and a slash if a mod brings
-    /// it.
+    /// digits and underscores. That of a mod is `mod/campaign`, with each
+    /// other byte as `%2D`, so that no two are the same.
     fn ini_id(&self) -> String {
-        let id = |name: &str| -> String {
-            name.chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect()
+        let is_kept = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let Some(of_mod) = &self.of_mod else {
+            let name = self.name.chars();
+            return name.map(|c| if is_kept(c) { c } else { '_' }).collect();
         };
-        match &self.of_mod {
-            Some(of_mod) => format!("{}/{}", id(of_mod), id(&self.name)),
-            None => id(&self.name),
-        }
+        let id = |name: &str| -> String {
+            let bytes = name.bytes().map(|b| match char::from(b) {
+                c if is_kept(c) => c.to_string(),
+                _ => format!("%{b:02X}"),
+            });
+            bytes.collect()
+        };
+        format!("{}/{}", id(of_mod), id(&self.name))
     }
 
     /// The value of `key` in the campaign's section of `ini`.
@@ -568,6 +577,19 @@ pub fn resume_mission(
 mod tests {
     use super::*;
     use crate::testkit::imported_tests_dir;
+
+    /// The bookmark of one is never that of another.
+    #[test]
+    fn each_campaign_of_a_mod_has_a_name_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = |of_mod: &str, name: &str| {
+            let package = Package::from_path(dir.path()).unwrap();
+            Campaign::in_mod(package, name, of_mod).ini_id()
+        };
+        assert_eq!(id("my_mod", "saga"), "my_mod/saga");
+        assert_eq!(id("my-mod", "saga"), "my%2Dmod/saga");
+        assert_eq!(id("my_mod", "saga.1"), "my_mod/saga%2E1");
+    }
 
     #[test]
     fn the_lines_of_a_campaign_take_comments_and_the_last_of_each_counts() {

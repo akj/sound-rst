@@ -115,13 +115,20 @@ fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<P
     (lines, problems.list())
 }
 
-/// The campaigns in the `single` folder of a package.
-pub fn campaigns_of(package: &Package) -> Vec<Campaign> {
+/// The campaigns in the `single` folder of a package, which is the mod
+/// `of_mod`, if it is one.
+pub fn campaigns_of(package: &Package, of_mod: Option<&str>) -> Vec<Campaign> {
     let Some(single) = package.subpackage("single") else {
         return Vec::new();
     };
     let folders = single.dirnames().into_iter();
-    let campaigns = folders.filter_map(|n| Some(Campaign::new(single.subpackage(&n)?, &n)));
+    let campaigns = folders.filter_map(|n| {
+        let campaign = single.subpackage(&n)?;
+        Some(match of_mod {
+            Some(of_mod) => Campaign::in_mod(campaign, &n, of_mod),
+            None => Campaign::new(campaign, &n),
+        })
+    });
     campaigns.collect()
 }
 
@@ -180,8 +187,8 @@ pub struct Resources {
     params: Arc<Parameters>,
     log: Log,
     on_change: Option<ChangeListener>,
-    /// The multiplayer maps, for these mods and soundpacks.
-    multi_maps: Option<(String, String, Vec<Arc<Map>>)>,
+    /// The multiplayer maps, for these mods.
+    multi_maps: Option<(String, Vec<Arc<Map>>)>,
     /// What the titles of the rooms of a server became, by the hash of the
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
@@ -331,7 +338,10 @@ impl Resources {
                 continue;
             }
             if let Some(m) = self.packages.find_mod(name) {
-                self.add_layer(m, &mut added, layers);
+                // Another can need it, and it is a layer once.
+                if !added.contains(&m.name) {
+                    self.add_layer(m, &mut added, layers);
+                }
                 actual.push(name.to_owned());
             }
         }
@@ -568,19 +578,46 @@ impl Resources {
         Sounds::new(cache)
     }
 
+    /// The mods that are on and those that they need, lowest first, without
+    /// the soundpacks.
+    pub fn loaded_mods(&self) -> Vec<Package> {
+        let mut layers = Vec::new();
+        self.add_layers(&self.mods, &mut layers);
+        let mods = layers.iter().filter_map(Layer::package);
+        mods.cloned().collect()
+    }
+
+    /// Their names, for a save.
+    pub fn loaded_mod_names(&self) -> Vec<String> {
+        self.loaded_mods().into_iter().map(|m| m.name).collect()
+    }
+
     /// Switches to the mods of a save. One that is no longer there is left
     /// out: the record of the save has its rules, not its words and sounds.
-    pub fn set_mods_of_a_save(&mut self, mods: Option<&str>) {
+    /// The names can come from a stranger: each is that of a mod that is
+    /// installed, once.
+    pub fn set_mods_of_a_save(&mut self, mods: Option<&[String]>) {
         let Some(mods) = mods else {
             return;
         };
-        self.set_mods(mods);
-        if self.mods != mods {
-            let (had, has) = (mods, &self.mods);
+        let installed: Vec<String> = self.packages.mods().into_iter().map(|m| m.name).collect();
+        let mut found: Vec<&str> = Vec::new();
+        let mut missing: Vec<&str> = Vec::new();
+        for name in mods {
+            // The same name on Windows.
+            match installed.iter().find(|i| i.eq_ignore_ascii_case(name)) {
+                Some(i) if found.contains(&i.as_str()) => {}
+                Some(i) => found.push(i),
+                None => missing.push(name),
+            }
+        }
+        if !missing.is_empty() {
+            let missing: String = missing.join(", ").chars().take(200).collect();
             self.log.warning(format!(
-                "the save was made with the mods {had:?}, and only {has:?} are there"
+                "the save was made with mods that are not there: {missing}"
             ));
         }
+        self.set_mods(&found.join(","));
     }
 
     /// Loads a campaign, with its mods.
@@ -692,8 +729,9 @@ impl Resources {
             .iter()
             .skip(1)
             .filter(|p| p.folder() != Some(self.downloaded.as_path()))
-            .chain(self.layers.mods())
-            .map(|p| (p.clone(), false));
+            .cloned()
+            .chain(self.loaded_mods())
+            .map(|p| (p, false));
         let downloaded = Package::from_path(&self.downloaded).ok().map(|p| (p, true));
         for (package, is_downloaded) in installed.chain(downloaded) {
             let (of_the_package, wrong) = maps_of(&package);
@@ -712,8 +750,8 @@ impl Resources {
     /// The multiplayer maps: official ones first, sorted by title, with
     /// the recommended maps (from style) copied to the top.
     pub fn multiplayer_maps(&mut self) -> Vec<Arc<Map>> {
-        if let Some((mods, soundpacks, maps)) = &self.multi_maps
-            && (mods, soundpacks) == (&self.mods, &self.soundpacks)
+        if let Some((mods, maps)) = &self.multi_maps
+            && *mods == self.mods
         {
             return maps.clone();
         }
@@ -745,7 +783,7 @@ impl Resources {
                 }
             }
         }
-        self.multi_maps = Some((self.mods.clone(), self.soundpacks.clone(), maps.clone()));
+        self.multi_maps = Some((self.mods.clone(), maps.clone()));
         maps
     }
 
@@ -817,11 +855,10 @@ impl Resources {
     pub fn campaigns(&self) -> Vec<Campaign> {
         let mut result = Vec::new();
         for package in &self.packages.all {
-            result.extend(campaigns_of(package));
+            result.extend(campaigns_of(package, None));
         }
-        for package in self.layers.mods() {
-            let of_the_mod = campaigns_of(package).into_iter();
-            result.extend(of_the_mod.map(|c| c.in_mod(&package.name)));
+        for package in self.loaded_mods() {
+            result.extend(campaigns_of(&package, Some(&package.name)));
         }
         result
     }
@@ -829,9 +866,12 @@ impl Resources {
     /// The campaign `name` that the mod `of_mod` brings, on or not, or one
     /// that no mod brings.
     pub fn campaign(&self, of_mod: Option<&str>, name: &str) -> Option<Campaign> {
-        let found = |package: &Package| campaigns_of(package).into_iter().find(|c| c.name == name);
+        let found = |package: &Package| {
+            let campaigns = campaigns_of(package, of_mod).into_iter();
+            campaigns.into_iter().find(|c| c.name == name)
+        };
         match of_mod {
-            Some(of_mod) => Some(found(&self.packages.find_mod(of_mod)?)?.in_mod(of_mod)),
+            Some(of_mod) => found(&self.packages.find_mod(of_mod)?),
             None => self.packages.all.iter().find_map(found),
         }
     }

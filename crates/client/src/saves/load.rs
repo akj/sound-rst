@@ -144,7 +144,11 @@ fn play_saved(cx: &mut Client, saved: Saved) -> Result<(), Exit> {
         } => {
             let found = cx.res.campaign(of_mod.as_deref(), &campaign);
             match found {
-                Some(campaign) => {
+                Some(mut campaign) => {
+                    if saved.header.mods.is_some() {
+                        // They are on already, as when it was saved.
+                        campaign.mods = None;
+                    }
                     crate::campaign::resume_mission(cx, Rc::new(campaign), chapter, saved)
                 }
                 None => {
@@ -213,7 +217,10 @@ pub fn replayed(
     let save = SaveInfo {
         game: saved.header.game,
         title: saved.header.title,
-        mods: saved.header.mods,
+        mods: saved
+            .header
+            .mods
+            .or_else(|| Some(cx.res.loaded_mod_names())),
     };
     let ui = InterfaceState {
         cursor: saved.header.cursor,

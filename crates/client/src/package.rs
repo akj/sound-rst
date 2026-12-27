@@ -349,7 +349,15 @@ impl Package {
                     read_file(&path, MAX_FILE_BYTES)
                 }
             }
-            Kind::Zip { data, subdir } => data.read(&Self::zip_path(subdir, name)),
+            Kind::Zip { data, subdir } => {
+                if !self.isdir(name) {
+                    return data.read(&Self::zip_path(subdir, name));
+                }
+                let folder = Some(Self::zip_path(subdir, name));
+                let names = Self::zip_names(data, &folder).into_iter();
+                let names = names.map(str::to_owned).collect();
+                pack(names, name, |n| data.read(&Self::zip_path(&folder, n)))
+            }
         }
     }
 
@@ -493,7 +501,8 @@ impl Package {
 
     /// A package without `rules.txt` or `ai.txt` only changes sounds.
     pub fn is_a_soundpack(&self) -> bool {
-        !(self.isfile("rules.txt") || self.isfile("ai.txt"))
+        let of_a_mod = self.isfile("rules.txt") || self.isfile("ai.txt");
+        !(of_a_mod || self.isdir("single") || self.isdir("multi"))
     }
 
     /// The mod `name` that this package holds, with the mods its `mod.txt`
@@ -649,10 +658,19 @@ fn check_zip(
 fn zip_folder(dir: &Path) -> std::io::Result<Vec<u8>> {
     let mut names = Vec::new();
     walk(dir, dir, &mut names, 0);
+    let read = |name: &str| read_file(&dir.join(name), MAX_FILE_BYTES);
+    pack(names, &dir.display().to_string(), read)
+}
+
+/// The files `names` of `folder` as the bytes of a zip file.
+fn pack(
+    names: Vec<String>,
+    folder: &str,
+    read: impl Fn(&str) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Vec<u8>> {
     if names.len() > MAX_ENTRIES {
         return Err(std::io::Error::other(format!(
-            "{} has more than {MAX_ENTRIES} files",
-            dir.display()
+            "{folder} has more than {MAX_ENTRIES} files"
         )));
     }
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -660,10 +678,10 @@ fn zip_folder(dir: &Path) -> std::io::Result<Vec<u8>> {
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut total: u64 = 0;
     for name in names {
-        let bytes = read_file(&dir.join(&name), MAX_FILE_BYTES)?;
+        let bytes = read(&name)?;
         total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         if total > MAX_PACKAGE_BYTES {
-            return Err(too_large(&dir.display().to_string(), MAX_PACKAGE_BYTES));
+            return Err(too_large(folder, MAX_PACKAGE_BYTES));
         }
         writer
             .start_file(name.as_str(), options)

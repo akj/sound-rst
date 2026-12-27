@@ -146,11 +146,15 @@ pub fn check_with(
             }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
-            for c in campaigns_of(p) {
-                let c = c.in_mod(&p.name);
-                // The rules of the mod are told: its campaigns wait for them.
+            let mod_is_right = base_is_right(&res).is_ok();
+            for c in campaigns_of(p, Some(&p.name)) {
                 match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built) {
                     Ok(of_the_campaign) => mistakes.extend(of_the_campaign),
+                    Err(e) if mod_is_right => {
+                        let at = FileLine::whole(c.name);
+                        mistakes.push(Problem::new(at, format!("it is not checked: {e}")));
+                    }
+                    // The rules of the mod are told: it waits for them.
                     Err(_) => not_built.push(c.name),
                 }
             }
@@ -295,6 +299,9 @@ impl Below {
 fn find(res: &mut Resources, package: &str) -> Result<Target, String> {
     let path = Path::new(package);
     if path.exists() {
+        if let Some(c) = campaign_of_a_mod(res, path) {
+            return Ok(Target::Campaign(c));
+        }
         return open(path).map_err(|e| format!("{package}: {e}"));
     }
     if let Some(p) = res.packages.find_mod(package) {
@@ -310,6 +317,21 @@ fn find(res: &mut Resources, package: &str) -> Result<Target, String> {
     Err(format!(
         "{package}: no file or folder is there, and no mod, campaign or map has this name"
     ))
+}
+
+/// The campaign in this folder, if a mod that is on brings it.
+fn campaign_of_a_mod(res: &Resources, path: &Path) -> Option<Campaign> {
+    let path = path.canonicalize().ok()?;
+    let name = path.file_name()?.to_str()?;
+    let single = path.parent()?;
+    let mods = res.loaded_mods().into_iter();
+    let mut brings_it = mods.filter(|m| {
+        let folder = m.folder().map(|f| f.join("single"));
+        folder.and_then(|f| f.canonicalize().ok()).as_deref() == Some(single)
+    });
+    let of_mod = brings_it.next()?;
+    let campaigns = campaigns_of(&of_mod, Some(&of_mod.name));
+    campaigns.into_iter().find(|c| c.name == name)
 }
 
 /// The package at `path`, of the kind that its files show.
@@ -349,7 +371,7 @@ fn open(path: &Path) -> Result<Target, String> {
         return campaign(p);
     }
     let files = ["rules.txt", "ai.txt", "mod.txt"];
-    let folders = ["ui", "text", "sounds", "lang"];
+    let folders = ["ui", "text", "sounds", "lang", "single", "multi"];
     if files.iter().any(|f| p.isfile(f)) || folders.iter().any(|f| p.isdir(f)) {
         return Ok(Target::Mod(p.into_mod(&name)));
     }

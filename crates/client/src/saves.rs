@@ -109,9 +109,10 @@ pub struct SaveInfo {
     /// What the list of saves says first: the map's or the mission's
     /// title.
     pub title: Msg,
-    /// The mods that are on, as [`crate::resource::Resources::mods`].
-    /// `None` for a save made before saves had them.
-    pub mods: Option<String>,
+    /// The mods that are loaded, as
+    /// [`crate::resource::Resources::loaded_mod_names`]. `None` for a save
+    /// made before saves had them.
+    pub mods: Option<Vec<String>>,
 }
 
 /// Where a save goes.
@@ -132,10 +133,10 @@ pub struct SaveHeader {
     pub sim_version: u32,
     pub game: SavedGame,
     pub title: Msg,
-    /// The mods that were on. `None` in a save made before saves had them:
-    /// it loads with those that are on.
+    /// The mods that were loaded, lowest first. `None` in a save made before
+    /// saves had them: it loads with those that are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mods: Option<String>,
+    pub mods: Option<Vec<String>>,
     /// The game time saved, in milliseconds.
     pub game_time_ms: u64,
     /// When the game was saved, in seconds since 1970 (UTC).

@@ -444,3 +444,52 @@ fn a_mod_with_a_comma_in_its_name_is_not_called_right() {
          between them"
     );
 }
+
+/// A campaign of a mod whose other mod is broken is not called right, and a
+/// mod can hold nothing but maps.
+#[test]
+fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
+    let user = tempfile::tempdir().unwrap();
+    let mods = user.path().join("mods");
+    let start = format!("{MAP}player 10 10 a1 dragoon\n");
+    write(
+        &mods,
+        &[
+            ("lands/rules.txt", "def dragoon\nis_a knight\n"),
+            ("lands/single/saga/mods.txt", "orc"),
+            ("lands/single/saga/0.txt", &start),
+            ("lands/single/tale/mods.txt", "broken"),
+            ("lands/single/tale/0.txt", &start),
+            ("broken/rules.txt", "def footman\nhp_max fourty\n"),
+            (
+                "isles/multi/isle.txt",
+                &format!("{MAP}player 10 10 a1 peasant\n"),
+            ),
+        ],
+    );
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let check = |mods: &str, package: &Path| {
+        let checked = check_with(&paths, mods, "", package.to_str().unwrap());
+        checked.map(|c| c.text)
+    };
+    let told = check("", &mods.join("lands")).unwrap();
+    let lines: Vec<&str> = told.lines().collect();
+    assert_eq!(lines[0], "the mod lands: 1 mistake.");
+    assert!(
+        lines[1]
+            .starts_with("tale: it is not checked: the mods that it is read over have a mistake: "),
+        "{told}"
+    );
+    assert_eq!(
+        check("lands", &mods.join("lands/single/saga")).unwrap(),
+        "the campaign saga: no mistake found.\n"
+    );
+    assert_eq!(
+        check("", &mods.join("isles")).unwrap(),
+        "the mod isles: no mistake found.\n"
+    );
+}

@@ -187,7 +187,7 @@ struct Read {
     /// What a save says it is; `None` for a record without a save's line.
     game: Option<SavedGame>,
     /// The mods of a save that has them.
-    mods: Option<String>,
+    mods: Option<Vec<String>>,
     keep: Keep,
 }
 
@@ -261,8 +261,11 @@ pub fn listen(cx: &mut Client, entry: &Listenable) -> Result<(), Exit> {
     let mods = read.mods.clone();
     let load = |res: &mut Resources| {
         res.set_mods_of_a_save(mods.as_deref());
-        if let Some(c) = &campaign {
-            res.enter_campaign(c);
+        match &campaign {
+            // Its mods are on already, as when it was saved.
+            Some(c) if mods.is_some() => res.set_campaign(Some(c)),
+            Some(c) => res.enter_campaign(c),
+            None => {}
         }
     };
     cx.with_loaded(load, |cx| {

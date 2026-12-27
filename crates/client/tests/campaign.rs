@@ -366,6 +366,7 @@ fn with_a_mod_that_brings_a_campaign(script: Script, mods: &str) -> Harness {
         ("mods/lands/single/saga/campaign.txt", "title my_word\n"),
         ("mods/lands/single/saga/0.txt", ISLE),
         ("mods/lands/multi/xisle.txt", ISLE),
+        ("mods/parent/mod.txt", "mods lands\n"),
         ("single/saga/0.txt", "title chapter\n"),
     ] {
         let path = user.path().join(name);
@@ -394,17 +395,21 @@ fn a_mod_brings_its_campaigns_and_maps_while_it_is_on() {
     assert_eq!(offered(""), (game.to_vec(), false));
     let of_lands = (Some("lands".to_owned()), "saga".to_owned());
     let with_lands = [game.to_vec(), vec![of_lands]].concat();
-    assert_eq!(offered("lands"), (with_lands, true));
+    assert_eq!(offered("lands"), (with_lands.clone(), true));
+    // Each is there once, also if two mods ask for it.
+    assert_eq!(offered("parent,lands"), (with_lands, true));
     assert_eq!(offered(""), (game.to_vec(), false));
 }
 
-/// The save knows its mod: it does not load as the campaign of the same name,
-/// and the mods of the player come back after it.
+/// The save knows its mod: it does not load as the campaign of the same name.
+/// It holds each mod that was loaded, so it needs neither the mod that asked
+/// for another nor what the campaign asks for now. The mods of the player come
+/// back after it.
 #[test]
 fn a_save_of_a_campaign_of_a_mod_loads_with_the_mod_that_is_off_now() {
     use soundrts::saves::{InterfaceState, Slot, load::load_game, wall_now, write_save};
     let script = Script::new().at(400.0).tap(Key::F1);
-    let mut h = with_a_mod_that_brings_a_campaign(script, "lands");
+    let mut h = with_a_mod_that_brings_a_campaign(script, "parent");
     let saga = h.client.res.campaign(Some("lands"), "saga").unwrap();
     h.client.res.enter_campaign(&saga);
     let soundrts::campaign::Chapter::Mission { map, .. } = &saga.chapters[0] else {
@@ -422,6 +427,9 @@ fn a_save_of_a_campaign_of_a_mod_loads_with_the_mod_that_is_off_now() {
     h.client.res.set_map(None);
     h.client.res.set_campaign(None);
     h.client.res.set_mods("");
+    let mods = h.user_dir.path().join("mods");
+    std::fs::remove_dir_all(mods.join("parent")).unwrap();
+    std::fs::write(mods.join("lands/single/saga/mods.txt"), "orc").unwrap();
     let mods = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let seen = mods.clone();
     h.client.game.hook = Some(std::rc::Rc::new(move |_, cx| {
@@ -440,4 +448,42 @@ fn a_save_of_a_campaign_of_a_mod_loads_with_the_mod_that_is_off_now() {
         "{said:?}"
     );
     assert_eq!(h.client.res.mods, "");
+}
+
+#[test]
+fn a_save_loads_each_mod_once_and_only_those_installed() {
+    let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
+    let named = [
+        "lands",
+        "LANDS",
+        "../mods/lands",
+        "gone",
+        "lands",
+        "a,lands",
+    ];
+    let named: Vec<String> = named.iter().map(|m| m.to_string()).collect();
+    h.client.res.set_mods_of_a_save(Some(&named));
+    let layers = h.client.res.layers();
+    let layers: Vec<&str> = layers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(layers, ["default", "lands"]);
+}
+
+/// A zip file is read as a folder is, also a map that is a folder in it.
+#[test]
+fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
+    use std::io::Write;
+    let user = tempfile::tempdir().unwrap();
+    let zip = std::fs::File::create(user.path().join("lands.zip")).unwrap();
+    let mut w = zip::ZipWriter::new(zip);
+    for name in ["multi/isle/map.txt", "multi/isle/text/en.txt"] {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(ISLE.as_bytes()).unwrap();
+    }
+    w.finish().unwrap();
+    let package = soundrts::package::Package::from_path(&user.path().join("lands.zip")).unwrap();
+    let (maps, problems) = soundrts::resource::maps_of(&package);
+    assert_eq!(problems, []);
+    assert_eq!(maps[0].name, "isle");
+    assert!(maps[0].resources.is_some());
 }

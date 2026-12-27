@@ -81,7 +81,7 @@ impl Session {
                 map: map.name.clone(),
             },
             title: cx.res.map_title(&map),
-            mods: Some(cx.res.mods.clone()),
+            mods: Some(cx.res.loaded_mod_names()),
         };
         Session {
             kind: SessionKind::Training,
@@ -117,7 +117,7 @@ impl Session {
                 mission_title(&cx.res, &map),
             ]
             .concat(),
-            mods: Some(cx.res.mods.clone()),
+            mods: Some(cx.res.loaded_mod_names()),
         };
         Session {
             kind: SessionKind::Mission,
