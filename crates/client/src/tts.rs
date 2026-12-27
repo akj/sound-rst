@@ -151,8 +151,8 @@ impl Tts {
         });
     }
 
-    /// Silences speech. The stop always reaches the screen reader: the
-    /// estimate may say speech has ended when it has not.
+    /// Silences speech. The stop always reaches the backend: the estimate
+    /// may say speech has ended when it has not.
     pub fn stop(&mut self) {
         // An error here shows again at the next speak.
         let _ = self.backend.stop();

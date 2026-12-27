@@ -569,11 +569,24 @@ fn a_message_cancelled_at_the_screen_reader_is_unheard_and_not_repeated() {
 #[test]
 fn a_message_whose_end_the_screen_reader_never_tells_stays_unheard() {
     let mut h = Harness::new("en", Script::new());
-    info(&mut h.client.voice, "barracks 1 complete");
+    let parts = vec![
+        MsgPart::literal("barracks 1"),
+        MsgPart::Name("ambience/path".into()),
+        MsgPart::literal("complete"),
+    ];
+    let news = News::new(Category::Production, parts);
+    h.client.voice.news(news, Policy::Speak);
     // It waits behind something long that the screen reader says by itself.
     h.speech.report(Progress::Speaking);
     run(&mut h, 10.0);
-    assert_eq!(log(&h), [("barracks 1 complete".to_owned(), Heard::No)]);
+    assert_eq!(log(&h)[0].1, Heard::No);
+    // Walked back to, it is still not heard.
+    h.client.voice.previous();
+    h.speech.report(Progress::Speaking);
+    run(&mut h, 10.0);
+    assert_eq!(log(&h)[0].1, Heard::No);
+    // The rest of the message does not cut what still waits.
+    assert_eq!(h.spoken(), ["barracks 1", "barracks 1"]);
 }
 
 #[test]

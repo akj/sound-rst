@@ -287,13 +287,13 @@ impl VoiceChannel {
 
     /// Starts the next part when the previous one is over. A message the
     /// player silenced at the screen reader is dismissed with its other
-    /// parts.
+    /// parts, and so is one whose end the screen reader never told.
     pub fn update(&mut self) {
         if self.audio.voice_busy() || self.tts.is_speaking() {
             return;
         }
         // Read after the end: a cancel reported in between still counts.
-        if self.tts.was_cancelled() {
+        if self.tts.was_cancelled() || self.tts.went_unreported() {
             self.queue.clear();
         }
         if let Some((part, lv, rv)) = self.queue.pop_front() {
@@ -565,8 +565,10 @@ impl Voice {
             self.cut_current();
         } else if self.channel.get_busy() {
             self.cut_current();
-        } else if self.channel.went_unreported() && self.current_message_is_waiting() {
-            self.log[self.current].heard = Heard::No;
+        } else if self.channel.went_unreported() {
+            if self.current_message_is_waiting() {
+                self.log[self.current].heard = Heard::No;
+            }
         } else {
             self.mark_current_as_said();
         }
