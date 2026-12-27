@@ -9,6 +9,7 @@
 //! reason ([`BadCertificate`]), and nothing is sent. There is no way to go
 //! on regardless, and no plain connection in its place.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -17,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::ServerName;
+use soundrts_protocol::fragments::fragments;
 use soundrts_protocol::game::{Inflater, SeatFrame, decode_frame};
 use soundrts_protocol::{
     ClientMsg, DEFAULT_PORT, Invalid, LobbySnapshot, MAX_MESSAGE_BYTES, Rejection, ServerMsg, Wire,
@@ -330,6 +332,23 @@ impl fmt::Debug for Trust {
 /// own buffers rather than the client's memory.
 pub const EVENT_QUEUE: usize = 1024;
 
+/// The most messages waiting to be sent, while a large one or a server that
+/// does not read holds them up. A server can ask for answers without end
+/// meanwhile, so beyond it the connection is over.
+const OUT_QUEUE: usize = 1024;
+
+/// The most bytes waiting for the socket to take them. The pongs that
+/// answer a server's pings wait there too; beyond it only the last one is
+/// kept.
+const MAX_WRITE_BUFFER: usize = 256 * 1024;
+
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES))
+        .max_write_buffer_size(MAX_WRITE_BUFFER)
+}
+
 /// How a connection notices a server that no longer answers, as when a
 /// cable is pulled: after `ping` with nothing heard it pings the server,
 /// which answers at once, and after `silence` it gives the connection up as
@@ -478,7 +497,7 @@ fn start(dialer: Dialer) -> Opening {
     let timeout = dialer.timeout;
     let transport = dialer.address.transport();
     let (events_tx, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
-    let (out_tx, out_rx) = tokio_mpsc::unbounded_channel();
+    let (out_tx, out_rx) = tokio_mpsc::channel(OUT_QUEUE);
     let (connected_tx, connected_rx) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("soundrts-connection".into())
@@ -498,6 +517,7 @@ fn start(dialer: Dialer) -> Opening {
         link: SocketLink {
             out: Some(out_tx),
             events: Some(events_rx),
+            overfull: false,
             inflater: Inflater::default(),
             thread: Some(thread),
             transport,
@@ -540,8 +560,10 @@ enum Received {
 }
 
 struct SocketLink {
-    out: Option<tokio_mpsc::UnboundedSender<Outgoing>>,
+    out: Option<tokio_mpsc::Sender<Outgoing>>,
     events: Option<tokio_mpsc::Receiver<Received>>,
+    /// More than [`OUT_QUEUE`] messages waited, which is not told yet.
+    overfull: bool,
     inflater: Inflater,
     thread: Option<JoinHandle<()>>,
     transport: Transport,
@@ -549,12 +571,19 @@ struct SocketLink {
 
 impl Link for SocketLink {
     fn send(&mut self, out: Outgoing) {
-        if let Some(tx) = &self.out {
-            let _ = tx.send(out);
+        if let Some(tx) = &self.out
+            && let Err(tokio_mpsc::error::TrySendError::Full(_)) = tx.try_send(out)
+        {
+            self.events = None;
+            self.out = None;
+            self.overfull = true;
         }
     }
 
     fn poll(&mut self) -> Option<NetEvent> {
+        if std::mem::take(&mut self.overfull) {
+            return Some(NetEvent::Closed("too much waits to be sent".into()));
+        }
         Some(match self.events.as_mut()?.try_recv().ok()? {
             Received::Text(text) => match ServerMsg::from_json(&text) {
                 Ok(msg) => NetEvent::Msg(msg),
@@ -608,7 +637,7 @@ const SILENT: &str = "the server stopped answering";
 
 /// How the connection's thread talks with the client.
 struct Channels {
-    out: tokio_mpsc::UnboundedReceiver<Outgoing>,
+    out: tokio_mpsc::Receiver<Outgoing>,
     events: tokio_mpsc::Sender<Received>,
     /// Whether the hello is said.
     connected: mpsc::Sender<Result<(), ConnectError>>,
@@ -628,9 +657,7 @@ fn serve(dialer: Dialer, channels: Channels) {
         }
     };
     runtime.block_on(async move {
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        let config = websocket_config();
         match &dialer.address {
             ServerAddress::Plain(at) => {
                 let url = format!("ws://{}:{}", at.url_host(), at.port);
@@ -745,34 +772,40 @@ where
         }
     }
     let _ = connected.send(Ok(()));
+    // Read while it is written to: a write can wait long for a slow link,
+    // and the server is heard meanwhile.
+    let (mut sink, mut stream) = ws.split();
+    // What is left to send of the message being sent, and whether a frame
+    // of it is being written.
+    let mut outgoing = VecDeque::new();
+    let mut writing = false;
     // When the server was last heard, and whether it was pinged since.
     let mut heard = tokio::time::Instant::now();
     let mut pinged = false;
     let end = loop {
-        let silent = heard + liveness.silence;
+        if !writing && let Some(frame) = outgoing.pop_front() {
+            if let Err(e) = sink.feed(frame).await {
+                break End::Lost(e.to_string());
+            }
+            writing = true;
+        }
         tokio::select! {
             // A dropped connection is closed cleanly first.
             biased;
-            msg = out.recv() => match msg {
-                Some(msg) => {
-                    let message = match msg {
-                        Outgoing::Msg(m) => Message::Text(m.to_json().into()),
-                        Outgoing::Command(bytes) => Message::Binary(bytes.into()),
-                    };
-                    // A server that stops reading blocks the write.
-                    tokio::select! {
-                        sent = ws.send(message) => {
-                            if let Err(e) = sent {
-                                break End::Lost(e.to_string());
-                            }
-                        }
-                        _ = events.closed() => break End::Abandoned,
-                        _ = tokio::time::sleep_until(silent) => break End::Lost(SILENT.into()),
-                    }
-                }
+            msg = out.recv(), if !writing => match msg {
+                Some(msg) => outgoing = fragments(match msg {
+                    Outgoing::Msg(m) => Message::Text(m.to_json().into()),
+                    Outgoing::Command(bytes) => Message::Binary(bytes.into()),
+                }),
                 None => break End::Dropped,
             },
-            incoming = ws.next() => {
+            written = sink.flush(), if writing => match written {
+                Ok(()) => writing = false,
+                Err(e) => break End::Lost(e.to_string()),
+            },
+            // Before what the server sends, of which there may be no end.
+            _ = events.closed() => break End::Abandoned,
+            incoming = stream.next() => {
                 let received = match incoming {
                     Some(Ok(Message::Text(text))) => Some(Received::Text(text)),
                     Some(Ok(Message::Binary(bytes))) => Some(Received::Binary(bytes)),
@@ -794,25 +827,21 @@ where
             }
             _ = tokio::time::sleep_until(heard + liveness.ping), if !pinged => {
                 pinged = true;
-                tokio::select! {
-                    sent = ws.send(Message::Ping(Default::default())) => {
-                        if let Err(e) = sent {
-                            break End::Lost(e.to_string());
-                        }
-                    }
-                    _ = events.closed() => break End::Abandoned,
-                    _ = tokio::time::sleep_until(silent) => break End::Lost(SILENT.into()),
-                }
+                outgoing.push_front(Message::Ping(Bytes::new()));
             }
-            _ = tokio::time::sleep_until(silent) => break End::Lost(SILENT.into()),
-            _ = events.closed() => break End::Abandoned,
+            _ = tokio::time::sleep_until(heard + liveness.silence) => break End::Lost(SILENT.into()),
         }
     };
     match end {
         End::Dropped => {
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
-                if ws.close(None).await.is_ok() {
-                    while let Some(Ok(_)) = ws.next().await {}
+            let deadline = tokio::time::Instant::now() + CLOSE_TIMEOUT;
+            let _ = tokio::time::timeout_at(deadline, async {
+                if sink.close().await.is_ok() {
+                    // The time is looked at here too: a server that never
+                    // pauses leaves the timer no turn.
+                    while tokio::time::Instant::now() < deadline
+                        && let Some(Ok(_)) = stream.next().await
+                    {}
                 }
             })
             .await;
@@ -832,7 +861,147 @@ where
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use soundrts_protocol::{ContentHash, Login, MapBytes, MapData, MapFileName, PROTOCOL_VERSION};
+    use tokio::io::ReadBuf;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
     use super::*;
+
+    /// A server that has a ping ready at every read, and reads only the
+    /// first bytes the client writes. The client drops the connection when
+    /// a write has to wait.
+    struct OnlyPings {
+        reads_yet: usize,
+        client: Option<tokio_mpsc::Receiver<Received>>,
+    }
+
+    impl AsyncRead for OnlyPings {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            buf.put_slice(&[0x89, 0]);
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncWrite for OnlyPings {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.reads_yet == 0 {
+                self.client = None;
+                return Poll::Pending;
+            }
+            let n = buf.len().min(self.reads_yet);
+            self.reads_yet -= n;
+            Poll::Ready(Ok(n))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn a_connection_dropped_while_a_message_waits_ends_though_the_server_never_pauses() {
+        assert_eq!(dropped_once_a_map_is_sent(20_000), Ok(()));
+    }
+
+    #[test]
+    fn a_connection_closes_in_time_though_the_server_never_pauses() {
+        assert_eq!(dropped_once_a_map_is_sent(usize::MAX), Ok(()));
+    }
+
+    /// Whether the connection ends, dropped after a map of 100 KB is sent to
+    /// [`OnlyPings`].
+    fn dropped_once_a_map_is_sent(reads_yet: usize) -> Result<(), mpsc::RecvTimeoutError> {
+        let (out, out_rx) = tokio_mpsc::channel(OUT_QUEUE);
+        let (events, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
+        let (connected, _connected_rx) = mpsc::channel();
+        out.try_send(Outgoing::Msg(ClientMsg::Map {
+            map: MapData {
+                file_name: MapFileName::new("large.zip").unwrap(),
+                bytes: MapBytes::new(vec![7; 100_000]).unwrap(),
+            },
+        }))
+        .unwrap();
+        drop(out);
+        let (ended_tx, ended) = mpsc::channel();
+        // On a thread, as it would never end if the connection did not.
+        std::thread::spawn(move || {
+            let dialer = Dialer {
+                address: ServerAddress::parse("127.0.0.1").unwrap(),
+                trust: Trust::built_in(),
+                hello: ClientMsg::Hello {
+                    protocol: PROTOCOL_VERSION,
+                    login: Login::new("andrew").unwrap(),
+                    content: ContentHash::new("x").unwrap(),
+                },
+                timeout: Duration::from_secs(60),
+                liveness: Liveness::default(),
+            };
+            let server = OnlyPings {
+                reads_yet,
+                client: Some(events_rx),
+            };
+            let channels = Channels {
+                out: out_rx,
+                events,
+                connected,
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(session(
+                async {
+                    let config = Some(websocket_config());
+                    Ok(WebSocketStream::from_raw_socket(server, Role::Client, config).await)
+                },
+                &dialer,
+                channels,
+            ));
+            let _ = ended_tx.send(());
+        });
+        ended.recv_timeout(Duration::from_secs(20))
+    }
+
+    #[test]
+    fn a_hostile_server_that_never_reads_and_asks_without_end_is_left() {
+        let (out, mut unsent) = tokio_mpsc::channel(OUT_QUEUE);
+        let (_events, events_rx) = tokio_mpsc::channel(EVENT_QUEUE);
+        let mut link = SocketLink {
+            out: Some(out),
+            events: Some(events_rx),
+            overfull: false,
+            inflater: Inflater::default(),
+            thread: None,
+            transport: Transport::Plain,
+        };
+        for _ in 0..OUT_QUEUE {
+            link.send(Outgoing::Msg(ClientMsg::LeaveRoom));
+        }
+        assert!(link.poll().is_none());
+        for _ in 0..OUT_QUEUE {
+            link.send(Outgoing::Msg(ClientMsg::LeaveRoom));
+        }
+        assert!(matches!(link.poll(), Some(NetEvent::Closed(_))));
+        assert!(link.poll().is_none());
+        let waiting = std::iter::from_fn(|| unsent.try_recv().ok()).count();
+        assert_eq!(waiting, OUT_QUEUE);
+    }
 
     /// The address as text, once read: `None` if it is not one.
     fn read(text: &str) -> Option<String> {
