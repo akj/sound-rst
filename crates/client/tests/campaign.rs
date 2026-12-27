@@ -469,6 +469,9 @@ fn a_save_loads_each_mod_once_and_only_those_installed() {
     let layers = h.client.res.layers();
     let layers: Vec<&str> = layers.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(layers, ["default", "lands"]);
+    for of_mod in ["", "/", ".", "lands/single", "../mods/lands"] {
+        assert!(h.client.res.campaign(Some(of_mod), "saga").is_none());
+    }
 }
 
 /// A zip file is read as a folder is, also a map that is a folder in it.

@@ -148,8 +148,9 @@ pub fn check_with(
             mistakes.extend(mistakes_of_recordings(&res, p));
             let mod_is_right = base_is_right(&res).is_ok();
             for c in campaigns_of(p, Some(&p.name)) {
-                match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built) {
-                    Ok(of_the_campaign) => mistakes.extend(of_the_campaign),
+                match mistakes_of_campaign(&mut res, &c, &mut known, &mut not_built, &mut mistakes)
+                {
+                    Ok(()) => {}
                     Err(e) if mod_is_right => {
                         mistakes.extend(c.problems);
                         let at = FileLine::whole(c.resources.name);
@@ -166,12 +167,7 @@ pub fn check_with(
             }
         }
         Target::Campaign(c) => {
-            mistakes.extend(mistakes_of_campaign(
-                &mut res,
-                c,
-                &mut known,
-                &mut not_built,
-            )?);
+            mistakes_of_campaign(&mut res, c, &mut known, &mut not_built, &mut mistakes)?;
         }
         Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built)),
     }
@@ -205,18 +201,18 @@ fn base_is_right(res: &Resources) -> Result<(), String> {
     read.map(|_| ()).map_err(told)
 }
 
-/// Every mistake in a campaign and its missions, read over the mods that it
-/// needs. The error says why it cannot be checked.
+/// Adds every mistake in a campaign and its missions, read over the mods that
+/// it needs. The error says why the rest cannot be checked.
 fn mistakes_of_campaign(
     res: &mut Resources,
     c: &Campaign,
     known: &mut Known,
     not_built: &mut Vec<String>,
-) -> Result<Vec<Problem>, String> {
+    mistakes: &mut Vec<Problem>,
+) -> Result<(), String> {
     let before = res.loaded();
     let file = c.resources.text_file("campaign.txt");
     let in_the_menus = title_words(res, file.as_ref().map_or("", |f| &f.text));
-    let mut mistakes = Vec::new();
     if let Some(needed) = &c.mods {
         let mut below = Below::default();
         for name in names(needed) {
@@ -252,7 +248,7 @@ fn mistakes_of_campaign(
         }
     }
     res.restore(before);
-    Ok(mistakes)
+    Ok(())
 }
 
 /// The names of a list of mods, separated by commas.

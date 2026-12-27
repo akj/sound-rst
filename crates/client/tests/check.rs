@@ -458,7 +458,7 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
             ("lands/rules.txt", "def dragoon\nis_a knight\n"),
             ("lands/single/saga/mods.txt", "orc"),
             ("lands/single/saga/0.txt", &start),
-            ("lands/single/tale/mods.txt", "broken"),
+            ("lands/single/tale/mods.txt", "broken,gone"),
             ("lands/single/tale/0.txt", &start),
             ("lands/single/tale/2.txt", &start),
             ("broken/rules.txt", "def footman\nhp_max fourty\n"),
@@ -480,14 +480,15 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
     let told = check("", &mods.join("lands")).unwrap();
     let lines: Vec<&str> = told.lines().collect();
     assert_eq!(
-        lines[..2],
+        lines[..3],
         [
-            "the mod lands: 2 mistakes.",
+            "the mod lands: 3 mistakes.",
+            "lands/single/tale: it needs the mod gone, which is not installed",
             "lands/single/tale: there is no chapter 1, so chapter 2 is not in the campaign",
         ]
     );
     assert_eq!(
-        lines[2],
+        lines[3],
         "lands/single/tale: it is not checked: the mods that it is read over have a mistake: \
          the rules are refused: broken/rules.txt, line 2: error in footman.hp_max: fourty is \
          not a number"

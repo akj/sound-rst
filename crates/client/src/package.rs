@@ -718,8 +718,11 @@ impl PackageStack {
     }
 
     /// The mod called `name` in the last package that has it, or the one that
-    /// was lent.
+    /// was lent. The name can come from a save: it is that of one folder.
     pub fn find_mod(&self, name: &str) -> Option<Package> {
+        if matches!(name, "" | "." | "..") || name.contains(['/', '\\']) {
+            return None;
+        }
         if let Some(lent) = self.lent.as_ref().filter(|p| p.name == name) {
             return Some(lent.clone());
         }
