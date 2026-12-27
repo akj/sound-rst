@@ -376,14 +376,16 @@ pub async fn open_room(
         watchers: true,
     })
     .await;
-    let mut msg = h.recv().await;
+    // News of the lobby can come first, as of a room that closes late.
+    let to_host = |m: &ServerMsg| !matches!(m, ServerMsg::Lobby { .. });
+    let mut msg = h.skip_until(to_host).await;
     if msg
         == (ServerMsg::SendMap {
             hash: info.hash.clone(),
         })
     {
         h.send(ClientMsg::Map { map: data.clone() }).await;
-        msg = h.recv().await;
+        msg = h.skip_until(to_host).await;
     }
     let ServerMsg::Room {
         change: RoomChange::Entered,

@@ -250,9 +250,11 @@ fn two_players_play_a_game_on_a_server_and_leave_it() {
     type Record = Rc<RefCell<Seen>>;
 
     /// Sends the player's peasants to the next square at turn 10 and back
-    /// at turn 70, and quits at turn `quit_at` if given.
-    fn orders_hook(record: Record, quit_at: Option<i64>) -> GameHook {
-        let done = std::cell::Cell::new(0);
+    /// 60 turns later, and if `quits`, quits 50 turns after that. A client
+    /// that catches up passes over turns, so each comes at that turn or at
+    /// the first one after it.
+    fn orders_hook(record: Record, quits: bool) -> GameHook {
+        let next = std::cell::Cell::new((0, 10));
         Rc::new(move |g, cx| {
             let view = g.view();
             let turn = view.turn();
@@ -273,18 +275,22 @@ fn two_players_play_a_game_on_a_server_and_leave_it() {
                     }
                 }
             }
-            if done.get() == turn || !matches!(turn, 10 | 70) && quit_at.is_none_or(|q| turn != q) {
+            let (step, due) = next.get();
+            if turn < due {
                 return;
             }
-            done.set(turn);
-            if quit_at == Some(turn) {
-                g.send_command(cx, Command::Quit);
+            if step == 2 {
+                next.set((3, i64::MAX));
+                if quits {
+                    g.send_command(cx, Command::Quit);
+                }
                 return;
             }
             let Some((_, Some(home))) = peasants.first().copied() else {
                 return;
             };
-            let target = if turn == 10 {
+            next.set((step + 1, turn + [60, 50][step]));
+            let target = if step == 0 {
                 let sq = view.square(home);
                 let Some(next) = [(1, 0), (-1, 0), (0, 1), (0, -1)]
                     .iter()
@@ -341,7 +347,7 @@ fn two_players_play_a_game_on_a_server_and_leave_it() {
         s = s.wait_for("Menu please make a selection");
         let mut h = harness("andrew", s.progress(andrew_progress));
         let record: Record = Rc::default();
-        h.client.game.hook = Some(orders_hook(record.clone(), Some(120)));
+        h.client.game.hook = Some(orders_hook(record.clone(), true));
         let maps = h.client.res.multiplayer_maps();
         let jl1 = maps.iter().find(|m| m.name == "jl1").unwrap();
         std::fs::write(
@@ -374,7 +380,7 @@ fn two_players_play_a_game_on_a_server_and_leave_it() {
         s = s.wait_for("Menu please make a selection");
         let mut h = harness("bob", s);
         let record: Record = Rc::default();
-        h.client.game.hook = Some(orders_hook(record.clone(), None));
+        h.client.game.hook = Some(orders_hook(record.clone(), false));
         let _ = soundrts::multiplayer::connect(&mut h.client, &bob_address, None);
         let r = record.borrow();
         (
@@ -390,7 +396,7 @@ fn two_players_play_a_game_on_a_server_and_leave_it() {
     let (andrew_said, andrew_log, andrew_turn, andrew_target, andrew_seen) = join("andrew", andrew);
     server.shutdown();
 
-    // Andrew quit at turn 120; Bob's game ended then, with his victory.
+    // Andrew quit at turn 120 or soon after; Bob's game ended then, with his victory.
     assert!(andrew_turn >= 120, "andrew: {andrew_turn} turns");
     assert!(bob_turn >= 120, "bob: {bob_turn} turns");
     for (who, log, said) in [

@@ -2002,8 +2002,9 @@ async fn a_watcher_returns_unheard_and_one_away_too_long_stops_watching() {
     let token = c.token.clone();
     let old = std::mem::replace(&mut c.c, Client::connect(addr).await);
     old.close().await;
-    d.c.close().await;
+    // Before the close: the server starts to wait as soon as it reads it.
     let lost = Instant::now();
+    d.c.close().await;
     let at = a.time() / 300 + 6;
     a.play_to(at).await;
     let (mut back, _) = Client::hello(addr, "carol").await;
@@ -2012,7 +2013,8 @@ async fn a_watcher_returns_unheard_and_one_away_too_long_stops_watching() {
     c.until_seated().await;
     assert_eq!(c.role, Role::Watcher);
     let returned = c.time();
-    let at = a.time() / 300 + 4;
+    // Andrew may not have read as far as the turn that Carol is back at.
+    let at = a.time().max(returned) / 300 + 4;
     tokio::join!(a.play_to(at), c.play_to(at));
     assert!(as_the_player_had(&c, &a, returned) > 2);
     let dave = login("dave");
