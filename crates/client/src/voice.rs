@@ -33,6 +33,11 @@ use crate::tts::Tts;
 /// The log keeps at most this many messages; past it, the oldest goes.
 pub const LOG_LIMIT: usize = 1000;
 
+/// A line of a story that the screen reader silences is said again at most
+/// this many times in a row, with no answer between: a screen reader that
+/// silences it each time must not hold the story up for ever.
+const STORY_REPEATS: u8 = 3;
+
 /// Speaker volumes of a message that is not placed.
 const CENTERED: (f64, f64) = (DEFAULT_VOLUME, DEFAULT_VOLUME);
 
@@ -439,11 +444,15 @@ pub struct Voice {
     held: Vec<(News, Policy)>,
     /// The lines of a story that the world waits for: cut off, by an
     /// answer, a silence or the screen reader, they wait to be said again;
-    /// only a skip gives them up.
+    /// only a skip gives them up, or the screen reader's silence after
+    /// [`STORY_REPEATS`].
     story: Vec<EntryId>,
     /// The message of the log that the screen reader silenced, until the
     /// voice starts another: a skip skips it.
     cancelled: Option<EntryId>,
+    /// The message of the log that the screen reader silenced last, and how
+    /// many times in a row, with no answer between.
+    silenced: Option<(EntryId, u8)>,
     channel: VoiceChannel,
     input: Input,
     clock: ClockRef,
@@ -469,6 +478,7 @@ impl Voice {
             held: Vec::new(),
             story: Vec::new(),
             cancelled: None,
+            silenced: None,
             channel,
             input,
             clock,
@@ -546,11 +556,28 @@ impl Voice {
     fn stop_current(&mut self) {
         if self.channel.was_cancelled() {
             self.cancelled = self.log.get(self.current).map(|e| e.id);
+            self.count_silenced();
             self.cut_current();
         } else if self.channel.get_busy() {
             self.cut_current();
         } else {
             self.mark_current_as_said();
+        }
+    }
+
+    /// The screen reader silenced the message being said: a line of a story
+    /// silenced too many times in a row is given up as other news is.
+    fn count_silenced(&mut self) {
+        let Some(id) = self.cancelled else {
+            return;
+        };
+        let times = match self.silenced {
+            Some((last, n)) if last == id => n + 1,
+            _ => 1,
+        };
+        self.silenced = Some((id, times));
+        if times > STORY_REPEATS {
+            self.story.retain(|&line| line != id);
         }
     }
 
@@ -562,6 +589,9 @@ impl Voice {
     /// Starts saying `parts` on the voice channel.
     fn play(&mut self, parts: &[Kept], volumes: (f64, f64), kind: VoiceKind, which: Parts) {
         self.cancelled = None;
+        if kind != VoiceKind::Info {
+            self.silenced = None;
+        }
         self.channel.play(parts, volumes, kind, which);
     }
 
