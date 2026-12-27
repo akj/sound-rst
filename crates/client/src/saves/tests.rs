@@ -427,8 +427,8 @@ fn upgraded_while_selected(loaded: bool) {
 }
 
 /// Opens the item that `letters` lead to in the single-player menu, taps
-/// `keys` two seconds apart, each while the one before is still answered or
-/// after, and leaves once the menu's title is back.
+/// `keys` two seconds apart, whether or not the voice has finished, and
+/// leaves once the menu's title is back.
 fn in_the_single_player_menu(h: &mut Harness, live: &LiveKeys, letters: &str, keys: &[Key]) {
     let mut at = h.clock.now() + 3.0;
     live.type_at(at, 2.0, letters);
@@ -442,9 +442,9 @@ fn in_the_single_player_menu(h: &mut Harness, live: &LiveKeys, letters: &str, ke
     assert_eq!(left, Ok(()), "a game was played: {:?}", h.said_since(0));
 }
 
-/// Checks that `words` were said since the event `from`, to their end, and
-/// that `next` is what was said after them.
-fn said_whole(h: &Harness, from: usize, words: &str, next: &str) {
+/// For how many seconds `words` were said since the event `from`, before
+/// `next`, which must be what was said after them.
+fn seconds_said(h: &Harness, from: usize, words: &str, next: &str) -> f64 {
     let started: Vec<(f64, String)> = h
         .utterance_log
         .events_from(from)
@@ -459,12 +459,14 @@ fn said_whole(h: &Harness, from: usize, words: &str, next: &str) {
         .position(|(_, s)| s == words)
         .unwrap_or_else(|| panic!("{words:?} is not in {started:?}"));
     assert_eq!(started[i + 1].1, next, "{started:?}");
-    // The speech device of the tests takes a tenth of a second a character.
-    let took = started[i + 1].0 - started[i].0;
-    assert!(
-        took > 0.1 * words.len() as f64 - 0.01,
-        "{took} s: {started:?}"
-    );
+    started[i + 1].0 - started[i].0
+}
+
+/// Checks that `words` were said to their end, then `next`. The speech
+/// device of the tests takes a tenth of a second a character.
+fn said_whole(h: &Harness, from: usize, words: &str, next: &str) {
+    let took = seconds_said(h, from, words, next);
+    assert!(took > 0.1 * words.len() as f64 - 0.01, "{words}: {took} s");
 }
 
 /// Each game is tried from the single-player menu, whose title follows. The
@@ -508,8 +510,8 @@ fn the_reason_a_game_is_not_loaded_or_listened_to_is_said_to_its_end() {
             said_whole(&h, start, words, "please make a selection");
         }
     }
-    // A command of a player the game does not have is refused when its turn
-    // comes: a listener hears that in the game.
+    // The command that waits for the next turn is of a player the game does
+    // not have. Only loading reads it: a listener's game ends before it.
     let changed = good.replacen(r#""commands":[[0,"#, r#""commands":[[9,"#, 1);
     assert_ne!(changed, good);
     std::fs::write(&path, changed).unwrap();
@@ -525,12 +527,12 @@ fn a_key_ends_the_reason_and_the_menu_says_its_title() {
     // The second Down comes during the reason: it moves to no item.
     let keys = [Key::Down, Key::Return, Key::Down];
     in_the_single_player_menu(&mut h, &live, "l", &keys);
+    let reason = "cannot load , the file is damaged";
+    let took = seconds_said(&h, 0, reason, "please make a selection");
+    assert!(took < 1.0, "{took} s");
     let said = h.said_since(0);
-    let reason = said
-        .iter()
-        .position(|s| s == "cannot load , the file is damaged");
     assert_eq!(
-        said[reason.unwrap() + 1..],
+        said[said.len() - 2..],
         ["please make a selection", "go back to the previous menu"]
     );
 }
