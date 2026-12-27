@@ -2360,11 +2360,10 @@ fn a_hostile_server_that_asks_for_a_new_rooms_map_again_and_again_gets_it_once()
     }
     soundrts::net::pump(&mut h.client);
     let sent = server.sent();
-    assert!(
-        matches!(sent[..], [ClientMsg::Map { .. }]),
-        "{}",
-        sent.len()
-    );
+    let [ClientMsg::Map { map }] = &sent[..] else {
+        panic!("{} messages sent", sent.len());
+    };
+    assert_eq!(map.hash(), hash);
 }
 
 /// Carol watches Andrew's game against a computer on jl1, on a fake
