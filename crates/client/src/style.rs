@@ -728,6 +728,9 @@ fn parse(files: &[TextFile], exists: &dyn Fn(&str) -> bool) -> (Objects, Vec<Pro
 /// Reads the lines of a file into `dict`.
 fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> Vec<Problem> {
     let mut problems = FileProblems::of(&file.path);
+    // The object that the lines are of, by its place: its name can fill the
+    // file, and is looked up once.
+    let mut current: Option<usize> = None;
     let mut name = "(the name is missing)".to_owned();
     // After an object refused for the limit, its lines are ignored without
     // a problem each.
@@ -739,30 +742,35 @@ fn read(dict: &mut Objects, file: &TextFile, exists: &dyn Fn(&str) -> bool) -> V
         };
         let mut r = Reader {
             line,
-            object: &start_of(&name, 100),
+            object: &name,
             attr: &start_of(first, 100),
             exists,
             problems: &mut problems,
         };
         match first.as_str() {
-            "clear" => dict.clear(),
+            "clear" => {
+                dict.clear();
+                current = None;
+            }
             "def" => match rest.first() {
                 Some(n) if dict.contains_key(n) || dict.len() < MAX_STYLE_OBJECTS => {
-                    name = n.clone();
+                    name = start_of(n, 100).into_owned();
                     refused = false;
-                    dict.entry(name.clone()).or_default();
+                    let entry = dict.entry(n.clone());
+                    current = Some(entry.index());
+                    entry.or_default();
                 }
                 Some(n) => {
-                    problems.add(line, {
-                        format!("more than {MAX_STYLE_OBJECTS} objects; {n} ignored")
-                    });
+                    let n = start_of(n, 100);
+                    let what = format!("more than {MAX_STYLE_OBJECTS} objects; {n} ignored");
+                    problems.add(line, what);
                     refused = true;
                 }
                 None => r.refuse("a definition without a name"),
             },
             _ if refused => {}
-            _ => match dict.get_mut(&name) {
-                Some(object) => {
+            _ => match current.and_then(|i| dict.get_index_mut(i)) {
+                Some((_, object)) => {
                     if !object.set(first, rest, &mut r) {
                         r.refuse("the game has no attribute of this name");
                     }

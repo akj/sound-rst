@@ -143,7 +143,7 @@ pub fn check_with(
     }
 
     // What is wrong without the package is not its mistake.
-    let mut known = HashSet::new();
+    let mut known = Known::default();
     mistakes_of_layers(&mut res, &mut known);
     // Which maps wait for rules without a mistake.
     let mut not_built = Vec::new();
@@ -309,12 +309,69 @@ fn open(path: &Path) -> Result<Target, String> {
     Err("it holds no file that the game reads".to_owned())
 }
 
+/// What is told already, as the same files are read again: in each language,
+/// and for each map over them.
+#[derive(Default)]
+struct Known {
+    problems: HashSet<Problem>,
+    /// The files with more mistakes than their reader lists. One reading of
+    /// such a file counts them all, so no other reading adds to it.
+    counted: HashSet<String>,
+}
+
+impl Known {
+    /// The problems of these readings of the same files that are new. Of a
+    /// file with more than its reader lists, those of the reading that has
+    /// the most.
+    fn new_of(&mut self, readings: Vec<Vec<Problem>>) -> Vec<Problem> {
+        let mut most: HashMap<String, (usize, usize)> = HashMap::new();
+        for (i, reading) in readings.iter().enumerate() {
+            let mut totals: HashMap<&str, (usize, bool)> = HashMap::new();
+            for problem in reading {
+                let total = totals.entry(&problem.at.file).or_default();
+                total.0 = total.0.saturating_add(problem.count());
+                total.1 |= matches!(problem.what, What::More(_));
+            }
+            for (file, (total, _)) in totals.into_iter().filter(|(_, (_, more))| *more) {
+                let best = most.entry(file.to_owned()).or_insert((i, total));
+                if total > best.1 {
+                    *best = (i, total);
+                }
+            }
+        }
+        let mut new = Vec::new();
+        for (i, reading) in readings.into_iter().enumerate() {
+            for problem in reading {
+                let file = &problem.at.file;
+                let is_of_another = most.get(file).is_some_and(|(best, _)| *best != i);
+                if !is_of_another
+                    && !self.counted.contains(file)
+                    && self.problems.insert(problem.clone())
+                {
+                    new.push(problem);
+                }
+            }
+        }
+        self.counted.extend(most.into_keys());
+        new
+    }
+
+    /// The next map can have the same mistakes in its files, which every
+    /// game calls the same.
+    fn forget_the_map(&mut self) {
+        let is_of_a_map = |file: &str| file.starts_with("map/");
+        self.problems.retain(|m| !is_of_a_map(&m.at.file));
+        self.counted.retain(|file| !is_of_a_map(file));
+    }
+}
+
 /// Every mistake in the files of the layers that is not `known` yet: the
 /// phrases, the style and the keys in every language, the help, the rules
 /// and the computer players.
-fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<Problem> {
-    let mut mistakes = Vec::new();
+fn mistakes_of_layers(res: &mut Resources, known: &mut Known) -> Vec<Problem> {
+    let mut readings = Vec::new();
     for language in res.available_languages() {
+        let mut mistakes = Vec::new();
         for file in res.files_of_language(&language) {
             // What a text that is not UTF-8 is read as.
             let mut lines = (1_usize..).zip(file.text.split('\n'));
@@ -327,8 +384,10 @@ fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<
         mistakes.extend(res.problems().to_vec());
         let files = game_bindings_text(res, Path::new(""));
         mistakes.extend(Bindings::new().load(&files, &GameCommand::parse));
+        readings.push(mistakes);
     }
     res.set_language("en");
+    let mut mistakes = Vec::new();
     for help in [InterfaceFile::MENU_HELP, InterfaceFile::GAME_HELP] {
         mistakes.extend(read_help_table(res, help).1);
     }
@@ -341,28 +400,8 @@ fn mistakes_of_layers(res: &mut Resources, known: &mut HashSet<Problem>) -> Vec<
             mistakes.extend(ai.warnings);
         }
     }
-    // A file is read again in each language, and for each map over it.
-    mistakes.retain(|m| matches!(m.what, What::More(_)) || known.insert(m.clone()));
-    // One language, or the words of a mission, can leave out what another
-    // tells. A file has one count: the most of the first time it is read.
-    let mut most: HashMap<String, usize> = HashMap::new();
-    for m in &mistakes {
-        if let What::More(n) = m.what {
-            let most = most.entry(m.at.file.clone()).or_default();
-            *most = n.max(*most);
-        }
-    }
-    mistakes.retain(|m| match m.what {
-        What::More(n) => {
-            let counted = Problem {
-                at: m.at.clone(),
-                what: What::More(0),
-            };
-            most.get(&m.at.file) == Some(&n) && known.insert(counted)
-        }
-        What::Mistake(_) => true,
-    });
-    mistakes
+    readings.push(mistakes);
+    known.new_of(readings)
 }
 
 /// Each word of the title of a map or of a `campaign.txt`, with its line and
@@ -466,7 +505,7 @@ fn mistakes_of_recordings(res: &Resources, package: &Package) -> Vec<Problem> {
 fn mistakes_of_map(
     res: &mut Resources,
     map: &Map,
-    known: &mut HashSet<Problem>,
+    known: &mut Known,
     not_built: &mut Vec<String>,
 ) -> Vec<Problem> {
     let name = &map.name;
@@ -495,8 +534,7 @@ fn mistakes_of_map(
             }
             mistakes.push(mistake);
         }
-        // The next map can have the same.
-        known.retain(|m| !m.at.file.starts_with("map/"));
+        known.forget_the_map();
         mistakes.extend(mistakes_of_recordings(res, package));
     }
     match Rules::load(&[res.rules_text()]) {

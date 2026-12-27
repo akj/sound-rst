@@ -355,8 +355,9 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
     use std::io::Write;
     let dir = tempfile::tempdir().unwrap();
     let saga = dir.path().join("saga");
-    // Each mission names the first word of the help.
     let helps: String = (0..104).map(|n| format!("word_{n}\n")).collect();
+    // Each mission has words for the first of the help.
+    let mission_words: String = (0..50).map(|n| format!("word_{n} = help\n")).collect();
     let gets = format!("def easy\nget {}typo_a typo_b\n", "footman ".repeat(125));
     write(
         &saga,
@@ -372,6 +373,7 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
         for (name, text) in [
             ("map.txt", map.as_str()),
             ("rules.txt", "def footman\nhp_max x\n"),
+            ("text/en.txt", mission_words.as_str()),
         ] {
             w.start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
