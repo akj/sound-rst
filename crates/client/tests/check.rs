@@ -232,7 +232,7 @@ fn the_mods_that_the_needed_mods_need_are_read_once() {
     );
     assert_eq!(
         check_with(&paths, "top", "", "top").unwrap_err(),
-        "the mods that it is read over include top itself: a mod that it needs, or --mods, names it"
+        "the mods that it is read over include top itself: a mod that it needs, --mods or --soundpacks, names it"
     );
 }
 
@@ -505,4 +505,30 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
         check("", &mods.join("isles")).unwrap(),
         "the mod isles: no mistake found.\n"
     );
+}
+
+/// The help of a soundpack below it does not hide its own.
+#[test]
+fn a_soundpack_is_checked_over_other_soundpacks() {
+    let user = tempfile::tempdir().unwrap();
+    let mods = user.path().join("mods");
+    write(
+        &mods,
+        &[
+            ("bells/ui/menu_help.txt", "footman\n"),
+            ("drums/ui/menu_help.txt", "no_such\n"),
+        ],
+    );
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let checked = check_with(&paths, "", "bells", "drums").unwrap();
+    assert_eq!(
+        checked.text,
+        "the soundpack drums: 1 mistake.\n\
+         drums/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n"
+    );
+    assert!(check_with(&paths, "", "drums", "drums").is_err());
 }

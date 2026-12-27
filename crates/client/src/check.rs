@@ -97,7 +97,7 @@ pub fn check_with(
     let what = match &target {
         Target::Mod(p) => {
             let mut below = Below::default();
-            for name in names(mods) {
+            for name in names(mods).chain(names(soundpacks)) {
                 below.add(&res, name, "");
             }
             below.missing.clear();
@@ -107,7 +107,7 @@ pub fn check_with(
                 let name = &p.name;
                 return Err(format!(
                     "the mods that it is read over include {name} itself: a mod that it needs, \
-                     or --mods, names it"
+                     --mods or --soundpacks, names it"
                 ));
             }
             mistakes.append(&mut below.missing);
@@ -137,8 +137,16 @@ pub fn check_with(
     match &target {
         Target::Mod(p) => {
             res.packages.lend(p.clone());
-            res.set_mods(&format!("{},{}", res.mods, p.name));
-            if !res.mods.split(',').any(|m| m == p.name) {
+            // On top of the others of its kind, as nothing else hides it.
+            let with_it = |others: &str| format!("{others},{}", p.name);
+            let read = if p.is_a_soundpack() {
+                res.set_soundpacks(&with_it(&res.soundpacks));
+                &res.soundpacks
+            } else {
+                res.set_mods(&with_it(&res.mods));
+                &res.mods
+            };
+            if !read.split(',').any(|m| m == p.name) {
                 return Err(format!(
                     "{:?} cannot be the name of a mod: it has a comma, or a blank at an end",
                     p.name

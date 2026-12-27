@@ -914,14 +914,14 @@ impl Resources {
     /// The campaign `name` that the mod `of_mod` brings, on or not, or one
     /// that no mod brings.
     pub fn campaign(&self, of_mod: Option<&str>, name: &str) -> Option<Campaign> {
-        let found = |package: &Package| {
-            let campaigns = campaigns_of(package, of_mod).into_iter();
-            campaigns.into_iter().find(|c| c.name == name)
+        let named = |campaigns: Vec<Campaign>| campaigns.into_iter().find(|c| c.name == name);
+        let Some(of_mod) = of_mod else {
+            let mut packages = self.packages.all.iter();
+            return packages.find_map(|p| named(campaigns_of(p, None)));
         };
-        match of_mod {
-            Some(of_mod) => found(&self.packages.find_mod(of_mod)?),
-            None => self.packages.all.iter().find_map(found),
-        }
+        // Its name is that of its folder, whatever the capitals of `of_mod`.
+        let of_mod = self.packages.find_mod(of_mod)?;
+        named(campaigns_of(&of_mod, Some(&of_mod.name)))
     }
 }
 
