@@ -6,9 +6,10 @@
 //! game data: the host starts a game with [`ClientMsg::Start`] and
 //! the texts it is built from.
 //!
-//! Each message of the lobby is one WebSocket text frame holding one JSON
-//! object. Everything a seat is told of a game, and a player's commands,
-//! are binary frames encoded by the [`game`] module. Every type that
+//! Each message of the lobby is one WebSocket text message holding one
+//! JSON object. Everything a seat is told of a game, and a player's
+//! commands, are binary messages encoded by the [`game`] module. A long
+//! message goes in several frames ([`fragments`]). Every type that
 //! crosses the wire checks its own limits when it is read, so a value of
 //! these types is always valid.
 
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use soundrts_world::msg::MsgPart;
 pub use soundrts_world::{Income, Skill};
 
+pub mod fragments;
 pub mod game;
 
 /// Changes whenever a message changes shape. Client and server must agree.
