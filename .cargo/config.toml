@@ -1,2 +1,8 @@
 [alias]
 fetch-upstream = "run --quiet --package soundrts-import --bin fetch-upstream"
+
+# Each test program carries the line numbers of everything it links. Compressed,
+# they take a third of the space, and backtraces still read them. On Windows
+# they are in .pdb files, which have no such setting.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-Clink-arg=-Wl,--compress-debug-sections=zlib"]
