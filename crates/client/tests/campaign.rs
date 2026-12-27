@@ -334,10 +334,14 @@ fn a_campaign_says_that_it_leaves_out_mods_that_are_on() {
         assert_eq!(result, Ok(()));
         let back = ["saga", "go back to the previous menu"];
         let expected: Vec<&str> = notice.into_iter().chain(back).collect();
-        assert_eq!(h.said_since(0), expected, "{on:?} on, {named:?} named");
+        assert_eq!(
+            h.said_since(0),
+            expected,
+            "{on:?} and {soundpacks:?} on, {named:?} named"
+        );
         // The title waits for the end of the notice.
         let said = said_at(&h);
-        assert!(notice.is_none() || said[1].0 - said[0].0 > 1.0, "{said:?}");
+        assert!(notice.is_none() || said[1].0 - said[0].0 > 3.0, "{said:?}");
     }
 }
 
@@ -369,7 +373,7 @@ fn the_notice_of_a_campaign_is_said_once_and_only_a_later_key_cuts_it() {
     let notice = said.iter().position(|(_, s)| s == WITHOUT_YOURS).unwrap();
     let said = &said[notice - 1..];
     let (started, title) = (said[1].0, said[2].0);
-    assert!(started < 41.0 && title >= 42.0, "{said:?}");
+    assert!(started < 41.0 && (42.0..42.5).contains(&title), "{said:?}");
     let words: Vec<&str> = said.iter().map(|(_, s)| s.as_str()).collect();
     assert_eq!(
         words[..8],

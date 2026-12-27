@@ -406,8 +406,8 @@ fn write_ini(sections: &[(String, Vec<(String, String)>)]) -> String {
 }
 
 /// Plays a campaign with its mods and its resources: runs its chapter menu
-/// once. The player's mods come back after it, unlike in the original. Those
-/// that it leaves out are told once, before the menu.
+/// once. The player's mods come back after it, unlike in the original. If it
+/// leaves any out, that is said once, before the menu.
 pub fn run_campaign(cx: &mut Client, campaign: Rc<Campaign>) -> Result<(), Exit> {
     let yours = cx.res.loaded_mod_names();
     cx.with_loaded(
