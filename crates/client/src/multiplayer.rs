@@ -127,7 +127,10 @@ fn wait_for<T>(
             break;
         }
         events.into_iter().for_each(|e| cx.input.post(e));
-        if cx.clock.now() >= quiet_until {
+        if cx.clock.now() < quiet_until {
+            // What is being said goes on.
+            menu.handle(cx, None)?;
+        } else {
             if let Some(phrase) = slow.take() {
                 cx.voice.item(&msg(phrase));
             }

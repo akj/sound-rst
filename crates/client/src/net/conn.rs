@@ -607,6 +607,7 @@ impl SocketLink {
     /// Ends the connection, whose thread then stops.
     fn unreadable(&mut self, why: &Invalid) -> NetEvent {
         self.events = None;
+        self.out = None;
         NetEvent::Closed(format!("cannot read a message from the server: {why}"))
     }
 }
@@ -783,10 +784,11 @@ where
     } = channels;
     let (timeout, liveness) = (dialer.timeout, dialer.liveness);
     // A client that gives the connection up meanwhile waits for none of
-    // it.
+    // it, and one that gave it up already does not connect.
     let connecting = tokio::select! {
-        c = tokio::time::timeout(timeout, connect) => c,
+        biased;
         _ = events.closed() => return,
+        c = tokio::time::timeout(timeout, connect) => c,
     };
     let mut ws = match connecting {
         Ok(Ok(ws)) => ws,
