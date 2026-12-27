@@ -458,6 +458,7 @@ impl World {
     /// for, the lookouts are not found: each question must ask the units
     /// themselves, since only the units asked reveal it.
     fn find_lookouts(&mut self, p: PlayerId, mut in_view: InView) -> Res {
+        self.lookouts.found = false;
         let n = self.squares.len();
         let by_square = &mut self.lookouts.by_square;
         by_square.iter_mut().for_each(Vec::clear);
