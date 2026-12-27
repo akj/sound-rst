@@ -349,7 +349,7 @@ Alerts get one more thing: every alert is tied to a place, and one key jumps the
 - **The measured rate is not a number in a file.** It is a calibration in the options menu: the game speaks a sentence, you press a key when it ends, and the game computes your characters per second. That takes ten seconds, works for any screen reader, and can be redone whenever you change your speech rate.
 - **Two things only your ears can settle about the NVDA route:** whether NVDA's own speech (key echo, focus changes) cuts in on the game's, and whether the synchronous call behaves at your speech rate as the documentation says.
 
-**The stop key always reaches the screen reader.**
+**The stop key reaches the screen reader even when the estimate says that speech is over.** With `nvda_direct`, it is sent only while something of the game's may be being said.
 
 **The screen reader is called from its own thread.** The NVDA call above blocks until speech ends, so it must be; and it means a slow call never delays a key or a sound. A thread blocked in that call cannot hear a request to stop, so stopping goes by its own path, and each utterance has an identity so that a call returning late cannot end a newer one.
 
@@ -658,7 +658,7 @@ The recordings are why a change this size is safe to attempt, so the tests are p
 
 **Speech track A. The speech backend.** Medium: about two pull requests. One listening session. Runs alongside phase 1, in `voice.rs` and `tts.rs` only.
 
-- NVDA's synchronous call on its own thread, with the current client file, switched on by a setting until you have heard it. The end of speech from NVDA; the estimate, as now, for everything else. The stop key always reaches the screen reader. A news message that is cut off goes back in the queue.
+- NVDA's synchronous call on its own thread, with the current client file, switched on by a setting until you have heard it. The end of speech from NVDA; the estimate, as now, for everything else. The stop key reaches the screen reader even when the estimate says that speech is over. A news message that is cut off goes back in the queue.
 - Stopping has its own path. A thread blocked in the synchronous call cannot hear a request to stop, and a call that returns late must not end a newer message, so each utterance has an identity.
 - The calibration is not in this track. It needs an options-menu item and a saved setting, which are phase 2's files.
 - Done when: at your normal speech rate nothing is cut off early and there are no silences between queued messages. Only you can check that.

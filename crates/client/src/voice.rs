@@ -163,6 +163,8 @@ impl UtteranceLog {
 pub struct VoiceChannel {
     tts: Tts,
     queue: VecDeque<(Spoken, f64, f64)>,
+    /// A part of the message that is over may not have been heard.
+    unheard_part: bool,
     audio: Audio,
     sounds: Sounds,
     clock: ClockRef,
@@ -184,6 +186,7 @@ impl VoiceChannel {
         VoiceChannel {
             tts,
             queue: VecDeque::new(),
+            unheard_part: false,
             audio,
             sounds,
             clock,
@@ -217,6 +220,7 @@ impl VoiceChannel {
         }
         self.silence();
         self.queue.clear();
+        self.unheard_part = false;
         for part in spoken {
             self.queue.push_back((part, lv, rv));
         }
@@ -280,22 +284,24 @@ impl VoiceChannel {
         self.tts.was_cancelled()
     }
 
-    /// Whether the screen reader never told the end of the message.
-    fn went_unreported(&self) -> bool {
-        self.tts.went_unreported()
+    /// Whether the screen reader never told that a part of the message was
+    /// heard or silenced.
+    fn may_be_unheard(&self) -> bool {
+        self.unheard_part || self.tts.may_be_unheard()
     }
 
     /// Starts the next part when the previous one is over. A message the
     /// player silenced at the screen reader is dismissed with its other
-    /// parts, and so is one whose end the screen reader never told.
+    /// parts.
     pub fn update(&mut self) {
         if self.audio.voice_busy() || self.tts.is_speaking() {
             return;
         }
         // Read after the end: a cancel reported in between still counts.
-        if self.tts.was_cancelled() || self.tts.went_unreported() {
+        if self.tts.was_cancelled() {
             self.queue.clear();
         }
+        self.unheard_part |= self.tts.may_be_unheard();
         if let Some((part, lv, rv)) = self.queue.pop_front() {
             match part {
                 Spoken::Text(t) => self.tts.speak(&t),
@@ -558,14 +564,14 @@ impl Voice {
 
     /// The message of the queue being said stops: silenced at the screen
     /// reader, or still being said, it is cut off; over, it is said, unless
-    /// the screen reader never told its end: then it stays unheard.
+    /// the screen reader never told so: then it stays unheard.
     fn stop_current(&mut self) {
         if self.channel.was_cancelled() {
             self.cancelled = self.log.get(self.current).map(|e| e.id);
             self.cut_current();
         } else if self.channel.get_busy() {
             self.cut_current();
-        } else if self.channel.went_unreported() {
+        } else if self.channel.may_be_unheard() {
             if self.current_message_is_waiting() {
                 self.log[self.current].heard = Heard::No;
             }

@@ -26,6 +26,9 @@ pub enum SpeechEnd {
     /// It was silenced by something other than the game: the player's
     /// key at the screen reader.
     Cancelled,
+    /// The screen reader no longer follows it: it may have been silenced, or
+    /// may still be being said, so the end is estimated.
+    Unsure,
 }
 
 /// What a backend knows of the last utterance it was given.
@@ -165,16 +168,21 @@ impl Tts {
         };
         let now = microseconds(self.clock.now());
         match self.backend.progress() {
-            Progress::Unknown => said.end_us > now,
+            Progress::Unknown | Progress::Ended(SpeechEnd::Unsure) => said.end_us > now,
             Progress::Speaking => said.limit_us > now,
-            Progress::Ended(_) => false,
+            Progress::Ended(SpeechEnd::Finished | SpeechEnd::Cancelled) => false,
         }
     }
 
-    /// Whether the backend should have reported the end of the last utterance
-    /// and has not in time: it may never have been said.
-    pub fn went_unreported(&self) -> bool {
-        self.said.is_some() && !self.is_speaking() && self.backend.progress() == Progress::Speaking
+    /// Whether the last utterance is over, and the backend, which reports
+    /// ends, never said that the player heard it or silenced it.
+    pub fn may_be_unheard(&self) -> bool {
+        self.said.is_some()
+            && !self.is_speaking()
+            && matches!(
+                self.backend.progress(),
+                Progress::Speaking | Progress::Ended(SpeechEnd::Unsure)
+            )
     }
 
     /// Whether the last utterance was silenced at the screen reader, and
