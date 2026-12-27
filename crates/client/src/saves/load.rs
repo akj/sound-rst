@@ -9,11 +9,13 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use soundrts_world::msg::{Cue, Msg, Phrase, comma, cue, msg, nb2msg};
+use soundrts_world::msg::{Cue, Phrase, comma, cue, msg, nb2msg};
 use soundrts_world::{Completeness, ControllerKind, Host, Record, ReplayError};
 
-use super::{InterfaceState, SaveInfo, Saved, SavedGame, list_saves, played_seat, read_save};
-use super::{spoken_entry, wall_now};
+use super::{
+    InterfaceState, LoadError, SaveInfo, Saved, SavedGame, list_saves, played_seat, read_save,
+};
+use super::{say_whole, spoken_entry, wall_now};
 use crate::client::Client;
 use crate::input::{Event, InputPoint, Key};
 use crate::mapfile::Map;
@@ -32,7 +34,7 @@ pub fn load_menu(cx: &mut Client) -> Result<(), Exit> {
     loop {
         let list = list_saves(&cx.paths.saves());
         if list.is_empty() {
-            cx.voice.item(&msg(Phrase::TheListIsEmpty));
+            say_whole(cx, &msg(Phrase::TheListIsEmpty));
             return Ok(());
         }
         let now = wall_now();
@@ -82,11 +84,11 @@ fn confirm_and_delete(cx: &mut Client, path: &Path) -> Result<(), Exit> {
     menu.run(cx)?;
     if yes.get() {
         match std::fs::remove_file(path) {
-            Ok(()) => cx.voice.item(&msg(Phrase::Deleted)),
+            Ok(()) => say_whole(cx, &msg(Phrase::Deleted)),
             Err(e) => {
                 cx.log
                     .warning(format!("cannot delete {}: {e}", path.display()));
-                cx.voice.item(&cue(Cue::Beep));
+                say_whole(cx, &cue(Cue::Beep));
             }
         }
     }
@@ -101,7 +103,7 @@ pub fn load_game(cx: &mut Client, path: &Path) -> Result<(), Exit> {
         Err(e) => {
             cx.log
                 .warning(format!("cannot load {}: {e}", path.display()));
-            cx.voice.item(&e.spoken());
+            say_whole(cx, &e.spoken());
             return Ok(());
         }
     };
@@ -164,12 +166,9 @@ fn play_saved(cx: &mut Client, saved: Saved) -> Result<(), Exit> {
 
 /// Says that the save cannot be loaded because it is damaged.
 pub(crate) fn cannot_load(cx: &mut Client) -> Result<(), Exit> {
-    cx.voice.item(&cannot_load_msg());
+    let m = [msg(Phrase::CannotLoad), comma(), msg(Phrase::FileDamaged)].concat();
+    say_whole(cx, &m);
     Ok(())
-}
-
-fn cannot_load_msg() -> Msg {
-    [msg(Phrase::CannotLoad), comma(), msg(Phrase::FileDamaged)].concat()
 }
 
 /// The map of a save from its record alone, when the game's own files no
@@ -229,8 +228,8 @@ pub fn replayed(
 
 /// The host of a record, replayed: "loading", then how far it has got
 /// every few seconds. Nothing of the game replayed is said or played.
-/// Escape gives up ("loading stopped"); a record the game cannot replay is
-/// said to be damaged. Closing the window stops it too.
+/// Escape gives up ("loading stopped"); why a record cannot be replayed is
+/// said ([`LoadError::spoken`]). Closing the window stops it too.
 fn replay_with_progress(cx: &mut Client, record: &Record) -> Result<Option<Host>, Exit> {
     cx.voice.item(&msg(Phrase::Loading));
     let total = record.turns_run().max(1);
@@ -272,12 +271,12 @@ fn replay_with_progress(cx: &mut Client, record: &Record) -> Result<Option<Host>
     match result {
         Ok(host) => Ok(Some(host)),
         Err(ReplayError::Stopped) => {
-            cx.voice.item(&msg(Phrase::LoadingStopped));
+            say_whole(cx, &msg(Phrase::LoadingStopped));
             Ok(None)
         }
         Err(e) => {
             cx.log.warning(format!("cannot replay the saved game: {e}"));
-            cx.voice.item(&cannot_load_msg());
+            say_whole(cx, &LoadError::Replay(e).spoken());
             Ok(None)
         }
     }

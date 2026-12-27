@@ -118,7 +118,7 @@ To load a game, choose "load a game" in the single-player menu. The item is ther
 
 Loading plays the game again from its start, silently. You hear "loading", then every few seconds how far it has got. An hour of play takes a few seconds on a fast computer. Escape stops loading. When the game is ready, you hear "loaded" and the square under the cursor. The game goes on from where you saved it, with the same cursor and the same units selected. The game does not keep the log of messages, the news you have heard, the zoom, or an order you were choosing.
 
-A save loads only in the version of the game that made it. After an update, an old save says "cannot load, made by another version of the game".
+A save loads only in the version of the game that made it. After an update, an old save says "cannot load, made by another version of the game". You hear the same for a save whose rules or map this version refuses. A save that cannot be read says "cannot load, the file is damaged". The menu comes back once this is said, or when you press a key.
 
 A save is played with the mods that were on when you saved, and your own mods come back after it. If one of them is no longer there, the saved game keeps its rules, but you do not hear its words and sounds.
 

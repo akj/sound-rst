@@ -6,9 +6,21 @@
 )]
 
 use super::*;
+use crate::clock::Clock;
 use crate::game::testing::{said, training};
 use crate::input::{Key, Mods};
-use crate::testkit::Harness;
+use crate::testkit::{Harness, LiveKeys, Script, render};
+use crate::voice::VoiceEvent;
+
+/// A client whose keys a test schedules as it goes.
+fn with_live_keys() -> (Harness, LiveKeys) {
+    let live = LiveKeys::default();
+    let script = Script::new()
+        .keep_open()
+        .deadline(1000.0)
+        .with_live(live.clone());
+    (Harness::new("en", script), live)
+}
 
 /// The saves in the harness's folder.
 fn saves(h: &Harness) -> Vec<SaveEntry> {
@@ -288,7 +300,7 @@ fn a_damaged_or_hostile_save_is_refused_and_its_title_kept_to_words() {
 fn closing_the_window_during_a_game_saves_it_as_the_last_game() {
     // The script's keys run out after a few seconds of play, and the
     // window closes.
-    let mut h = Harness::new("en", crate::testkit::Script::new().at(20.0).tap(Key::F1));
+    let mut h = Harness::new("en", Script::new().at(20.0).tap(Key::F1));
     h.client.game.seed = Some(1);
     let m = h.multiplayer_map("jl1");
     h.client.res.set_map(Some(&m));
@@ -412,4 +424,140 @@ fn upgraded_while_selected(loaded: bool) {
     );
     let path = g.game.save_game(&mut h.client, Slot::New).unwrap();
     assert_eq!(read_save(&path).unwrap().header.selection, [dark]);
+}
+
+/// Opens the item that `letters` lead to in the single-player menu, taps
+/// `keys` two seconds apart, whether or not the voice has finished, and
+/// leaves once the menu's title is back.
+fn in_the_single_player_menu(h: &mut Harness, live: &LiveKeys, letters: &str, keys: &[Key]) {
+    let mut at = h.clock.now() + 3.0;
+    live.type_at(at, 2.0, letters);
+    at += 2.0 * letters.len() as f64;
+    for &key in [&[Key::Return], keys].concat().iter() {
+        live.tap_at(at, key, Mods::NONE);
+        at += 2.0;
+    }
+    live.tap_at(at + 30.0, Key::Escape, Mods::NONE);
+    let left = crate::singleplayer::single_player_menu(&mut h.client);
+    assert_eq!(left, Ok(()), "a game was played: {:?}", h.said_since(0));
+}
+
+/// For how many seconds `words` were said since the event `from`, before
+/// `next`, which must be what was said after them.
+fn seconds_said(h: &Harness, from: usize, words: &str, next: &str) -> f64 {
+    let started: Vec<(f64, String)> = h
+        .utterance_log
+        .events_from(from)
+        .iter()
+        .map(|e| match e {
+            VoiceEvent::Started { time, parts, .. } => (*time, render(parts)),
+            VoiceEvent::Cut { time, .. } => (*time, "a cut".to_owned()),
+        })
+        .collect();
+    let i = started
+        .iter()
+        .position(|(_, s)| s == words)
+        .unwrap_or_else(|| panic!("{words:?} is not in {started:?}"));
+    assert_eq!(started[i + 1].1, next, "{started:?}");
+    started[i + 1].0 - started[i].0
+}
+
+/// Checks that `words` were said to their end, then `next`. The speech
+/// device of the tests takes a tenth of a second a character.
+fn said_whole(h: &Harness, from: usize, words: &str, next: &str) {
+    let took = seconds_said(h, from, words, next);
+    assert!(took > 0.1 * words.len() as f64 - 0.01, "{words}: {took} s");
+}
+
+/// Each game is tried from the single-player menu, whose title follows. The
+/// player silences the item chosen with Control, which does not silence the
+/// reason.
+#[test]
+fn the_reason_a_game_is_not_loaded_or_listened_to_is_said_to_its_end() {
+    let (mut h, live) = with_live_keys();
+    let mut g = h.start_training("jl1", &["easy"], 1);
+    h.run_until_voice_idle(&mut g);
+    g.game
+        .send_command(&h.client, Command::Cheat(Cheat::ToggleMode));
+    let path = g.game.save_game(&mut h.client, Slot::New).unwrap();
+    drop(g);
+    h.client.res.set_map(None);
+    let good = std::fs::read_to_string(&path).unwrap();
+    let another_version = "cannot load , made by another version of the game";
+    let damaged = "cannot load , the file is damaged";
+    let version = format!("\"sim_version\":{SIM_VERSION}}}");
+    for (from, to, words) in [
+        (version.as_str(), "\"sim_version\":1}", another_version),
+        // Of this version, and it reads: the rules are refused.
+        (
+            r#""rules":""#,
+            r#""rules":"def footman\nhp_max forty\n"#,
+            another_version,
+        ),
+        (r#"{"end":"#, "nonsense", damaged),
+    ] {
+        let changed = good.replacen(from, to, 1);
+        assert_ne!(changed, good);
+        std::fs::write(&path, changed).unwrap();
+        for letters in ["l", "ll"] {
+            let start = h.utterance_log.len();
+            in_the_single_player_menu(
+                &mut h,
+                &live,
+                letters,
+                &[Key::Down, Key::Return, Key::LCtrl],
+            );
+            said_whole(&h, start, words, "please make a selection");
+        }
+    }
+    // The command that waits for the next turn is of a player the game does
+    // not have. Only loading reads it: a listener's game ends before it.
+    let changed = good.replacen(r#""commands":[[0,"#, r#""commands":[[9,"#, 1);
+    assert_ne!(changed, good);
+    std::fs::write(&path, changed).unwrap();
+    let start = h.utterance_log.len();
+    in_the_single_player_menu(&mut h, &live, "l", &[Key::Down, Key::Return, Key::LCtrl]);
+    said_whole(&h, start, damaged, "please make a selection");
+}
+
+#[test]
+fn a_key_ends_the_reason_and_the_menu_says_its_title() {
+    let (mut h, live) = with_live_keys();
+    std::fs::write(h.client.paths.records().join("x.jsonl"), b"nonsense\n").unwrap();
+    // The second Down comes during the reason: it moves to no item.
+    let keys = [Key::Down, Key::Return, Key::Down];
+    in_the_single_player_menu(&mut h, &live, "l", &keys);
+    let reason = "cannot load , the file is damaged";
+    let took = seconds_said(&h, 0, reason, "please make a selection");
+    assert!(took < 1.0, "{took} s");
+    let said = h.said_since(0);
+    assert_eq!(
+        said[said.len() - 2..],
+        ["please make a selection", "go back to the previous menu"]
+    );
+}
+
+#[test]
+fn loading_stopped_deleted_and_the_list_is_empty_are_said_to_their_end() {
+    let (mut h, live) = with_live_keys();
+    let mut g = h.start_training("jl1", &["easy"], 1);
+    h.run_until_turn(&mut g, 60);
+    g.game.save_game(&mut h.client, Slot::New).unwrap();
+    drop(g);
+    h.client.res.set_map(None);
+    let title = "please make a selection";
+    let start = h.utterance_log.len();
+    in_the_single_player_menu(&mut h, &live, "l", &[Key::Down, Key::Return, Key::Escape]);
+    said_whole(&h, start, "loading stopped", title);
+    // The only save: the list it was in is empty.
+    let start = h.utterance_log.len();
+    let keys = [Key::Down, Key::Delete, Key::Down, Key::Return];
+    in_the_single_player_menu(&mut h, &live, "l", &keys);
+    said_whole(&h, start, "deleted", "the list is empty");
+    said_whole(&h, start, "the list is empty", title);
+    // A file that is no save is not listed.
+    std::fs::write(h.client.paths.saves().join("x.sav"), b"").unwrap();
+    let start = h.utterance_log.len();
+    in_the_single_player_menu(&mut h, &live, "ll", &[]);
+    said_whole(&h, start, "the list is empty", title);
 }

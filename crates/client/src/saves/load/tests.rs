@@ -123,11 +123,11 @@ fn the_load_menu_lists_the_saves_newest_first_and_delete_asks_first() {
         .tap(Key::Down)
         .at(8.0)
         .tap(Key::Return)
-        .at(9.0)
-        .tap(Key::Down)
-        .at(10.0)
-        .tap(Key::Down)
         .at(11.0)
+        .tap(Key::Down)
+        .at(12.0)
+        .tap(Key::Down)
+        .at(13.0)
         .tap(Key::Escape);
     let mut h = Harness::new("en", script);
     // A game of a few turns, played without an interface.

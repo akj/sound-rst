@@ -114,9 +114,9 @@ This is the oldest unheard change: speech moved to its own thread in pull reques
 
 4.3. Choose "last game". Expected: "Loading", then "loaded" and a square. Your units, cursor and selection are where you left them.
 
-4.4. Load again and press Escape while it loads. Expected: "loading stopped". On a short game it may load before you can press.
+4.4. Load again and press Escape while it loads. Expected: "loading stopped", whole, then "please make a selection". On a short game it may load before you can press.
 
-4.5. In the list, press Delete on an entry, then choose "delete". Expected: "delete this saved game?", then "deleted".
+4.5. In the list, press Delete on an entry, then choose "delete". Expected: "delete this saved game?", then "deleted", whole, before the next title.
 
 4.6. Save a campaign mission, quit, then load it. Expected: it plays with the mission's own sounds, and winning it unlocks the next chapter.
 
