@@ -355,6 +355,8 @@ impl Package {
                 }
                 let folder = Some(Self::zip_path(subdir, name));
                 let names = Self::zip_names(data, &folder).into_iter();
+                // Not the folders, which a zip file can also list.
+                let names = names.filter(|n| !n.is_empty() && !n.ends_with('/'));
                 let names = names.map(str::to_owned).collect();
                 pack(names, name, |n| data.read(&Self::zip_path(&folder, n)))
             }
@@ -499,7 +501,8 @@ impl Package {
         }
     }
 
-    /// A package without `rules.txt` or `ai.txt` only changes sounds.
+    /// A package without rules, computer players, campaigns or maps only
+    /// changes words and sounds.
     pub fn is_a_soundpack(&self) -> bool {
         let of_a_mod = self.isfile("rules.txt") || self.isfile("ai.txt");
         !(of_a_mod || self.isdir("single") || self.isdir("multi"))

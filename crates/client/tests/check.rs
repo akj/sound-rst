@@ -440,8 +440,8 @@ fn a_mod_with_a_comma_in_its_name_is_not_called_right() {
     write(&lands, &[("rules.txt", "def footman\nhp_max x\n")]);
     assert_eq!(
         check(lands.to_str().unwrap()),
-        "not checked: \"my,lands\" cannot be the name of a mod: mods are listed with commas \
-         between them"
+        "not checked: \"my,lands\" cannot be the name of a mod: it has a comma, or a \
+         blank at an end"
     );
 }
 

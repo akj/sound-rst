@@ -489,6 +489,10 @@ fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
     let user = tempfile::tempdir().unwrap();
     let zip = std::fs::File::create(user.path().join("lands.zip")).unwrap();
     let mut w = zip::ZipWriter::new(zip);
+    // A zip file can list its folders too.
+    let options = zip::write::SimpleFileOptions::default();
+    w.add_directory("multi/isle/text", options).unwrap();
+    w.add_directory("multi/isle", options).unwrap();
     for name in ["multi/isle/map.txt", "multi/isle/text/en.txt"] {
         w.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
@@ -500,6 +504,11 @@ fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
     assert_eq!(problems, []);
     assert_eq!(maps[0].name, "isle");
     assert!(maps[0].resources.is_some());
+    let bytes = maps[0].bytes.as_ref().unwrap().to_vec();
+    let packed = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut names: Vec<_> = packed.file_names().map(|n| n.unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["map.txt", "text/en.txt"]);
 }
 
 /// A mod can bring a map of the game with words of its own.

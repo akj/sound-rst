@@ -140,7 +140,7 @@ pub fn check_with(
             res.set_mods(&format!("{},{}", res.mods, p.name));
             if !res.mods.split(',').any(|m| m == p.name) {
                 return Err(format!(
-                    "{:?} cannot be the name of a mod: mods are listed with commas between them",
+                    "{:?} cannot be the name of a mod: it has a comma, or a blank at an end",
                     p.name
                 ));
             }
