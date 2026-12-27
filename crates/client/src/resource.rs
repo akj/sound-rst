@@ -391,15 +391,15 @@ impl Resources {
     }
 
     /// The title of a campaign in the words that the campaign and its mods
-    /// have for it.
+    /// have for it, or the name of its folder if nothing of it can be said.
     pub fn campaign_title(&self, campaign: &Campaign) -> Msg {
         let mods = campaign.mods.as_deref().unwrap_or(&self.mods);
-        self.title_over(
-            &campaign.title,
-            mods,
-            Some(campaign.resources.clone()),
-            None,
-        )
+        let package = campaign.resources.clone();
+        let title = self.title_over(&campaign.title, mods, Some(package), None);
+        if title.is_empty() {
+            return vec![MsgPart::literal(campaign.name.as_str())];
+        }
+        title
     }
 
     /// The title of the map of a room, in the words of `map` if the player

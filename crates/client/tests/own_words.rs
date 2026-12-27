@@ -345,6 +345,11 @@ fn a_save_of_a_mission_keeps_its_titles_when_the_mod_of_the_campaign_is_off() {
     // The menu of campaigns says it before the mod is on.
     let title = h.client.res.campaign_title(saga);
     assert_eq!(title, [MsgPart::literal("Land of Mods")]);
+    // One that names nothing is called by its folder.
+    let mut unnamed = saga.clone();
+    unnamed.title = named("no_such_name");
+    let title = h.client.res.campaign_title(&unnamed);
+    assert_eq!(title, [MsgPart::literal("saga")]);
     h.client.res.set_mods("lands");
     h.client.res.set_campaign(Some(saga));
     let Chapter::Mission { map, .. } = &saga.chapters[0] else {
