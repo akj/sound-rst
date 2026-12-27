@@ -817,7 +817,7 @@ Each is from the pull request named, as its agent reported it. Open. None was re
 
 **Saves and records (73).**
 
-- A training save loads with the mods you have now, not the ones it was saved with.
+- A training save loaded with the mods you have now, not the ones it was saved with. Fixed: a save holds its mods, and `load_game` in `crates/client/src/saves/load.rs` plays it with them. A save made before that has none, and loads with the mods you have now.
 - The server writes no record of a game stopped because a turn took too long, or cut off by shutting the server down.
 - Listening to a recorded game was built in pull request 80 (M10).
 

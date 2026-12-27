@@ -9,7 +9,7 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,9 +24,10 @@ use crate::campaign::Campaign;
 use crate::layers::{GameFile, InterfaceFile, Layer, Layers};
 use crate::log::Log;
 use crate::mapfile::{Map, name_of, title_of};
-use crate::package::{Package, PackageStack, TextFile};
+use crate::package::{Package, PackageStack, TextFile, name_of_folder};
 use crate::parameters::Parameters;
 use crate::saves::MAX_TITLE_WORD_CHARS;
+use crate::saves::SavedMap;
 use crate::sound_cache::{SoundCache, Sounds, TEXT_FOLDER};
 use crate::style::Style;
 
@@ -115,11 +116,73 @@ fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<P
     (lines, problems.list())
 }
 
+/// The campaigns in the `single` folder of a package, which is the mod
+/// `of_mod`, if it is one.
+pub fn campaigns_of(package: &Package, of_mod: Option<&str>) -> Vec<Campaign> {
+    let Some(single) = package.subpackage("single") else {
+        return Vec::new();
+    };
+    // A system or a tool can leave hidden folders there.
+    let folders = single.dirnames().into_iter();
+    let folders = folders.filter(|n| !n.starts_with('.'));
+    let campaigns = folders.filter_map(|n| {
+        let campaign = single.subpackage(&n)?;
+        Some(match of_mod {
+            Some(of_mod) => Campaign::in_mod(campaign, &n, of_mod),
+            None => Campaign::new(campaign, &n),
+        })
+    });
+    campaigns.collect()
+}
+
+/// The maps in the `multi` folder of a package, and why others cannot be
+/// read.
+pub fn maps_of(package: &Package) -> (Vec<Map>, Vec<Problem>) {
+    let Some(multi) = package.subpackage("multi") else {
+        return Default::default();
+    };
+    let mut maps = Vec::new();
+    let mut problems = Vec::new();
+    let names = multi.filenames().into_iter().chain(multi.dirnames());
+    // A system can leave hidden files in a folder.
+    for n in names.filter(|n| !n.starts_with('.')) {
+        match multi.open_binary(&n).and_then(|b| Map::from_bytes(b, &n)) {
+            Ok(m) => maps.push(m),
+            Err(e) => {
+                let at = FileLine::whole(format!("{}/multi/{n}", package.name));
+                problems.push(Problem::new(at, format!("couldn't load the map: {e}")));
+            }
+        }
+    }
+    (maps, problems)
+}
+
+/// The mods found by name, as layers are added. To find one reads its files,
+/// and a list can repeat a name many times, so each name is asked for once.
+#[derive(Default)]
+struct FoundMods(HashMap<String, Option<Rc<Package>>>);
+
+impl FoundMods {
+    fn find(&mut self, packages: &PackageStack, name: &str) -> Option<Rc<Package>> {
+        if let Some(found) = self.0.get(name) {
+            return found.clone();
+        }
+        let found = packages.find_mod(name).map(Rc::new);
+        self.0.insert(name.to_owned(), found.clone());
+        found
+    }
+}
+
 /// Called with the new mods and soundpacks whenever the layers change.
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
 /// The mods, the campaign and the map of [`Resources::loaded`].
-pub struct Loaded(String, Option<Package>, Option<Layer>);
+pub struct Loaded {
+    mods: String,
+    mods_of_a_save: bool,
+    campaign: Option<Package>,
+    map: Option<Layer>,
+}
 
 /// The resource stack.
 pub struct Resources {
@@ -136,6 +199,9 @@ pub struct Resources {
     previous_layers: Option<Layers>,
     /// The active mods, as a comma separated list of those that exist.
     pub mods: String,
+    /// `mods` are those of a save, which holds each one that was loaded: what
+    /// they need now is not added.
+    mods_of_a_save: bool,
     pub soundpacks: String,
     campaign: Option<Package>,
     /// The map's layer: [`Layer::Map`] or [`Layer::MapFromServer`].
@@ -150,7 +216,9 @@ pub struct Resources {
     params: Arc<Parameters>,
     log: Log,
     on_change: Option<ChangeListener>,
-    multi_maps: Option<(String, Vec<Arc<Map>>)>,
+    /// The multiplayer maps, for these mods, which are those of a save or not
+    /// (see `mods_of_a_save`).
+    multi_maps: Option<(String, bool, Vec<Arc<Map>>)>,
     /// What the titles of the rooms of a server became, by the hash of the
     /// map and the title. A server can name one map many times, and to read
     /// the words of a map takes time.
@@ -197,6 +265,7 @@ impl Resources {
             params,
             log,
             on_change: None,
+            mods_of_a_save: false,
             multi_maps: None,
             room_titles: HashMap::new(),
             problems: Vec::new(),
@@ -213,6 +282,18 @@ impl Resources {
 
     pub fn style(&self) -> &Style {
         &self.style
+    }
+
+    /// What is wrong with the help files of a package, which another can
+    /// hide, over what is loaded. Those that `campaign` has too are left out:
+    /// they take their place.
+    pub fn mistakes_of_help(&self, package: &Package, campaign: Option<&Package>) -> Vec<Problem> {
+        let files = [InterfaceFile::MENU_HELP, InterfaceFile::GAME_HELP];
+        let files = files.iter().map(|f| f.path());
+        let files = files.filter(|f| !campaign.is_some_and(|c| c.isfile(f)));
+        let files = files.filter_map(|f| package.text_file(&f));
+        let problems = files.map(|file| read_help(&file, &|name| self.sounds.has(name)).1);
+        problems.flatten().collect()
     }
 
     /// The messages of `ui/menu_help.txt`.
@@ -252,6 +333,7 @@ impl Resources {
         self.packages = PackageStack::new(&self.package_paths);
         self.previous_layers = None;
         self.reload();
+        self.forget_multiplayer_maps();
     }
 
     pub fn available_mods(&self) -> Vec<String> {
@@ -278,29 +360,42 @@ impl Resources {
         self.layers.languages()
     }
 
-    fn add_layer(&self, m: Package, added: &mut Vec<String>, layers: &mut Vec<Layer>) {
+    fn add_layer(
+        &self,
+        m: &Package,
+        found: &mut FoundMods,
+        added: &mut Vec<String>,
+        layers: &mut Vec<Layer>,
+    ) {
         added.push(m.name.clone());
-        for required in m.required_mods.clone() {
-            if !added.contains(&required)
-                && let Some(r) = self.packages.find_mod(&required)
+        for required in &m.required_mods {
+            if let Some(r) = found.find(&self.packages, required)
+                && !added.contains(&r.name)
             {
-                self.add_layer(r, added, layers);
+                self.add_layer(&r, found, added, layers);
             }
         }
-        layers.push(Layer::Mod(m));
+        layers.push(Layer::Mod(m.clone()));
     }
 
     /// Adds the existing mods of the list as layers; returns the list of
-    /// those that exist.
-    fn add_layers(&self, mods: &str, layers: &mut Vec<Layer>) -> String {
+    /// those that exist. A `whole` list also has each mod that they need.
+    fn add_layers(&self, mods: &str, whole: bool, layers: &mut Vec<Layer>) -> String {
         let mut actual = Vec::new();
         let mut added = Vec::new();
+        let mut found = FoundMods::default();
+        let mut named = HashSet::new();
         for name in mods.split(',').map(str::trim) {
-            if name.is_empty() {
+            if name.is_empty() || !named.insert(name) {
                 continue;
             }
-            if let Some(m) = self.packages.find_mod(name) {
-                self.add_layer(m, &mut added, layers);
+            if let Some(m) = found.find(&self.packages, name) {
+                // Another can need it, and it is a layer once.
+                if whole {
+                    layers.push(Layer::Mod(Package::clone(&m)));
+                } else if !added.contains(&m.name) {
+                    self.add_layer(&m, &mut found, &mut added, layers);
+                }
                 actual.push(name.to_owned());
             }
         }
@@ -317,14 +412,15 @@ impl Resources {
     ) -> (Layers, String, String) {
         let mut layers: Vec<Layer> = self
             .packages
-            .0
+            .all
             .iter()
             .take(1)
             .cloned()
             .map(Layer::Game)
             .collect();
-        let mods = self.add_layers(mods, &mut layers);
-        let soundpacks = self.add_layers(&self.soundpacks, &mut layers);
+        let whole = self.mods_of_a_save && mods == self.mods;
+        let mods = self.add_layers(mods, whole, &mut layers);
+        let soundpacks = self.add_layers(&self.soundpacks, false, &mut layers);
         layers.extend(campaign.map(Layer::Campaign));
         layers.extend(map);
         let player = Package::from_path(&self.player).ok();
@@ -411,8 +507,9 @@ impl Resources {
     }
 
     pub fn set_mods(&mut self, mods: &str) {
-        if mods != self.mods {
+        if mods != self.mods || self.mods_of_a_save {
             self.mods = mods.to_owned();
+            self.mods_of_a_save = false;
             self.reload();
         }
     }
@@ -537,33 +634,99 @@ impl Resources {
         Sounds::new(cache)
     }
 
+    /// The mods that are on and those that they need, lowest first, without
+    /// the soundpacks.
+    pub fn loaded_mods(&self) -> Vec<Package> {
+        let mut layers = Vec::new();
+        self.add_layers(&self.mods, self.mods_of_a_save, &mut layers);
+        let mods = layers.iter().filter_map(Layer::package);
+        mods.cloned().collect()
+    }
+
+    /// Their names, for a save.
+    pub fn loaded_mod_names(&self) -> Vec<String> {
+        self.loaded_mods().into_iter().map(|m| m.name).collect()
+    }
+
+    /// Switches to the mods of a save. One that is no longer there is left
+    /// out: the record of the save has its rules, not its words and sounds.
+    /// The names can come from a stranger: each is that of a mod that is
+    /// installed, once.
+    pub fn set_mods_of_a_save(&mut self, mods: Option<&[String]>) {
+        let Some(mods) = mods else {
+            return;
+        };
+        // Others cannot be in a list of mods.
+        let installed = self
+            .packages
+            .mod_names()
+            .into_iter()
+            .filter(|m| !m.contains(',') && m.trim() == m);
+        let installed: Vec<String> = installed.collect();
+        let mut found: Vec<&str> = Vec::new();
+        let mut missing: Vec<&str> = Vec::new();
+        let mut seen = HashSet::new();
+        for name in mods.iter().filter(|name| seen.insert(name.as_str())) {
+            let folder = name_of_folder(&installed, name);
+            if found.contains(&folder) {
+                continue;
+            }
+            // By other capitals, only a folder of Windows is this mod. The
+            // names have no zip file that a zipped package holds.
+            let is_listed = installed.iter().any(|i| i == folder);
+            let can_be_it = is_listed || folder.ends_with(".zip");
+            let is_it = || {
+                self.packages
+                    .find_mod(name)
+                    .is_some_and(|m| m.name == folder)
+            };
+            match (is_listed && folder == name) || (can_be_it && !name.contains(',') && is_it()) {
+                true => found.push(folder),
+                false => missing.push(name),
+            }
+        }
+        if !missing.is_empty() {
+            let missing: String = missing.join(", ").chars().take(200).collect();
+            self.log.warning(format!(
+                "the save was made with mods that are not there: {missing}"
+            ));
+        }
+        self.mods = found.join(",");
+        self.mods_of_a_save = true;
+        self.reload();
+    }
+
     /// Loads a campaign, with its mods.
     pub fn enter_campaign(&mut self, campaign: &Campaign) {
         if let Some(mods) = &campaign.mods {
             self.mods = mods.clone();
+            self.mods_of_a_save = false;
         }
         self.set_campaign(Some(campaign));
     }
 
     /// The mods, the campaign and the map that are loaded.
     pub fn loaded(&self) -> Loaded {
-        Loaded(self.mods.clone(), self.campaign.clone(), self.map.clone())
+        Loaded {
+            mods: self.mods.clone(),
+            mods_of_a_save: self.mods_of_a_save,
+            campaign: self.campaign.clone(),
+            map: self.map.clone(),
+        }
     }
 
     /// Loads them again, if others are loaded since.
     pub fn restore(&mut self, loaded: Loaded) {
-        Loaded(self.mods, self.campaign, self.map) = loaded;
+        self.mods = loaded.mods;
+        self.mods_of_a_save = loaded.mods_of_a_save;
+        self.campaign = loaded.campaign;
+        self.map = loaded.map;
         self.reload();
     }
 
     /// Adds the campaign's resources as a layer, or removes them.
     pub fn set_campaign(&mut self, campaign: Option<&Campaign>) {
-        self.set_top(campaign.map(|c| c.resources.clone()));
-    }
-
-    /// Reads a package over the game and its mods, where a campaign is read.
-    pub fn set_top(&mut self, package: Option<Package>) {
-        self.campaign = package;
+        self.campaign = campaign.map(|c| c.resources.clone());
         self.reload();
     }
 
@@ -615,7 +778,12 @@ impl Resources {
 
     /// The official maps, from the base package's `multi` folder.
     pub fn official_multiplayer_maps(&self) -> Vec<Map> {
-        let Some(official) = self.packages.0.first().and_then(|p| p.subpackage("multi")) else {
+        let Some(official) = self
+            .packages
+            .all
+            .first()
+            .and_then(|p| p.subpackage("multi"))
+        else {
             return Vec::new();
         };
         let mut maps = Vec::new();
@@ -634,34 +802,40 @@ impl Resources {
         maps
     }
 
-    /// The maps of the other packages, then those downloaded from servers.
+    /// The maps of the other packages and of the mods that are on, then
+    /// those downloaded from servers.
     /// The folder of downloaded maps can also be one of the packages; it is
     /// read once, as downloaded.
     fn custom_multiplayer_maps(&self) -> Vec<Map> {
         let mut maps = Vec::new();
+        // A map that cannot be read is told by its folder.
+        let by_folder = |p: Package| match p.folder().map(|f| f.display().to_string()) {
+            Some(folder) => p.with_name(&folder),
+            None => p,
+        };
         let installed = self
             .packages
-            .0
+            .all
             .iter()
             .skip(1)
             .filter(|p| p.folder() != Some(self.downloaded.as_path()))
-            .map(|p| (p.clone(), false));
-        let downloaded = Package::from_path(&self.downloaded).ok().map(|p| (p, true));
-        for (package, is_downloaded) in installed.chain(downloaded) {
-            let Some(multi) = package.subpackage("multi") else {
-                continue;
-            };
-            for n in multi.filenames().into_iter().chain(multi.dirnames()) {
-                match multi.open_binary(&n).and_then(|b| Map::from_bytes(b, &n)) {
-                    Ok(mut m) => {
-                        // The heal sound tells the player this map is not official.
-                        m.title
-                            .insert(0, soundrts_world::msg::Cue::CustomMap.into());
-                        m.downloaded = is_downloaded;
-                        maps.push(m);
-                    }
-                    Err(e) => self.log.warning(format!("couldn't load map {n}: {e}")),
-                }
+            .cloned()
+            .map(|p| (by_folder(p), None, false));
+        let of_mods = self.loaded_mods().into_iter();
+        let of_mods = of_mods.map(|p| (p.clone(), Some(p.name), false));
+        let downloaded = Package::from_path(&self.downloaded)
+            .ok()
+            .map(|p| (by_folder(p), None, true));
+        for (package, of_mod, is_downloaded) in installed.chain(of_mods).chain(downloaded) {
+            let (of_the_package, wrong) = maps_of(&package);
+            self.log.problems(&wrong);
+            for mut m in of_the_package {
+                // The heal sound tells the player this map is not official.
+                m.title
+                    .insert(0, soundrts_world::msg::Cue::CustomMap.into());
+                m.downloaded = is_downloaded;
+                m.of_mod = of_mod.clone();
+                maps.push(m);
             }
         }
         maps
@@ -670,8 +844,8 @@ impl Resources {
     /// The multiplayer maps: official ones first, sorted by title, with
     /// the recommended maps (from style) copied to the top.
     pub fn multiplayer_maps(&mut self) -> Vec<Arc<Map>> {
-        if let Some((mods, maps)) = &self.multi_maps
-            && *mods == self.mods
+        if let Some((mods, of_a_save, maps)) = &self.multi_maps
+            && (mods, *of_a_save) == (&self.mods, self.mods_of_a_save)
         {
             return maps.clone();
         }
@@ -696,15 +870,37 @@ impl Resources {
         maps.sort_by_key(key);
         let recommended = self.style.get("parameters").recommended_maps.clone();
         let recommended = recommended.unwrap_or_default();
-        for n in recommended.iter().rev() {
-            for m in maps.clone().iter().rev() {
-                if m.name == *n {
-                    maps.insert(0, m.clone());
-                }
-            }
+        // Each once: the names come from a mod, which can repeat one.
+        let mut named = HashSet::new();
+        let recommended = recommended.iter().filter(|n| named.insert(n.as_str()));
+        let mut top: Vec<Arc<Map>> = Vec::new();
+        for n in recommended {
+            top.extend(maps.iter().filter(|m| m.name == *n).cloned());
         }
-        self.multi_maps = Some((self.mods.clone(), maps.clone()));
+        maps.splice(0..0, top);
+        self.multi_maps = Some((self.mods.clone(), self.mods_of_a_save, maps.clone()));
         maps
+    }
+
+    /// The map that a training game was saved on, if it is still there with
+    /// this text. Another map of the same text can have other words.
+    pub fn map_of_a_save(&mut self, saved: &SavedMap, text: &str) -> Option<Arc<Map>> {
+        // The mod goes by the name of its folder now.
+        let of_mod = saved.of_mod.as_ref().map(|name| {
+            let of_mod = self.packages.find_mod(name);
+            of_mod.map_or_else(|| name.clone(), |m| m.name)
+        });
+        let maps = self.multiplayer_maps().into_iter();
+        let is_it = |m: &Arc<Map>| m.of_mod == of_mod && m.definition == text;
+        let maps: Vec<Arc<Map>> = maps.filter(is_it).collect();
+        let Some(file) = &saved.file else {
+            return maps.into_iter().find(|m| m.name == saved.map);
+        };
+        let same = maps.iter().find(|m| m.file_name == *file);
+        // It can be a folder now that was a zip file, or the other way.
+        let folder = |file: &str| file.strip_suffix(".zip").unwrap_or(file).to_owned();
+        let unpacked = || maps.iter().find(|m| folder(&m.file_name) == folder(file));
+        same.or_else(unpacked).cloned()
     }
 
     /// Forgets the multiplayer maps read before, so that the next call to
@@ -756,33 +952,55 @@ impl Resources {
 
     /// What decides whether two players can play together: the SHA-256 of
     /// the simulation version, the rules and the computer players' scripts,
-    /// mods included, without any map's.
+    /// mods included, without any map's. If a mod brings maps, the names of
+    /// the mods count too: a player without one of them could miss the words of
+    /// these maps.
     pub fn content_hash(&self) -> soundrts_protocol::ContentHash {
         let layers = self.layers.without_map();
-        let text = format!(
+        let mut text = format!(
             "{}\n{}\n{}",
             soundrts_world::SIM_VERSION,
             layers.game_text(GameFile::Rules),
             layers.game_text(GameFile::Ai)
         );
+        let mods = self.loaded_mods();
+        if mods.iter().any(|m| m.isdir("multi")) {
+            // In any order: with each of them, no word is missing.
+            let mut names: Vec<&str> = mods.iter().map(|m| m.name.as_str()).collect();
+            names.sort_unstable();
+            for name in names {
+                text.push_str(&format!("\nmod {name}"));
+            }
+        }
         let hash = soundrts_protocol::MapHash::of(text.as_bytes());
         #[expect(clippy::expect_used, reason = "a SHA-256 is 64 hex digits")]
         soundrts_protocol::ContentHash::new(hash.as_str()).expect("64 hex digits")
     }
 
-    /// The campaigns: the folders of every package's `single` folder.
+    /// The campaigns: the folders of every package's `single` folder, then
+    /// those of the mods that are on.
     pub fn campaigns(&self) -> Vec<Campaign> {
         let mut result = Vec::new();
-        for package in &self.packages.0 {
-            if let Some(single) = package.subpackage("single") {
-                for n in single.dirnames() {
-                    if let Some(p) = single.subpackage(&n) {
-                        result.push(Campaign::new(p, &n));
-                    }
-                }
-            }
+        for package in &self.packages.all {
+            result.extend(campaigns_of(package, None));
+        }
+        for package in self.loaded_mods() {
+            result.extend(campaigns_of(&package, Some(&package.name)));
         }
         result
+    }
+
+    /// The campaign `name` that the mod `of_mod` brings, on or not, or one
+    /// that no mod brings.
+    pub fn campaign(&self, of_mod: Option<&str>, name: &str) -> Option<Campaign> {
+        let named = |campaigns: Vec<Campaign>| campaigns.into_iter().find(|c| c.name == name);
+        let Some(of_mod) = of_mod else {
+            let mut packages = self.packages.all.iter();
+            return packages.find_map(|p| named(campaigns_of(p, None)));
+        };
+        // Its name is that of its folder, whatever the capitals of `of_mod`.
+        let of_mod = self.packages.find_mod(of_mod)?;
+        named(campaigns_of(&of_mod, Some(&of_mod.name)))
     }
 }
 

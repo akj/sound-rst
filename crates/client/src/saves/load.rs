@@ -112,13 +112,20 @@ pub fn load_game(cx: &mut Client, path: &Path) -> Result<(), Exit> {
             saved.record.turns_run()
         ));
     }
+    // The mods of the save, while it is played.
+    let mods = saved.header.mods.clone();
+    cx.with_loaded(
+        |res| res.set_mods_of_a_save(mods.as_deref()),
+        |cx| play_saved(cx, saved),
+    )
+}
+
+/// Plays a save to its end, with its mods on.
+fn play_saved(cx: &mut Client, saved: Saved) -> Result<(), Exit> {
     match saved.header.game.clone() {
-        SavedGame::Training { map } => {
-            let found = cx
-                .res
-                .multiplayer_maps()
-                .into_iter()
-                .find(|m| m.name == map && m.definition == saved.record.setup().map);
+        SavedGame::Training(map) => {
+            let text = &saved.record.setup().map;
+            let found = cx.res.map_of_a_save(&map, text);
             let Some(map) = found.or_else(|| map_of(&saved)) else {
                 return cannot_load(cx);
             };
@@ -127,10 +134,18 @@ pub fn load_game(cx: &mut Client, path: &Path) -> Result<(), Exit> {
                 None => Ok(()),
             }
         }
-        SavedGame::Mission { campaign, chapter } => {
-            let found = cx.res.campaigns().into_iter().find(|c| c.name == campaign);
+        SavedGame::Mission {
+            campaign,
+            of_mod,
+            chapter,
+        } => {
+            let found = cx.res.campaign(of_mod.as_deref(), &campaign);
             match found {
-                Some(campaign) => {
+                Some(mut campaign) => {
+                    if saved.header.mods.is_some() {
+                        // They are on already, as when it was saved.
+                        campaign.mods = None;
+                    }
                     crate::campaign::resume_mission(cx, Rc::new(campaign), chapter, saved)
                 }
                 None => {
@@ -161,8 +176,10 @@ fn cannot_load_msg() -> Msg {
 /// longer have it: the map's text, without its own sounds.
 pub fn map_of(saved: &Saved) -> Option<Arc<Map>> {
     let name = match &saved.header.game {
-        SavedGame::Training { map } => map.clone(),
-        SavedGame::Mission { campaign, chapter } => format!("{campaign}-{chapter}"),
+        SavedGame::Training(saved) => saved.map.clone(),
+        SavedGame::Mission {
+            campaign, chapter, ..
+        } => format!("{campaign}-{chapter}"),
     };
     let file_name = format!("{}.txt", crate::mapfile::name_from_path(&name));
     let bytes = saved.record.setup().map.clone().into_bytes();
@@ -197,6 +214,10 @@ pub fn replayed(
     let save = SaveInfo {
         game: saved.header.game,
         title: saved.header.title,
+        mods: saved
+            .header
+            .mods
+            .or_else(|| Some(cx.res.loaded_mod_names())),
     };
     let ui = InterfaceState {
         cursor: saved.header.cursor,

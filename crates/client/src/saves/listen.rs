@@ -186,6 +186,8 @@ struct Read {
     completeness: Completeness,
     /// What a save says it is; `None` for a record without a save's line.
     game: Option<SavedGame>,
+    /// The mods of a save that has them.
+    mods: Option<Vec<String>>,
     keep: Keep,
 }
 
@@ -198,6 +200,7 @@ fn read(entry: &Listenable) -> Result<Read, LoadError> {
             record,
             completeness,
             game: None,
+            mods: None,
             keep: Keep::AlreadyKept,
         }),
         // A save: its own line, then the record.
@@ -211,6 +214,7 @@ fn read(entry: &Listenable) -> Result<Read, LoadError> {
                     info: SaveInfo {
                         game: saved.header.game.clone(),
                         title: saved.header.title.clone(),
+                        mods: saved.header.mods.clone(),
                     },
                     saved_at: saved.header.saved_at,
                 },
@@ -219,6 +223,7 @@ fn read(entry: &Listenable) -> Result<Read, LoadError> {
                 record: saved.record,
                 completeness: saved.completeness,
                 game: Some(saved.header.game),
+                mods: saved.header.mods,
                 keep,
             })
         }
@@ -248,14 +253,19 @@ pub fn listen(cx: &mut Client, entry: &Listenable) -> Result<(), Exit> {
         ));
     }
     let campaign = match &read.game {
-        Some(SavedGame::Mission { campaign, .. }) => {
-            cx.res.campaigns().into_iter().find(|c| &c.name == campaign)
-        }
-        Some(SavedGame::Training { .. }) | None => None,
+        Some(SavedGame::Mission {
+            campaign, of_mod, ..
+        }) => cx.res.campaign(of_mod.as_deref(), campaign),
+        Some(SavedGame::Training(_)) | None => None,
     };
+    let mods = read.mods.clone();
     let load = |res: &mut Resources| {
-        if let Some(c) = &campaign {
-            res.enter_campaign(c);
+        res.set_mods_of_a_save(mods.as_deref());
+        match &campaign {
+            // Its mods are on already, as when it was saved.
+            Some(c) if mods.is_some() => res.set_campaign(Some(c)),
+            Some(c) => res.enter_campaign(c),
+            None => {}
         }
     };
     cx.with_loaded(load, |cx| {
@@ -280,19 +290,26 @@ fn map_of(
         && let Some(crate::campaign::Chapter::Mission { map, .. }) = c.chapters.get(*chapter)
         && &map.definition == text
     {
-        return Some(Arc::new(map.clone()));
+        return Some(map.clone());
     }
-    if let Some(map) = cx
-        .res
-        .multiplayer_maps()
-        .into_iter()
-        .find(|m| &m.definition == text)
-    {
-        return Some(map);
+    let map = match &read.game {
+        Some(SavedGame::Training(map)) => cx.res.map_of_a_save(map, text),
+        // Another map of the same text can have other words.
+        Some(SavedGame::Mission { .. }) => None,
+        // The record of a server does not say which map it is.
+        None => {
+            let maps = cx.res.multiplayer_maps();
+            maps.into_iter().find(|m| &m.definition == text)
+        }
+    };
+    if map.is_some() {
+        return map;
     }
     let name = match &read.game {
-        Some(SavedGame::Training { map }) => map.clone(),
-        Some(SavedGame::Mission { campaign, chapter }) => format!("{campaign}-{chapter}"),
+        Some(SavedGame::Training(saved)) => saved.map.clone(),
+        Some(SavedGame::Mission {
+            campaign, chapter, ..
+        }) => format!("{campaign}-{chapter}"),
         None => path
             .file_stem()
             .map_or_else(|| "record".to_owned(), |s| s.to_string_lossy().into_owned()),

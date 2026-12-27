@@ -128,7 +128,6 @@ fn a_campaign_is_checked_with_its_missions() {
         "the campaign story: 14 mistakes.\n\
          story: it needs the mod missing, which is not installed\n\
          story: there is no chapter 3, so chapter 4 is not in the campaign\n\
-         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          story/campaign.txt, line 1: no_such_name names no phrase and no sound\n\
          story/campaign.txt, line 2: the game does not use it: the mods line below, line 3, \
          replaces it\n\
@@ -140,6 +139,7 @@ fn a_campaign_is_checked_with_its_missions() {
          story/0.txt, line 5: prologue\\ is not a name or a count\n\
          story/02.txt: it is not in the campaign: 2.txt is chapter 2\n\
          story/3: it is not in the campaign: a chapter is a .txt or a .zip file, not a folder\n\
+         story/ai.txt, line 2: in easy, \"get 3 dancer\": get: unknown unit: 'dancer'\n\
          map story/1, line 1: no_such names no phrase and no sound\n\
          map story/1: no square z9 (in \"trigger player1 ( has_entered z9 ) ( victory )\")\n\
          map story/2: no square z9\n"
@@ -232,7 +232,7 @@ fn the_mods_that_the_needed_mods_need_are_read_once() {
     );
     assert_eq!(
         check_with(&paths, "top", "", "top").unwrap_err(),
-        "the mods that it is read over include top itself: a mod that it needs, or --mods, names it"
+        "the mods that it is read over include top itself: a mod that it needs, --mods or --soundpacks, names it"
     );
 }
 
@@ -400,5 +400,193 @@ fn the_files_of_a_campaign_and_of_each_mission_count_once() {
             "saga/1/rules.txt, line 2: error in footman.hp_max: x is not a number".to_owned(),
             "Correct the rules, then check again. Not built until then: saga/0, saga/1".to_owned(),
         ]
+    );
+}
+
+/// The campaigns and the maps that a mod brings are checked over it, though
+/// it is not installed.
+#[test]
+fn a_mod_is_checked_with_its_campaigns_and_maps() {
+    let dir = tempfile::tempdir().unwrap();
+    let lands = dir.path().join("lands");
+    let start = |unit: &str| format!("title my_word\n{MAP}player 10 10 a1 {unit}\n");
+    write(
+        &lands,
+        &[
+            ("rules.txt", "def dragoon\nis_a knight\n"),
+            ("text/en.txt", "my_word = the lands\n"),
+            ("single/saga/campaign.txt", "title my_word no_such\n"),
+            ("single/saga/0.txt", &start("dragoon")),
+            ("single/saga/1.txt", &start("dragon_rider")),
+            ("multi/isle.txt", &start("dragoon goblin")),
+            ("multi/bad.zip", "not a zip file"),
+            ("single/tale.zip", "a campaign in a zip file"),
+            ("single/empty/notes.txt", "later"),
+            // A system can leave such files.
+            ("single/.DS_Store", "hidden"),
+            ("multi/.DS_Store", "hidden"),
+            ("single/.git/HEAD", "hidden"),
+        ],
+    );
+    assert_eq!(
+        check(lands.to_str().unwrap()),
+        "the mod lands: 6 mistakes.\n\
+         lands/single/tale.zip: the game does not read it: a campaign is a folder\n\
+         lands/single/empty: it has no chapter to play\n\
+         lands/single/saga/campaign.txt, line 1: no_such names no phrase and no sound\n\
+         map lands/single/saga/1: unknown: dragon_rider (in \"player 10 10 a1 dragon_rider\")\n\
+         lands/multi/bad.zip: couldn't load the map: invalid Zip archive: Could not find EOCD\n\
+         map lands/multi/isle.txt: unknown: goblin (in \"player 10 10 a1 dragoon goblin\")\n"
+    );
+}
+
+/// The game cannot switch on such a mod, so nothing of it would be read.
+#[test]
+fn a_mod_with_a_comma_in_its_name_is_not_called_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let lands = dir.path().join("my,lands");
+    write(
+        &lands,
+        &[
+            ("rules.txt", "def footman\nhp_max x\n"),
+            ("mod.txt", "mods bad\n"),
+        ],
+    );
+    assert_eq!(
+        check(lands.to_str().unwrap()),
+        "not checked: \"my,lands\" cannot be the name of a mod: it has a comma, or a \
+         blank at an end"
+    );
+}
+
+/// A campaign of a mod whose other mod is broken is not called right, and a
+/// mod can hold nothing but maps.
+#[test]
+fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
+    let user = tempfile::tempdir().unwrap();
+    let mods = user.path().join("mods");
+    let start = format!("{MAP}player 10 10 a1 dragoon\n");
+    write(
+        &mods,
+        &[
+            ("lands/rules.txt", "def dragoon\nis_a knight\n"),
+            ("lands/ui/menu_help.txt", "of_others\n"),
+            ("others/text/en.txt", "of_others = the others\n"),
+            ("lands/single/saga/mods.txt", "orc"),
+            ("lands/single/saga/0.txt", &start),
+            ("lands/single/tale/mods.txt", "broken,gone"),
+            ("lands/single/tale/0.txt", &start),
+            ("lands/single/tale/2.txt", &start),
+            ("broken/rules.txt", "def footman\nhp_max fourty\n"),
+            (
+                "isles/multi/isle.txt",
+                &format!("{MAP}player 10 10 a1 peasant\n"),
+            ),
+        ],
+    );
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let check = |mods: &str, package: &Path| {
+        let checked = check_with(&paths, mods, "", package.to_str().unwrap());
+        checked.map(|c| c.text)
+    };
+    // The help of the mod is right over `others`, but not in its campaign.
+    // Also if a soundpack hides it.
+    write(&mods, &[("sounds/ui/menu_help.txt", "footman\n")]);
+    let lands = mods.join("lands");
+    let hidden = check_with(&paths, "others", "sounds", lands.to_str().unwrap()).unwrap();
+    assert!(hidden.text.contains("of_others names"), "{}", hidden.text);
+    let told = check("others", &mods.join("lands")).unwrap();
+    let lines: Vec<&str> = told.lines().collect();
+    assert_eq!(
+        lines[..4],
+        [
+            "the mod lands: 4 mistakes.",
+            "lands/ui/menu_help.txt, line 1: of_others names no phrase and no sound",
+            "lands/single/tale: it needs the mod gone, which is not installed",
+            "lands/single/tale: there is no chapter 1, so chapter 2 is not in the campaign",
+        ]
+    );
+    assert_eq!(
+        lines[4],
+        "lands/single/tale: it is not checked: the mods that it is read over have a mistake: \
+         the rules are refused: broken/rules.txt, line 2: error in footman.hp_max: fourty is \
+         not a number"
+    );
+    assert_eq!(
+        check("lands", &mods.join("lands/single/saga")).unwrap(),
+        "the campaign saga: no mistake found.\n"
+    );
+    // Not if the campaign has the words.
+    write(
+        &mods,
+        &[("lands/single/saga/text/en.txt", "of_others = the saga\n")],
+    );
+    let told = check("others", &mods.join("lands")).unwrap();
+    assert!(!told.contains("of_others"), "{told}");
+    std::fs::write(
+        mods.join("lands/single/tale/campaign.txt"),
+        "title footman\n",
+    )
+    .unwrap();
+    for chapter in ["0.txt", "2.txt"] {
+        std::fs::remove_file(mods.join("lands/single/tale").join(chapter)).unwrap();
+    }
+    std::fs::remove_file(mods.join("lands/single/tale/mods.txt")).unwrap();
+    assert_eq!(
+        check("lands", &mods.join("lands/single/tale")).unwrap(),
+        "the campaign tale: 1 mistake.\nlands/single/tale: it has no chapter to play\n"
+    );
+    assert_eq!(
+        check("", &mods.join("isles")).unwrap(),
+        "the mod isles: no mistake found.\n"
+    );
+}
+
+/// The help of a soundpack below it does not hide its own.
+#[test]
+fn a_soundpack_is_checked_over_other_soundpacks() {
+    let user = tempfile::tempdir().unwrap();
+    let mods = user.path().join("mods");
+    write(
+        &mods,
+        &[
+            ("bells/ui/menu_help.txt", "footman\n"),
+            ("drums/ui/menu_help.txt", "no_such\n"),
+        ],
+    );
+    let paths = Paths {
+        root: game_root(),
+        program_data: soundrts::paths::program_data_from_environment(),
+        user: user.path().to_path_buf(),
+    };
+    let checked = check_with(&paths, "", "bells", "drums").unwrap();
+    assert_eq!(
+        checked.text,
+        "the soundpack drums: 1 mistake.\n\
+         drums/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n"
+    );
+    assert!(check_with(&paths, "", "drums", "drums").is_err());
+    // A mod is read below them, and its help is checked all the same, in each
+    // language: only English has the sound `tip`.
+    write(
+        &mods,
+        &[
+            ("lands/rules.txt", "def footman\nhp_max 1\n"),
+            ("lands/ui/menu_help.txt", "no_such\ntip\n"),
+            ("lands/text/fr.txt", "french = le nord\n"),
+            ("lands/lang/en/sounds/tip.ogg", ""),
+        ],
+    );
+    assert_eq!(
+        check_with(&paths, "", "bells", "lands").unwrap().text,
+        "the mod lands: 3 mistakes.\n\
+         lands/ui/menu_help.txt, line 1: no_such names no phrase and no sound\n\
+         lands/ui/menu_help.txt, line 2: tip names no phrase and no sound\n\
+         lands/lang/en/sounds/tip.ogg: it cannot be played: The format of the data has not been \
+         recognized.\n"
     );
 }

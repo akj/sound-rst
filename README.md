@@ -70,6 +70,8 @@ The keys are those of the original, except Control, Alt and Shift pressed alone.
 
 ### Key help
 
+F1 says a line of help for the menus, or for a game while you play. Press it again for the next line, and press Shift F1 or F2 for the one before. A mod can bring its own lines.
+
 To hear what a key does without doing it, press Control F1 in a game. The game says "key help on". Each key or chord you press then says its name and what it does, for example "Control Tab: next useful target", and does nothing else. A key with no command says "no command". A modifier pressed alone, such as Left Control, is described when you release it, because it acts then. Escape or Control F1 turns key help off. The game goes on while key help is on, as it does on a server.
 
 The settings folder is `user` inside the data folder if that folder exists. Otherwise the settings folder is `%APPDATA%\SoundRTS`. It holds your settings in `settings.toml`, the campaign bookmarks and levels, and the log `tmp/client.log`. The game also reads your own mods, campaigns and maps from its `mods`, `single` and `multi` folders, wherever the settings folder is.
@@ -117,6 +119,8 @@ To load a game, choose "load a game" in the single-player menu. The item is ther
 Loading plays the game again from its start, silently. You hear "loading", then every few seconds how far it has got. An hour of play takes a few seconds on a fast computer. Escape stops loading. When the game is ready, you hear "loaded" and the square under the cursor. The game goes on from where you saved it, with the same cursor and the same units selected. The game does not keep the log of messages, the news you have heard, the zoom, or an order you were choosing.
 
 A save loads only in the version of the game that made it. After an update, an old save says "cannot load, made by another version of the game".
+
+A save is played with the mods that were on when you saved, and your own mods come back after it. If one of them is no longer there, the saved game keeps its rules, but you do not hear its words and sounds.
 
 A mission's save is separate from the campaign's bookmark. Winning a loaded mission unlocks the next chapter, as winning it from the campaign menu does.
 
@@ -234,6 +238,7 @@ The game reads its rules, maps, words and sounds from text files and recordings.
 - `text/en.txt` holds the English words, and `text/fr.txt` the French ones, with one file for each language. A line is `name = words`. A line that starts with `#` is a comment.
 - `sounds/` holds the recordings, as `.ogg` files in folders. The name of a sound is its path without `.ogg`: `footstep/grass_1` is the file `sounds/footstep/grass_1.ogg`.
 - `lang/<language>/` holds what differs in one language: its own `ui/style.txt`, or recordings under `sounds/`.
+- `single/` holds campaigns, each in its folder, and `multi/` holds maps. A mod that has them brings them to the menus while it is on. While a mod that brings maps is on, you can play on a server, on any map, only with players who have the same mods on, and those that they need. The game compares the names of their folders, as it compares the rules. A campaign that you move into a mod starts from its first chapter again, since its bookmark has the name of the mod. A campaign of a mod plays with the mods that you have on. If it names mods, in its `mods.txt` or in the `mods` line of its `campaign.txt`, it plays with those and its own mod only.
 
 A style, a map and a help file name a phrase by the name of its line, `cannot_build_there`, and a sound by its path, `footstep/grass_1`. A whole number in the same place is a count, which the game reads aloud. In a map, the names are the words of the `title`, `objective` and `intro` lines and of the `add_objective` and `cut_scene` actions.
 
@@ -283,6 +288,8 @@ Three things need a second run after you correct what you heard:
 - The names that the computer players and the factions use are checked only once the rules have no mistake.
 - Maps are not built with rules that have a mistake. The last line then names them.
 - A map gives the first mistake that keeps it from loading.
+
+The check of a mod includes the campaigns and the maps that it brings. To check one of them alone, add its mod, as below.
 
 If your package needs a mod that it does not name, add the mod: `soundrts --mods crazymod --check mymap.txt`. In the same way, add a soundpack with `--soundpacks`. To check a mission, give its campaign: a mission alone does not have the campaign's words and mods.
 

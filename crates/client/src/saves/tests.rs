@@ -49,9 +49,11 @@ fn save_game_in_the_game_menu_writes_a_save_and_the_game_goes_on() {
     let header = &list[0].header;
     assert_eq!(
         header.game,
-        SavedGame::Training {
-            map: "jl1".to_owned()
-        }
+        SavedGame::Training(crate::saves::SavedMap {
+            map: "jl1".to_owned(),
+            of_mod: None,
+            file: Some("jl1.txt".to_owned())
+        })
     );
     assert_eq!(said(&mut h, &header.title), "jl1 1");
     assert!(!header.last_game);
@@ -147,14 +149,34 @@ fn a_save_that_cannot_be_written_whole_leaves_the_good_one() {
     assert_eq!(h.said_since(from), ["cannot save"]);
 }
 
+/// The last game that loads is not replaced by one that does not.
+#[test]
+fn a_save_that_could_not_be_read_is_not_written() {
+    let (h, g) = training();
+    let dir = h.client.paths.saves();
+    let record = g.game.host().record();
+    let mut info = g.session.as_ref().unwrap().save.clone();
+    let write = |info: &SaveInfo| {
+        let ui = InterfaceState::default();
+        write_save(&dir, info, record, &ui, 1_000_000, Slot::LastGame)
+    };
+    let path = write(&info).unwrap();
+    info.mods = Some(vec!["m".repeat(MAX_SAVE_HEADER_BYTES)]);
+    assert!(write(&info).is_err());
+    assert!(read_save(&path).is_ok());
+}
+
 fn header(title: Msg) -> SaveHeader {
     SaveHeader {
         format: SAVE_FORMAT.to_owned(),
         sim_version: SIM_VERSION,
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
-        },
+            of_mod: None,
+            file: None,
+        }),
         title,
+        mods: None,
         game_time_ms: 754_000,
         saved_at: 1_000_000,
         last_game: false,
@@ -193,6 +215,7 @@ fn a_file_name_says_the_map_the_game_time_and_when() {
     let dir = tempfile::tempdir().unwrap();
     let game = SavedGame::Mission {
         campaign: "my campaign/../x".to_owned(),
+        of_mod: None,
         chapter: 2,
     };
     let path = new_file(dir.path(), &game, 125_000, 0);

@@ -156,10 +156,13 @@ fn the_load_menu_lists_the_saves_newest_first_and_delete_asks_first() {
     let record = host.record().clone();
     let dir = h.client.paths.saves();
     let info = SaveInfo {
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
-        },
+            of_mod: None,
+            file: None,
+        }),
         title: vec![MsgPart::literal("jl1")],
+        mods: None,
     };
     let now = wall_now();
     let ui = InterfaceState::default();
@@ -294,7 +297,7 @@ fn a_mission_saved_loads_in_its_campaign_with_its_resources() {
         .expect("a mission");
     h.client.res.set_campaign(Some(&campaign));
     let skill = soundrts_world::Skill::NORMAL;
-    let mut session = Session::mission(&h.client, Arc::new(map), &campaign, number, skill);
+    let mut session = Session::mission(&h.client, map, &campaign, number, skill);
     let mut g = TestGame {
         game: session.start(&mut h.client).expect("started"),
         session: Some(session),
@@ -313,6 +316,7 @@ fn a_mission_saved_loads_in_its_campaign_with_its_resources() {
         header.game,
         SavedGame::Mission {
             campaign: "campaign".to_owned(),
+            of_mod: None,
             chapter: number
         }
     );
@@ -349,10 +353,13 @@ fn a_save_without_a_local_player_first_is_refused() {
     let mut host = Host::new(&setup).unwrap();
     host.step_seats(&[]);
     let info = SaveInfo {
-        game: SavedGame::Training {
+        game: SavedGame::Training(crate::saves::SavedMap {
             map: "jl1".to_owned(),
-        },
+            of_mod: None,
+            file: None,
+        }),
         title: vec![MsgPart::literal("jl1")],
+        mods: None,
     };
     let dir = h.client.paths.saves();
     let ui = InterfaceState::default();

@@ -18,7 +18,7 @@ use crate::mapfile::Map;
 use crate::menu::Exit;
 use crate::message::{Category, News};
 use crate::net::Seated;
-use crate::saves::{InterfaceState, SaveInfo, SavedGame};
+use crate::saves::{InterfaceState, SaveInfo, SavedGame, SavedMap};
 
 /// The kind of a session, which decides its rules of victory, whether
 /// factions replace the start units, and what happens before and after.
@@ -77,10 +77,9 @@ impl Session {
     /// computers, each with its faction, alliance, level and income.
     pub fn training(cx: &Client, map: Arc<Map>, players: Vec<Controller>) -> Session {
         let save = SaveInfo {
-            game: SavedGame::Training {
-                map: map.name.clone(),
-            },
+            game: SavedGame::Training(SavedMap::of(&map)),
             title: cx.res.map_title(&map),
+            mods: Some(cx.res.loaded_mod_names()),
         };
         Session {
             kind: SessionKind::Training,
@@ -107,6 +106,7 @@ impl Session {
         let save = SaveInfo {
             game: SavedGame::Mission {
                 campaign: campaign.name.clone(),
+                of_mod: campaign.of_mod.clone(),
                 chapter,
             },
             title: [
@@ -115,6 +115,7 @@ impl Session {
                 mission_title(&cx.res, &map),
             ]
             .concat(),
+            mods: Some(cx.res.loaded_mod_names()),
         };
         Session {
             kind: SessionKind::Mission,

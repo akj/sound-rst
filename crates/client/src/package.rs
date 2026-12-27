@@ -349,7 +349,17 @@ impl Package {
                     read_file(&path, MAX_FILE_BYTES)
                 }
             }
-            Kind::Zip { data, subdir } => data.read(&Self::zip_path(subdir, name)),
+            Kind::Zip { data, subdir } => {
+                if !self.isdir(name) {
+                    return data.read(&Self::zip_path(subdir, name));
+                }
+                let folder = Some(Self::zip_path(subdir, name));
+                let names = Self::zip_names(data, &folder).into_iter();
+                // Not the folders, which a zip file can also list.
+                let names = names.filter(|n| !n.is_empty() && !n.ends_with('/'));
+                let names = names.map(str::to_owned).collect();
+                pack(names, name, |n| data.read(&Self::zip_path(&folder, n)))
+            }
         }
     }
 
@@ -491,9 +501,11 @@ impl Package {
         }
     }
 
-    /// A package without `rules.txt` or `ai.txt` only changes sounds.
+    /// A package without rules, computer players, campaigns or maps only
+    /// changes words and sounds.
     pub fn is_a_soundpack(&self) -> bool {
-        !(self.isfile("rules.txt") || self.isfile("ai.txt"))
+        let of_a_mod = self.isfile("rules.txt") || self.isfile("ai.txt");
+        !(of_a_mod || self.isdir("single") || self.isdir("multi"))
     }
 
     /// The mod `name` that this package holds, with the mods its `mod.txt`
@@ -649,21 +661,32 @@ fn check_zip(
 fn zip_folder(dir: &Path) -> std::io::Result<Vec<u8>> {
     let mut names = Vec::new();
     walk(dir, dir, &mut names, 0);
+    let read = |name: &str| read_file(&dir.join(name), MAX_FILE_BYTES);
+    pack(names, &dir.display().to_string(), read)
+}
+
+/// The files `names` of `folder` as the bytes of a zip file. Two players with
+/// the same files have the same bytes, so that a server knows it for one map.
+fn pack(
+    mut names: Vec<String>,
+    folder: &str,
+    read: impl Fn(&str) -> std::io::Result<Vec<u8>>,
+) -> std::io::Result<Vec<u8>> {
     if names.len() > MAX_ENTRIES {
         return Err(std::io::Error::other(format!(
-            "{} has more than {MAX_ENTRIES} files",
-            dir.display()
+            "{folder} has more than {MAX_ENTRIES} files"
         )));
     }
+    names.sort_unstable();
     let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     let mut total: u64 = 0;
     for name in names {
-        let bytes = read_file(&dir.join(&name), MAX_FILE_BYTES)?;
+        let bytes = read(&name)?;
         total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         if total > MAX_PACKAGE_BYTES {
-            return Err(too_large(&dir.display().to_string(), MAX_PACKAGE_BYTES));
+            return Err(too_large(folder, MAX_PACKAGE_BYTES));
         }
         writer
             .start_file(name.as_str(), options)
@@ -676,30 +699,79 @@ fn zip_folder(dir: &Path) -> std::io::Result<Vec<u8>> {
 /// The packages of the game, in loading order, starting with the base
 /// package.
 #[derive(Clone, Debug, Default)]
-pub struct PackageStack(pub Vec<Package>);
+pub struct PackageStack {
+    pub all: Vec<Package>,
+    /// A mod to check, which counts as installed.
+    lent: Option<Package>,
+}
+
+/// The name of the folder that is found as `name`: Windows finds `lands` as
+/// `Lands` too, and a mod has one name, for its bookmarks and saves.
+pub fn name_of_folder<'a>(folders: &'a [String], name: &'a str) -> &'a str {
+    let same = folders.iter().find(|f| *f == name);
+    let on_windows = || folders.iter().find(|f| f.eq_ignore_ascii_case(name));
+    same.or_else(on_windows).map_or(name, String::as_str)
+}
 
 impl PackageStack {
     /// Opens every path that can be opened, in order.
     pub fn new(paths: &[PathBuf]) -> PackageStack {
-        PackageStack(
-            paths
+        PackageStack {
+            all: paths
                 .iter()
                 .filter_map(|p| Package::from_path(p).ok())
                 .collect(),
-        )
+            lent: None,
+        }
     }
 
-    /// The mod called `name` in the last package that has it.
+    /// From now on, `package` is the mod of its name.
+    pub fn lend(&mut self, package: Package) {
+        self.lent = Some(package);
+    }
+
+    /// The mod called `name` in the last package that has it, or the one that
+    /// was lent. The name can come from a save: it is that of one folder.
     pub fn find_mod(&self, name: &str) -> Option<Package> {
+        if matches!(name, "" | "." | "..") || name.contains(['/', '\\']) {
+            return None;
+        }
+        if self.lent.as_ref().is_some_and(|p| p.name == name) {
+            return self.open_mod(name);
+        }
+        let name = self.all.iter().rev().find_map(|p| {
+            let mods = p.subpackage("mods")?;
+            if !mods.isdir(name) {
+                // It can be a zip file in a zipped package.
+                return mods.subpackage(name).map(|_| name.to_owned());
+            }
+            // Only a folder of Windows is found by other capitals.
+            let folders = p.folder().map(|_| mods.dirnames()).unwrap_or_default();
+            Some(name_of_folder(&folders, name).to_owned())
+        })?;
+        self.open_mod(&name)
+    }
+
+    /// The mod of this folder.
+    fn open_mod(&self, name: &str) -> Option<Package> {
+        if let Some(lent) = self.lent.as_ref().filter(|p| p.name == name) {
+            return Some(lent.clone());
+        }
         let subdir = format!("mods/{name}");
-        let package = self.0.iter().rev().find_map(|p| p.subpackage(&subdir))?;
+        let package = self.all.iter().rev().find_map(|p| p.subpackage(&subdir))?;
         Some(package.into_mod(name))
     }
 
     /// Every mod and soundpack of every package.
     pub fn mods(&self) -> Vec<Package> {
+        let names = self.mod_names().into_iter();
+        names.filter_map(|n| self.open_mod(&n)).collect()
+    }
+
+    /// The names of their folders.
+    pub fn mod_names(&self) -> Vec<String> {
         let mut names: Vec<String> = Vec::new();
-        for package in self.0.iter().rev() {
+        for package in self.all.iter().rev() {
             if let Some(mods) = package.subpackage("mods") {
                 for name in mods.dirnames() {
                     if !names.contains(&name) {
@@ -709,7 +781,7 @@ impl PackageStack {
             }
         }
         names.sort();
-        names.iter().filter_map(|n| self.find_mod(n)).collect()
+        names
     }
 }
 
@@ -737,6 +809,14 @@ mod tests {
         entry: 1000,
         total: 1500,
     };
+
+    /// No folder is found by other capitals on Linux, so this has no folder.
+    #[test]
+    fn a_mod_has_the_name_of_its_folder() {
+        let folders = ["Foo", "foo", "lands"].map(str::to_owned);
+        assert_eq!(name_of_folder(&folders, "foo"), "foo");
+        assert_eq!(name_of_folder(&folders, "Lands"), "lands");
+    }
 
     #[test]
     fn a_zip_file_within_the_limits_passes() {

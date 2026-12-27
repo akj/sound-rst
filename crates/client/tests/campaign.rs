@@ -317,35 +317,350 @@ fn a_map_from_a_server_adds_no_word_to_the_help() {
     assert_eq!(h.said_since(0), ["the lands have a sea"]);
 }
 
-/// The same names in the help can have other words in a mod, and the menus
+/// The same names in the help can have other words in a soundpack, and the menus
 /// and a game can have the same help.
 #[test]
-fn the_help_starts_again_in_a_game_and_with_other_mods() {
+fn the_help_starts_again_in_a_game_and_with_other_words() {
     let user = tempfile::tempdir().unwrap();
     for (name, text) in [
         ("mods/lands/ui/menu_help.txt", "footman\nknight\n"),
         ("mods/lands/ui/game_help.txt", "footman\nknight\n"),
-        ("mods/seas/ui/menu_help.txt", "footman\nknight\n"),
         ("mods/seas/text/en.txt", "footman = sailor\n"),
     ] {
         let path = user.path().join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let config = soundrts::config::Config::default();
+    let config = soundrts::config::Config {
+        mods: "lands".to_owned(),
+        ..Default::default()
+    };
     let mut h = Harness::with_player_folder("en", Script::new(), config, user);
-    let mut help = |mods: &str, context: &str| {
-        h.client.res.set_mods(mods);
+    let mut help = |soundpacks: &str, context: &str| {
+        h.client.res.set_soundpacks(soundpacks);
         let message = h.client.help_msg(context, 1);
         h.client.voice.item(&message);
     };
-    help("lands", "menu");
-    help("lands", "game");
-    help("lands", "menu");
+    help("", "menu");
+    help("", "game");
+    help("", "menu");
     help("seas", "menu");
     help("seas", "menu");
     assert_eq!(
         h.said_since(0),
         ["footman", "footman", "footman", "sailor", "knight"]
     );
+}
+
+const ISLE: &str = "title my_word\nobjective my_word\nsquare_width 12\nnb_columns 2\nnb_lines 1\n\
+                    west_east_paths a1\nnb_players_min 1\nnb_players_max 2\n\
+                    player 10 10 a1 townhall peasant\nplayer 10 10 b1 townhall peasant\n";
+
+/// A client whose player installed the mod `lands`, which brings a campaign
+/// and a map, and another campaign of the same name.
+fn with_a_mod_that_brings_a_campaign(script: Script, mods: &str) -> Harness {
+    let user = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("mods/lands/rules.txt", "def footman\nhp_max 1\n"),
+        ("mods/lands/text/en.txt", "my_word = the lands\n"),
+        ("mods/lands/single/saga/campaign.txt", "title my_word\n"),
+        ("mods/lands/single/saga/0.txt", ISLE),
+        ("mods/lands/multi/xisle.txt", ISLE),
+        ("mods/parent/mod.txt", "mods lands\n"),
+        ("single/saga/0.txt", "title chapter\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config {
+        mods: mods.to_owned(),
+        ..Default::default()
+    };
+    Harness::with_player_folder("en", script, config, user)
+}
+
+/// The menu has it once more on top, however often it is recommended.
+#[test]
+fn a_map_that_a_mod_recommends_many_times_is_on_top_once() {
+    let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
+    let ui = h.user_dir.path().join("mods/lands/ui");
+    std::fs::create_dir_all(&ui).unwrap();
+    let style = format!("def parameters\nrecommended_maps {}\n", "xisle ".repeat(40));
+    std::fs::write(ui.join("style.txt"), style).unwrap();
+    h.client.res.set_mods("lands");
+    let maps = h.client.res.multiplayer_maps();
+    assert_eq!(maps[0].name, "xisle");
+    assert_eq!(maps.iter().filter(|m| m.name == "xisle").count(), 2);
+}
+
+#[test]
+fn a_mod_brings_its_campaigns_and_maps_while_it_is_on() {
+    let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
+    let mut offered = |mods: &str| {
+        h.client.res.set_mods(mods);
+        let campaigns = h.client.res.campaigns().into_iter();
+        let campaigns: Vec<_> = campaigns.map(|c| (c.of_mod, c.name)).collect();
+        let maps = h.client.res.multiplayer_maps();
+        (campaigns, maps.iter().any(|m| m.name == "xisle"))
+    };
+    let of_no_mod = |name: &str| (None, name.to_owned());
+    let game = [of_no_mod("campaign"), of_no_mod("orc"), of_no_mod("saga")];
+    assert_eq!(offered(""), (game.to_vec(), false));
+    let of_lands = (Some("lands".to_owned()), "saga".to_owned());
+    let with_lands = [game.to_vec(), vec![of_lands]].concat();
+    assert_eq!(offered("lands"), (with_lands.clone(), true));
+    // Each is there once, also if two mods ask for it.
+    assert_eq!(offered("parent,lands"), (with_lands, true));
+    assert_eq!(offered(""), (game.to_vec(), false));
+}
+
+/// The save knows its mod: it does not load as the campaign of the same name.
+/// It holds each mod that was loaded, so it needs neither the mod that asked
+/// for another nor what the campaign asks for now. The mods of the player come
+/// back after it.
+#[test]
+fn a_save_of_a_campaign_of_a_mod_loads_with_the_mod_that_is_off_now() {
+    use soundrts::saves::{InterfaceState, Slot, load::load_game, wall_now, write_save};
+    let script = Script::new().at(400.0).tap(Key::F1);
+    let mut h = with_a_mod_that_brings_a_campaign(script, "parent");
+    let saga = h.client.res.campaign(Some("lands"), "saga").unwrap();
+    h.client.res.enter_campaign(&saga);
+    let soundrts::campaign::Chapter::Mission { map, .. } = &saga.chapters[0] else {
+        panic!("a mission");
+    };
+    let map = map.clone();
+    let skill = soundrts_world::Skill::NORMAL;
+    let mut session = soundrts::session::Session::mission(&h.client, map, &saga, 0, skill);
+    let game = session.start(&mut h.client).unwrap();
+    let record = game.host().record().clone();
+    drop(game);
+    let dir = h.client.paths.saves();
+    let ui = InterfaceState::default();
+    let save = write_save(&dir, &session.save, &record, &ui, wall_now(), Slot::New).unwrap();
+    h.client.res.set_map(None);
+    h.client.res.set_campaign(None);
+    h.client.res.set_mods("");
+    let mods = h.user_dir.path().join("mods");
+    std::fs::remove_dir_all(mods.join("parent")).unwrap();
+    std::fs::write(mods.join("lands/single/saga/mods.txt"), "orc").unwrap();
+    let mods = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = mods.clone();
+    h.client.game.hook = Some(std::rc::Rc::new(move |_, cx| {
+        let layers = cx.res.layers();
+        let layers: Vec<String> = layers.iter().map(|p| p.name.clone()).collect();
+        if seen.borrow().last() != Some(&layers) {
+            seen.borrow_mut().push(layers);
+        }
+    }));
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(
+        mods.borrow()[..],
+        [["default", "lands", "lands/single/saga"]]
+    );
+    // After what the first game said before it was saved.
+    let said = h.said_since(0);
+    let loaded = said.iter().rposition(|s| s == "loaded").unwrap();
+    assert!(
+        said[loaded..].contains(&"objective: the lands".to_owned()),
+        "{said:?}"
+    );
+    assert_eq!(h.client.res.mods, "");
+}
+
+#[test]
+fn a_save_loads_each_mod_once_and_only_those_installed() {
+    let mut h = with_a_mod_that_brings_a_campaign(Script::new(), "");
+    let named = [
+        "lands",
+        "LANDS",
+        "../mods/lands",
+        "gone",
+        "lands",
+        "a,lands",
+    ];
+    let named: Vec<String> = named.iter().map(|m| m.to_string()).collect();
+    h.client.res.set_mods_of_a_save(Some(&named));
+    let layers = h.client.res.layers();
+    let layers: Vec<&str> = layers.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(layers, ["default", "lands"]);
+    // What `parent` needs was not loaded in this one.
+    h.client
+        .res
+        .set_mods_of_a_save(Some(&["parent".to_owned()]));
+    let offers_xisle = |h: &mut Harness| {
+        let maps = h.client.res.multiplayer_maps();
+        maps.iter().any(|m| m.name == "xisle")
+    };
+    assert_eq!(h.client.res.loaded_mod_names(), ["parent"]);
+    assert!(!offers_xisle(&mut h));
+    h.client.res.set_mods("parent");
+    assert_eq!(h.client.res.loaded_mod_names(), ["lands", "parent"]);
+    assert!(offers_xisle(&mut h));
+    for of_mod in ["", "/", ".", "lands/single", "../mods/lands"] {
+        assert!(h.client.res.campaign(Some(of_mod), "saga").is_none());
+    }
+}
+
+/// A zip file has no other capitals, on Windows either: `Lands` is another
+/// mod than its `lands`.
+#[test]
+fn a_save_takes_no_mod_of_a_zip_file_by_other_capitals() {
+    use std::io::Write;
+    let user = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(user.path().join("packages")).unwrap();
+    let zip = std::fs::File::create(user.path().join("packages/more.zip")).unwrap();
+    let mut w = zip::ZipWriter::new(zip);
+    w.start_file(
+        "mods/lands/rules.txt",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    w.write_all(b"").unwrap();
+    let mut seas = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    seas.start_file("rules.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    let seas = seas.finish().unwrap().into_inner();
+    w.start_file("mods/seas.zip", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    w.write_all(&seas).unwrap();
+    w.finish().unwrap();
+    let config = soundrts::config::Config::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let mut loaded = |name: &str| {
+        h.client.res.set_mods_of_a_save(Some(&[name.to_owned()]));
+        h.client.res.loaded_mod_names()
+    };
+    assert_eq!(loaded("lands"), ["lands"]);
+    assert!(loaded("Lands").is_empty());
+    // A mod that is a zip file in it is found by its whole name.
+    assert_eq!(loaded("seas.zip"), ["seas.zip"]);
+    h.client.res.set_mods("seas.zip");
+    assert_eq!(h.client.res.loaded_mod_names(), ["seas.zip"]);
+}
+
+/// A zip file is read as a folder is, also a map that is a folder in it.
+#[test]
+fn a_mod_in_a_zipped_package_brings_a_map_with_files_of_its_own() {
+    use std::io::Write;
+    let user = tempfile::tempdir().unwrap();
+    let zip = std::fs::File::create(user.path().join("lands.zip")).unwrap();
+    let mut w = zip::ZipWriter::new(zip);
+    // A zip file can list its folders too.
+    let options = zip::write::SimpleFileOptions::default();
+    w.add_directory("multi/isle/text", options).unwrap();
+    w.add_directory("multi/isle", options).unwrap();
+    for name in ["multi/isle/text/en.txt", "multi/isle/map.txt"] {
+        w.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        w.write_all(ISLE.as_bytes()).unwrap();
+    }
+    w.finish().unwrap();
+    let package = soundrts::package::Package::from_path(&user.path().join("lands.zip")).unwrap();
+    let (maps, problems) = soundrts::resource::maps_of(&package);
+    assert_eq!(problems, []);
+    assert_eq!(maps[0].name, "isle");
+    assert!(maps[0].resources.is_some());
+    let bytes = maps[0].bytes.as_ref().unwrap().to_vec();
+    let packed = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut names: Vec<_> = packed.file_names().map(|n| n.unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["map.txt", "text/en.txt"]);
+    // A player with the same mod in a folder has the same map.
+    let isle = user.path().join("lands/multi/isle");
+    std::fs::create_dir_all(isle.join("text")).unwrap();
+    for name in ["map.txt", "text/en.txt"] {
+        std::fs::write(isle.join(name), ISLE).unwrap();
+    }
+    let folder = soundrts::package::Package::from_path(&user.path().join("lands")).unwrap();
+    assert_eq!(
+        soundrts::resource::maps_of(&folder).0[0].hash(),
+        maps[0].hash()
+    );
+}
+
+/// Two maps of a mod, one of another mod and one of the game can have the same
+/// text, and only one of them has these words.
+#[test]
+fn a_training_save_is_of_the_map_that_the_mod_brought() {
+    use soundrts::saves::{InterfaceState, Slot, load::load_game, wall_now, write_save};
+    let user = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(soundrts::testkit::game_root().join("res/multi/jl1.txt"));
+    let text = text.unwrap();
+    for (name, text) in [
+        ("lands/multi/jl1.txt", text.as_str()),
+        ("lands/multi/jl1/map.txt", &text),
+        ("lands/multi/jl1/text/en.txt", "footman = sentry\n"),
+        ("seas/multi/jl1/map.txt", &text),
+        ("seas/multi/jl1/text/en.txt", "footman = pirate\n"),
+    ] {
+        let path = user.path().join("mods").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config {
+        mods: "lands,seas".to_owned(),
+        ..Default::default()
+    };
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let maps = h.client.res.multiplayer_maps();
+    let map = maps
+        .iter()
+        .find(|m| m.of_mod.as_deref() == Some("lands") && m.file_name == "jl1");
+    let map = map.unwrap().clone();
+    let seats = soundrts::testkit::training_players(&h.client, &["easy"]);
+    let mut session = soundrts::session::Session::training(&h.client, map, seats);
+    let game = session.start(&mut h.client).unwrap();
+    let record = game.host().record().clone();
+    drop(game);
+    let dir = h.client.paths.saves();
+    let ui = InterfaceState::default();
+    let save = write_save(&dir, &session.save, &record, &ui, wall_now(), Slot::New).unwrap();
+    h.client.res.set_map(None);
+    h.client.res.set_mods("");
+    let words = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let heard = words.clone();
+    h.client.game.hook = Some(std::rc::Rc::new(move |_, cx| {
+        *heard.borrow_mut() = cx.res.sounds().text("footman").map(|t| t.to_string());
+    }));
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(words.borrow().as_deref(), Some("sentry"));
+    // Packed, or unpacked, it is still the same one.
+    let multi = h.user_dir.path().join("mods/lands/multi");
+    std::fs::rename(multi.join("jl1"), multi.join("jl1.zip")).unwrap();
+    h.client.res.update_packages();
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(words.borrow().as_deref(), Some("sentry"));
+    // Without its map, it has the words of no other.
+    std::fs::remove_dir_all(h.user_dir.path().join("mods/lands")).unwrap();
+    h.client.res.update_packages();
+    let _ = load_game(&mut h.client, &save);
+    assert_eq!(words.borrow().as_deref(), Some("footman"));
+}
+
+/// A player without the mod would hear an objective without its words.
+#[test]
+fn a_mod_that_brings_maps_counts_when_players_meet_on_a_server() {
+    let user = tempfile::tempdir().unwrap();
+    for name in ["isles/multi/isle.txt", "words/single/saga/0.txt"] {
+        let path = user.path().join("mods").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, ISLE).unwrap();
+    }
+    let config = soundrts::config::Config::default();
+    let mut h = Harness::with_player_folder("en", Script::new(), config, user);
+    let without = h.client.res.content_hash();
+    h.client.res.set_mods("words");
+    assert_eq!(h.client.res.content_hash(), without);
+    h.client.res.set_mods("isles");
+    let isles = h.client.res.content_hash();
+    assert_ne!(isles, without);
+    // Nor would one without a mod that it needs.
+    let needs = h.user_dir.path().join("mods/isles/mod.txt");
+    std::fs::write(needs, "mods words").unwrap();
+    h.client.res.update_packages();
+    let both = h.client.res.content_hash();
+    assert_ne!(both, isles);
+    h.client.res.set_mods("isles,words");
+    assert_eq!(h.client.res.content_hash(), both);
 }

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use soundrts_world::Skill;
-use soundrts_world::defs::{FileLine, Problem};
+use soundrts_world::defs::{FileLine, Problem, check_size};
 use soundrts_world::msg::{Msg, MsgPart, Phrase, comma, msg, nb2msg};
 
 use crate::client::Client;
@@ -22,7 +22,7 @@ use crate::session::{Session, SessionKind};
 #[derive(Clone, Debug)]
 pub enum Chapter {
     /// A game on a map.
-    Mission { number: usize, map: Map },
+    Mission { number: usize, map: Arc<Map> },
     /// Sounds and texts said in order, between missions.
     CutScene {
         number: usize,
@@ -82,6 +82,9 @@ pub fn mission_title(res: &Resources, map: &Map) -> Msg {
 #[derive(Clone, Debug)]
 pub struct Campaign {
     pub name: String,
+    /// The mod that brings it, if one does: two mods can each bring a
+    /// campaign of the same name.
+    pub of_mod: Option<String>,
     pub resources: Package,
     pub title: Msg,
     /// The mods the campaign switches to; `None` keeps the player's mods.
@@ -112,11 +115,14 @@ impl Campaign {
     /// Reads the campaign in `package`, named after the last part of `path`.
     pub fn new(package: Package, path: &str) -> Campaign {
         let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        let name = base
-            .rsplit_once('.')
-            .map_or(base, |(stem, _)| stem)
-            .to_owned();
-        let resources = package.with_name(&name);
+        let name = base.rsplit_once('.').map_or(base, |(stem, _)| stem);
+        Campaign::named(package.with_name(name), name)
+    }
+
+    /// The campaign of a package, with exactly this name. The package has the
+    /// name that its files are told by.
+    fn named(resources: Package, name: &str) -> Campaign {
+        let name = name.to_owned();
         let mut problems = Vec::new();
         let mut lines = Keywords::new();
         if let Some(file) = resources.text_file("campaign.txt") {
@@ -126,10 +132,20 @@ impl Campaign {
         let title = title.unwrap_or_else(|| vec![MsgPart::literal(name.as_str())]);
         // `mods.txt` is no file of lines: it holds the names, separated by
         // commas.
-        let mods = resources.text_file("mods.txt").map(|file| file.text);
+        let mods =
+            resources
+                .text_file("mods.txt")
+                .and_then(|file| match check_size(file.text.len()) {
+                    Ok(()) => Some(file.text),
+                    Err(limit) => {
+                        problems.push(file.problem(format!("{limit}; it is ignored")));
+                        None
+                    }
+                });
         let mods = mods.or_else(|| lines.get("mods").map(|(_, mods)| mods.clone()));
         let mut campaign = Campaign {
             name,
+            of_mod: None,
             resources,
             title,
             mods,
@@ -142,6 +158,26 @@ impl Campaign {
         campaign
     }
 
+    /// The campaign that the mod `of_mod` brings in the folder `name`. It
+    /// plays with the mods that are on, or with those that it names and this
+    /// one.
+    pub fn in_mod(package: Package, name: &str, of_mod: &str) -> Campaign {
+        // A campaign can have the name of its mod.
+        let package = package.with_name(&format!("{of_mod}/single/{name}"));
+        let mut campaign = Campaign::named(package, name);
+        if let Some(mods) = &mut campaign.mods
+            && !mods.split(',').any(|m| m.trim() == of_mod)
+        {
+            let named = mods.trim();
+            *mods = match named {
+                "" => of_mod.to_owned(),
+                _ => format!("{named},{of_mod}"),
+            };
+        }
+        campaign.of_mod = Some(of_mod.to_owned());
+        campaign
+    }
+
     /// The chapters from 0 to the last before a number without a file, or a
     /// file that is no map, and what is wrong with them.
     fn read_chapters(&self) -> (Vec<Chapter>, Vec<Problem>) {
@@ -150,7 +186,10 @@ impl Campaign {
         // The files and the folders that are no chapter.
         let mut lost: Vec<Problem> = Vec::new();
         let of = |file: &str, what: String| {
-            Problem::new(FileLine::whole(format!("{}/{file}", self.name)), what)
+            Problem::new(
+                FileLine::whole(format!("{}/{file}", self.resources.name)),
+                what,
+            )
         };
         let mut read = Vec::new();
         for number in 0_i64.. {
@@ -163,7 +202,7 @@ impl Campaign {
                         let what = format!(
                             "there is no chapter {number}, so chapter {later} is not in the campaign"
                         );
-                        lost.push(Problem::new(FileLine::whole(&self.name), what));
+                        lost.push(Problem::new(FileLine::whole(&self.resources.name), what));
                     }
                     break;
                 }
@@ -204,7 +243,7 @@ impl Campaign {
                     map.name = format!("{}/{number}", self.name);
                     chapters.push(Chapter::Mission {
                         number: number as usize,
-                        map,
+                        map: map.into(),
                     });
                 }
             }
@@ -234,12 +273,22 @@ impl Campaign {
     }
 
     /// The name in `campaigns.ini`: the campaign's name with only letters,
-    /// digits and underscores.
+    /// digits and underscores. That of a mod is `mod/campaign`, with each
+    /// other byte as `%2D`, so that no two are the same.
     fn ini_id(&self) -> String {
-        self.name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .collect()
+        let is_kept = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let Some(of_mod) = &self.of_mod else {
+            let name = self.name.chars();
+            return name.map(|c| if is_kept(c) { c } else { '_' }).collect();
+        };
+        let id = |name: &str| -> String {
+            let bytes = name.bytes().map(|b| match char::from(b) {
+                c if is_kept(c) => c.to_string(),
+                _ => format!("%{b:02X}"),
+            });
+            bytes.collect()
+        };
+        format!("{}/{}", id(of_mod), id(&self.name))
     }
 
     /// The value of `key` in the campaign's section of `ini`.
@@ -458,7 +507,7 @@ pub fn run_chapter(cx: &mut Client, campaign: &Rc<Campaign>, number: usize) -> R
         }
         Chapter::Mission { map, .. } => {
             let skill = campaign.skill(&cx.paths.campaigns_config());
-            let game = Session::mission(cx, Arc::new(map.clone()), campaign, number, skill);
+            let game = Session::mission(cx, map.clone(), campaign, number, skill);
             play_mission(cx, campaign, number, game)?;
         }
     }
@@ -517,7 +566,7 @@ pub fn resume_mission(
                 Some(Chapter::Mission { map, .. })
                     if map.definition == saved.record.setup().map =>
                 {
-                    Some(Arc::new(map.clone()))
+                    Some(map.clone())
                 }
                 _ => crate::saves::load::map_of(&saved),
             };
@@ -542,6 +591,19 @@ pub fn resume_mission(
 mod tests {
     use super::*;
     use crate::testkit::imported_tests_dir;
+
+    /// The bookmark of one is never that of another.
+    #[test]
+    fn each_campaign_of_a_mod_has_a_name_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = |of_mod: &str, name: &str| {
+            let package = Package::from_path(dir.path()).unwrap();
+            Campaign::in_mod(package, name, of_mod).ini_id()
+        };
+        assert_eq!(id("my_mod", "saga"), "my_mod/saga");
+        assert_eq!(id("my-mod", "saga"), "my%2Dmod/saga");
+        assert_eq!(id("my_mod", "saga.1"), "my_mod/saga%2E1");
+    }
 
     #[test]
     fn the_lines_of_a_campaign_take_comments_and_the_last_of_each_counts() {

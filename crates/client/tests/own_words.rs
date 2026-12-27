@@ -364,7 +364,7 @@ fn a_save_of_a_mission_keeps_its_titles_when_the_mod_of_the_campaign_is_off() {
     let Chapter::Mission { map, .. } = &saga.chapters[0] else {
         panic!("a mission");
     };
-    let map = Arc::new(map.clone());
+    let map = map.clone();
     let session = Session::mission(&h.client, map, saga, 0, Skill::NORMAL);
     h.client.res.set_campaign(None);
     h.client.res.set_mods("");

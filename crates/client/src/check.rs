@@ -34,7 +34,7 @@ use crate::options::Options;
 use crate::package::Package;
 use crate::paths::Paths;
 use crate::probe::read_config;
-use crate::resource::Resources;
+use crate::resource::{Resources, campaigns_of, maps_of};
 use crate::sound_cache::{Kept, SOUNDS_FOLDER};
 
 /// The most ways in which a map with a `#random_choice` is built.
@@ -94,12 +94,16 @@ pub fn check_with(
     }
     let target = find(&mut res, package)?;
     let mut mistakes: Vec<Problem> = Vec::new();
-    // The words of the title, as the menu of campaigns has them.
-    let mut in_the_menus = Vec::new();
     let what = match &target {
         Target::Mod(p) => {
+            if p.name.is_empty() || p.name.contains(',') || p.name.trim() != p.name {
+                return Err(format!(
+                    "{:?} cannot be the name of a mod: it has a comma, or a blank at an end",
+                    p.name
+                ));
+            }
             let mut below = Below::default();
-            for name in names(mods) {
+            for name in names(mods).chain(names(soundpacks)) {
                 below.add(&res, name, "");
             }
             below.missing.clear();
@@ -109,13 +113,14 @@ pub fn check_with(
                 let name = &p.name;
                 return Err(format!(
                     "the mods that it is read over include {name} itself: a mod that it needs, \
-                     or --mods, names it"
+                     --mods or --soundpacks, names it"
                 ));
             }
             mistakes.append(&mut below.missing);
             mistakes.extend(p.read_mod_file().1);
             let required = below.mods.get(of_the_player..).unwrap_or_default();
             res.set_mods(&format!("{},{}", res.mods, required.join(",")));
+            base_is_right(&res)?;
             let kind = if p.is_a_soundpack() {
                 "soundpack"
             } else {
@@ -123,24 +128,12 @@ pub fn check_with(
             };
             format!("the {kind} {}", p.name)
         }
-        Target::Campaign(c) => {
-            let file = c.resources.text_file("campaign.txt");
-            in_the_menus = title_words(&res, file.as_ref().map_or("", |f| &f.text));
-            if let Some(needed) = &c.mods {
-                let mut below = Below::default();
-                for name in names(needed) {
-                    below.add(&res, name, &c.name);
-                }
-                mistakes.append(&mut below.missing);
-                res.set_mods(needed);
-            }
-            format!("the campaign {}", c.name)
+        Target::Campaign(c) => format!("the campaign {}", c.name),
+        Target::Map(m) => {
+            base_is_right(&res)?;
+            format!("the map {}", m.name)
         }
-        Target::Map(m) => format!("the map {}", m.name),
     };
-    if let Err(e) = Rules::load(&[res.rules_text()]) {
-        return Err(format!("the mods that it is read over have a mistake: {e}"));
-    }
 
     // What is wrong without the package is not its mistake.
     let mut known = Known::default();
@@ -149,31 +142,54 @@ pub fn check_with(
     let mut not_built = Vec::new();
     match &target {
         Target::Mod(p) => {
-            res.set_top(Some(p.clone()));
+            res.packages.lend(p.clone());
+            // On top of the others of its kind, as nothing else hides it.
+            let with_it = |others: &str| format!("{others},{}", p.name);
+            if p.is_a_soundpack() {
+                res.set_soundpacks(&with_it(&res.soundpacks));
+            } else {
+                res.set_mods(&with_it(&res.mods));
+            }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
+            // A soundpack can hide its help.
+            mistakes.extend(mistakes_of_help(&mut res, p, None, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
+            let mod_is_right = base_is_right(&res).is_ok();
+            let single = p.subpackage("single");
+            let files = single.map_or_else(Vec::new, |s| s.filenames());
+            for file in files.iter().filter(|f| !f.starts_with('.')) {
+                let at = FileLine::whole(format!("{}/single/{file}", p.name));
+                let what = "the game does not read it: a campaign is a folder";
+                mistakes.push(Problem::new(at, what));
+            }
+            for c in campaigns_of(p, Some(&p.name)) {
+                match mistakes_of_campaign(
+                    &mut res,
+                    &c,
+                    Some(p),
+                    &mut known,
+                    &mut not_built,
+                    &mut mistakes,
+                ) {
+                    Ok(()) => {}
+                    Err(e) if mod_is_right => {
+                        let at = FileLine::whole(c.resources.name);
+                        mistakes.push(Problem::new(at, format!("it is not checked: {e}")));
+                    }
+                    // The rules of the mod are told: it waits for them.
+                    Err(_) => not_built.push(c.resources.name),
+                }
+            }
+            let (maps, wrong) = maps_of(p);
+            mistakes.extend(wrong);
+            for mut m in maps {
+                // `isle.txt` and the folder `isle` have one name.
+                m.name = format!("{}/multi/{}", p.name, m.file_name);
+                mistakes.extend(mistakes_of_map(&mut res, &m, &mut known, &mut not_built));
+            }
         }
         Target::Campaign(c) => {
-            res.set_campaign(Some(c));
-            mistakes.extend(mistakes_of_layers(&mut res, &mut known));
-            mistakes.extend(mistakes_of_recordings(&res, &c.resources));
-            let file = format!("{}/campaign.txt", c.name);
-            mistakes.extend(recordings_in_the_title(&res, &file, &in_the_menus));
-            mistakes.extend(c.problems.clone());
-            let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
-                Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
-                Chapter::Mission { .. } => None,
-            });
-            for file in std::iter::once("campaign.txt".to_owned()).chain(cut_scenes) {
-                if let Some(file) = c.resources.text_file(&file) {
-                    mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
-                }
-            }
-            for chapter in &c.chapters {
-                if let Chapter::Mission { map, .. } = chapter {
-                    mistakes.extend(mistakes_of_map(&mut res, map, &mut known, &mut not_built));
-                }
-            }
+            mistakes_of_campaign(&mut res, c, None, &mut known, &mut not_built, &mut mistakes)?;
         }
         Target::Map(m) => mistakes.extend(mistakes_of_map(&mut res, m, &mut known, &mut not_built)),
     }
@@ -198,6 +214,97 @@ pub fn check_with(
         mistakes: count,
         text,
     })
+}
+
+/// Whether the rules that a package is read over have no mistake.
+fn base_is_right(res: &Resources) -> Result<(), String> {
+    let read = Rules::load(&[res.rules_text()]);
+    let told = |e| format!("the mods that it is read over have a mistake: {e}");
+    read.map(|_| ()).map_err(told)
+}
+
+/// Every mistake in the help of a mod that is not `known` yet, in every
+/// language. A soundpack can hide this help from the layers.
+fn mistakes_of_help(
+    res: &mut Resources,
+    p: &Package,
+    campaign: Option<&Package>,
+    known: &mut Known,
+) -> Vec<Problem> {
+    let mut readings = Vec::new();
+    for language in res.available_languages() {
+        res.set_language(&language);
+        readings.push(res.mistakes_of_help(p, campaign));
+    }
+    res.set_language("en");
+    known.new_of(readings)
+}
+
+/// Adds every mistake in a campaign and its missions, read over the mods that
+/// it needs. `checked` is the mod that brings it, if that is checked. The error
+/// says why the rest cannot be checked.
+fn mistakes_of_campaign(
+    res: &mut Resources,
+    c: &Campaign,
+    checked: Option<&Package>,
+    known: &mut Known,
+    not_built: &mut Vec<String>,
+    mistakes: &mut Vec<Problem>,
+) -> Result<(), String> {
+    let before = res.loaded();
+    let file = c.resources.text_file("campaign.txt");
+    let in_the_menus = title_words(res, file.as_ref().map_or("", |f| &f.text));
+    if let Some(needed) = &c.mods {
+        let mut below = Below::default();
+        for name in names(needed) {
+            below.add(res, name, &c.resources.name);
+        }
+        mistakes.append(&mut below.missing);
+        res.set_mods(needed);
+    }
+    mistakes.extend(c.problems.clone());
+    // Another problem can say why already.
+    if c.chapters.is_empty() && c.problems.is_empty() {
+        let at = FileLine::whole(&c.resources.name);
+        mistakes.push(Problem::new(at, "it has no chapter to play"));
+    }
+    if let Err(e) = base_is_right(res) {
+        res.restore(before);
+        return Err(e);
+    }
+    // What is wrong without the campaign is not its mistake. It can be that of
+    // its mod, if this is checked, since other mods are below it now: then it
+    // is told below, if the campaign does not put it right.
+    let below = mistakes_of_layers(res, known);
+    if let Some(start) = checked.map(|p| format!("{}/", p.name)) {
+        known.forget(below.iter().filter(|m| m.at.file.starts_with(&start)));
+    }
+    res.set_campaign(Some(c));
+    mistakes.extend(mistakes_of_layers(res, known));
+    if let Some(p) = checked {
+        mistakes.extend(mistakes_of_help(res, p, Some(&c.resources), known));
+    }
+    mistakes.extend(mistakes_of_recordings(res, &c.resources));
+    let file = format!("{}/campaign.txt", c.resources.name);
+    mistakes.extend(recordings_in_the_title(res, &file, &in_the_menus));
+    let cut_scenes = c.chapters.iter().filter_map(|chapter| match chapter {
+        Chapter::CutScene { number, .. } => Some(format!("{number}.txt")),
+        Chapter::Mission { .. } => None,
+    });
+    for file in std::iter::once("campaign.txt".to_owned()).chain(cut_scenes) {
+        if let Some(file) = c.resources.text_file(&file) {
+            mistakes.extend(res.words_that_name_nothing(&file.path, &file.text));
+        }
+    }
+    for chapter in &c.chapters {
+        if let Chapter::Mission { map, number } = chapter {
+            let mut map = Map::clone(map);
+            map.name = format!("{}/{number}", c.resources.name);
+            mistakes.extend(mistakes_of_map(res, &map, known, not_built));
+        }
+    }
+    res.restore(before);
+    Ok(())
 }
 
 /// The names of a list of mods, separated by commas.
@@ -228,7 +335,7 @@ impl Below {
             return self.missing.push(what);
         };
         self.add_required(res, &package);
-        self.mods.push(name.to_owned());
+        self.mods.push(package.name);
     }
 
     /// Adds the mods that `package` needs. One that names itself needs
@@ -245,6 +352,9 @@ impl Below {
 fn find(res: &mut Resources, package: &str) -> Result<Target, String> {
     let path = Path::new(package);
     if path.exists() {
+        if let Some(c) = campaign_of_a_mod(res, path) {
+            return Ok(Target::Campaign(c));
+        }
         return open(path).map_err(|e| format!("{package}: {e}"));
     }
     if let Some(p) = res.packages.find_mod(package) {
@@ -260,6 +370,21 @@ fn find(res: &mut Resources, package: &str) -> Result<Target, String> {
     Err(format!(
         "{package}: no file or folder is there, and no mod, campaign or map has this name"
     ))
+}
+
+/// The campaign in this folder, if a mod that is on brings it.
+fn campaign_of_a_mod(res: &Resources, path: &Path) -> Option<Campaign> {
+    let path = path.canonicalize().ok()?;
+    let name = path.file_name()?.to_str()?;
+    let single = path.parent()?;
+    let mods = res.loaded_mods().into_iter();
+    let mut brings_it = mods.filter(|m| {
+        let folder = m.folder().map(|f| f.join("single"));
+        folder.and_then(|f| f.canonicalize().ok()).as_deref() == Some(single)
+    });
+    let of_mod = brings_it.next()?;
+    let campaigns = campaigns_of(&of_mod, Some(&of_mod.name));
+    campaigns.into_iter().find(|c| c.name == name)
 }
 
 /// The package at `path`, of the kind that its files show.
@@ -299,7 +424,7 @@ fn open(path: &Path) -> Result<Target, String> {
         return campaign(p);
     }
     let files = ["rules.txt", "ai.txt", "mod.txt"];
-    let folders = ["ui", "text", "sounds", "lang"];
+    let folders = ["ui", "text", "sounds", "lang", "single", "multi"];
     if files.iter().any(|f| p.isfile(f)) || folders.iter().any(|f| p.isdir(f)) {
         return Ok(Target::Mod(p.into_mod(&name)));
     }
@@ -354,6 +479,14 @@ impl Known {
         }
         self.counted.extend(most.into_keys());
         new
+    }
+
+    /// Tells these again if they are still there.
+    fn forget<'a>(&mut self, problems: impl Iterator<Item = &'a Problem>) {
+        for problem in problems {
+            self.problems.remove(problem);
+            self.counted.remove(&problem.at.file);
+        }
     }
 
     /// The next map can have the same mistakes in its files, which every

@@ -54,14 +54,44 @@ pub const MAX_SELECTION: usize = 10_000;
 /// The extension of a save's file.
 const EXTENSION: &str = "sav";
 
+/// A multiplayer map that a game was saved on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMap {
+    /// Its name.
+    pub map: String,
+    /// The mod that brings it, if one does.
+    #[serde(rename = "mod", default, skip_serializing_if = "Option::is_none")]
+    pub of_mod: Option<String>,
+    /// Its file or its folder: `isle.txt` and `isle` have one name. `None` in
+    /// a save made before saves had it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl SavedMap {
+    pub fn of(map: &crate::mapfile::Map) -> SavedMap {
+        SavedMap {
+            map: map.name.clone(),
+            of_mod: map.of_mod.clone(),
+            file: Some(map.file_name.clone()),
+        }
+    }
+}
+
 /// The kind of a single-player game, and where to find its map again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedGame {
     /// A training game on the multiplayer map of this name.
-    Training { map: String },
-    /// A chapter of the campaign of this name.
-    Mission { campaign: String, chapter: usize },
+    Training(SavedMap),
+    /// A chapter of the campaign of this name, which the mod `of_mod`
+    /// brings, if one does.
+    Mission {
+        campaign: String,
+        #[serde(rename = "mod", default, skip_serializing_if = "Option::is_none")]
+        of_mod: Option<String>,
+        chapter: usize,
+    },
 }
 
 impl SavedGame {
@@ -69,7 +99,7 @@ impl SavedGame {
     /// game of this kind: one for each kind.
     fn last_game_file(&self) -> &'static str {
         match self {
-            SavedGame::Training { .. } => "last-training.sav",
+            SavedGame::Training(_) => "last-training.sav",
             SavedGame::Mission { .. } => "last-mission.sav",
         }
     }
@@ -78,8 +108,10 @@ impl SavedGame {
     /// and the chapter's number, in characters any file system takes.
     fn file_stem(&self) -> String {
         let raw = match self {
-            SavedGame::Training { map } => map.clone(),
-            SavedGame::Mission { campaign, chapter } => format!("{campaign}-{chapter}"),
+            SavedGame::Training(saved) => saved.map.clone(),
+            SavedGame::Mission {
+                campaign, chapter, ..
+            } => format!("{campaign}-{chapter}"),
         };
         let safe: String = raw
             .chars()
@@ -101,6 +133,10 @@ pub struct SaveInfo {
     /// What the list of saves says first: the map's or the mission's
     /// title.
     pub title: Msg,
+    /// The mods that are loaded, as
+    /// [`crate::resource::Resources::loaded_mod_names`]. `None` for a save
+    /// made before saves had them.
+    pub mods: Option<Vec<String>>,
 }
 
 /// Where a save goes.
@@ -121,6 +157,10 @@ pub struct SaveHeader {
     pub sim_version: u32,
     pub game: SavedGame,
     pub title: Msg,
+    /// The mods that were loaded, lowest first. `None` in a save made before
+    /// saves had them: it loads with those that are on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mods: Option<Vec<String>>,
     /// The game time saved, in milliseconds.
     pub game_time_ms: u64,
     /// When the game was saved, in seconds since 1970 (UTC).
@@ -163,6 +203,7 @@ pub fn write_save(
         sim_version: SIM_VERSION,
         game: info.game.clone(),
         title: clean_title(&info.title),
+        mods: info.mods.clone(),
         game_time_ms: record.game_time_ms(),
         saved_at,
         last_game: slot == Slot::LastGame,
@@ -171,6 +212,13 @@ pub fn write_save(
     };
     let mut bytes = serde_json::to_vec(&header).map_err(std::io::Error::other)?;
     bytes.push(b'\n');
+    // Not in the place of a save that loads.
+    if bytes.len() > MAX_SAVE_HEADER_BYTES {
+        return Err(std::io::Error::other(format!(
+            "the start of the save has {} bytes, more than {MAX_SAVE_HEADER_BYTES}",
+            bytes.len()
+        )));
+    }
     record.write(&mut bytes)?;
     std::fs::create_dir_all(dir)?;
     let path = match slot {
