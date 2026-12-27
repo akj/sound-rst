@@ -119,7 +119,7 @@ fn read_help(file: &TextFile, exists: &dyn Fn(&str) -> bool) -> (Vec<Msg>, Vec<P
 pub type ChangeListener = Box<dyn FnMut(&str, &str)>;
 
 /// The mods, the campaign and the map of [`Resources::loaded`].
-pub type Loaded = (String, Option<Package>, Option<Layer>);
+pub struct Loaded(String, Option<Package>, Option<Layer>);
 
 /// The resource stack.
 pub struct Resources {
@@ -547,12 +547,12 @@ impl Resources {
 
     /// The mods, the campaign and the map that are loaded.
     pub fn loaded(&self) -> Loaded {
-        (self.mods.clone(), self.campaign.clone(), self.map.clone())
+        Loaded(self.mods.clone(), self.campaign.clone(), self.map.clone())
     }
 
     /// Loads them again, if others are loaded since.
     pub fn restore(&mut self, loaded: Loaded) {
-        (self.mods, self.campaign, self.map) = loaded;
+        Loaded(self.mods, self.campaign, self.map) = loaded;
         self.reload();
     }
 

@@ -298,7 +298,8 @@ impl Client {
     }
 
     /// The next (`incr` 1) or previous (-1) help message of "menu" or
-    /// "game". Changing context starts again from the first.
+    /// "game". Another context, other mods or other help start again from
+    /// the first.
     pub fn help_msg(&mut self, context: &str, incr: i64) -> Msg {
         let table = match context {
             "game" => self.res.game_help(),
