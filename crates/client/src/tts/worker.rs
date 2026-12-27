@@ -5,9 +5,13 @@
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Progress, SpeechBackend, SpeechEnd};
+
+/// The game closes without waiting longer than this for the speech thread to
+/// send the last stop.
+const CLOSING: Duration = Duration::from_millis(500);
 
 /// What the speech thread is asked to do.
 pub enum Command {
@@ -96,8 +100,8 @@ impl SpeechThread {
     }
 
     /// Ends the speech thread and waits until it has handed the screen
-    /// reader what was said last. Dropping does not wait: a speech thread
-    /// made right after could then be overtaken by this one.
+    /// reader what was said last. Dropping waits only for a moment: a speech
+    /// thread made right after could then be overtaken by this one.
     pub fn finish(mut self) {
         let _ = self.commands.send(Command::Quit);
         if let Some(thread) = self.thread.take() {
@@ -141,8 +145,16 @@ impl SpeechBackend for SpeechThread {
 }
 
 impl Drop for SpeechThread {
+    /// The program may end right after, and with it a stop not sent yet.
     fn drop(&mut self) {
         let _ = self.commands.send(Command::Quit);
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let start = Instant::now();
+        while !thread.is_finished() && start.elapsed() < CLOSING {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
@@ -193,7 +205,6 @@ fn serve(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use std::time::Instant;
 
     /// Waits up to two seconds of real time for `done`.
     fn eventually(mut done: impl FnMut() -> bool) -> bool {

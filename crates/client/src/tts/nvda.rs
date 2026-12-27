@@ -923,20 +923,17 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_just_before_the_game_closes_reaches_nvda() {
-        let nvda = FakeNvda::new(AsTheCallArrives);
-        nvda.hold_calls(true);
-        let mut s = setup(nvda, SLOWLY, NEVER);
+    fn a_stop_just_before_the_game_closes_is_sent_in_time_and_before_it_has_closed() {
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), SETTLE, NEVER);
+        let start = Instant::now();
         s.say("a");
-        assert!(eventually(|| s.nvda.state.lock().unwrap().call_waits));
+        s.nvda_is_asked(&["a"]);
         s.speech.stop().unwrap();
         let Setup { speech, nvda, .. } = s;
         drop(speech);
-        // The message is still on its way: the stop does not overtake it.
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(nvda.asked().is_empty());
-        nvda.hold_calls(false);
-        assert!(eventually(|| nvda.asked() == ["a", "(cancel)"]));
+        assert_eq!(nvda.asked(), ["a", "(cancel)"]);
+        // Not so early that it could overtake the message.
+        assert!(start.elapsed() >= SETTLE);
     }
 
     #[test]
@@ -983,7 +980,8 @@ mod tests {
         s.ends(SpeechEnd::Unsure);
         // As the answer to a key held down.
         s.say("b");
-        assert!(eventually(|| s.nvda.asked().contains(&"b".to_owned())));
+        // One cancel for "a", and one before "b", still as for older NVDA.
+        s.nvda_is_asked(&["stalled", "(cancel)", "a", "(cancel)", "(cancel)", "b"]);
         s.nvda.run_queue();
         s.ends(SpeechEnd::Unsure);
         std::thread::sleep(SLOWLY);
