@@ -138,6 +138,12 @@ pub fn check_with(
         Target::Mod(p) => {
             res.packages.lend(p.clone());
             res.set_mods(&format!("{},{}", res.mods, p.name));
+            if !res.mods.split(',').any(|m| m == p.name) {
+                return Err(format!(
+                    "{:?} cannot be the name of a mod: mods are listed with commas between them",
+                    p.name
+                ));
+            }
             mistakes.extend(mistakes_of_layers(&mut res, &mut known));
             mistakes.extend(mistakes_of_recordings(&res, p));
             for c in campaigns_of(p) {

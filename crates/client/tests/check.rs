@@ -431,3 +431,16 @@ fn a_mod_is_checked_with_its_campaigns_and_maps() {
          map isle: unknown: goblin (in \"player 10 10 a1 dragoon goblin\")\n"
     );
 }
+
+/// The game cannot switch on such a mod, so nothing of it would be read.
+#[test]
+fn a_mod_with_a_comma_in_its_name_is_not_called_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let lands = dir.path().join("my,lands");
+    write(&lands, &[("rules.txt", "def footman\nhp_max x\n")]);
+    assert_eq!(
+        check(lands.to_str().unwrap()),
+        "not checked: \"my,lands\" cannot be the name of a mod: mods are listed with commas \
+         between them"
+    );
+}
