@@ -23,7 +23,7 @@ use soundrts_world::msg::{Cue, Msg, MsgPart, Phrase, comma, cue, msg, nb2msg, pe
 
 use crate::client::Client;
 use crate::config::DEFAULT_LOGIN;
-use crate::input::{Event, Key};
+use crate::input::{Event, InputPoint, Key};
 use crate::mainmenu::modify_login;
 use crate::mapfile::{Map, title_of};
 use crate::menu::{Action, Choice, Exit, Flow, Menu, input_string, string_to_msg};
@@ -100,9 +100,9 @@ fn arrivals_label(cx: &Client) -> Msg {
 }
 
 /// Waits until `poll` gives something, while its own thread uses the network:
-/// `None` if the player gives up first, with Escape. After [`QUIET_WAIT`] it
-/// says `slow`, and every key does what it does in a menu whose only item is
-/// cancel.
+/// `None` if the player gives up first, with Escape, which drops `poll` at
+/// once. After [`QUIET_WAIT`] it says `slow`, and every key does what it does
+/// in a menu whose only item is cancel.
 fn wait_for<T>(
     cx: &mut Client,
     slow: Option<Phrase>,
@@ -114,32 +114,31 @@ fn wait_for<T>(
         Vec::new(),
         vec![Choice::new(msg(Phrase::Cancel), Action::CloseMenu)],
     );
-    loop {
-        // Looked for before any other key is handled: a menu drops the keys
-        // that wait behind the one it handles.
-        let events = cx.input.get_all();
+    while !menu.ended() {
+        let quiet = cx.clock.now() < quiet_until;
+        if !quiet && let Some(phrase) = slow.take() {
+            cx.voice.item(&msg(phrase));
+        }
+        // All the events are looked at before any is handled: a menu drops
+        // the keys that wait behind the one it handles.
+        cx.input.input_point(InputPoint::Menu, cx.voice.is_idle());
+        let mut events = cx.input.get_all();
         if events.contains(&Event::Quit) {
             return Err(Exit);
         }
-        let escape = events.iter().find(|e| is_escape(e)).cloned();
-        if escape.is_some() {
-            menu.handle(cx, escape)?;
-            break;
+        if let Some(escape) = events.iter().position(is_escape) {
+            // Before the menu says so, which takes a moment.
+            drop(poll);
+            menu.handle(cx, Some(events.swap_remove(escape)))?;
+            return Ok(None);
         }
-        events.into_iter().for_each(|e| cx.input.post(e));
-        if cx.clock.now() < quiet_until {
-            // What is being said goes on.
-            menu.handle(cx, None)?;
-        } else {
-            if let Some(phrase) = slow.take() {
-                cx.voice.item(&msg(phrase));
-            }
-            menu.step(cx)?;
-        }
-        if menu.ended() {
-            break;
-        }
-        if let Some(result) = poll() {
+        let mut events = events.into_iter();
+        let next = if quiet { None } else { events.next() };
+        events.for_each(|e| cx.input.post(e));
+        menu.handle(cx, next)?;
+        if !menu.ended()
+            && let Some(result) = poll()
+        {
             return Ok(Some(result));
         }
         cx.clock.sleep(0.01);
@@ -331,7 +330,7 @@ pub fn connect(
         liveness: cx.net_config.liveness,
     };
     let mut opening = dialer.start();
-    let (conn, snapshot) = match wait_for(cx, Some(Phrase::Processing), || opening.poll())? {
+    let (conn, snapshot) = match wait_for(cx, Some(Phrase::Processing), move || opening.poll())? {
         Some(Ok(opened)) => opened,
         None => return Ok(()),
         Some(Err(e)) => {
@@ -998,11 +997,14 @@ fn play(cx: &mut Client, seated: net::Seated) -> Result<(), Exit> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     use super::*;
     use crate::clock::Clock;
     use crate::input::Mods;
     use crate::testkit::{FakeServer, Harness, Script, snapshot};
-    use crate::voice::VoiceEvent;
+    use crate::voice::{UtteranceLog, VoiceEvent};
 
     /// The player of `script` connects to a server that welcomes them after
     /// `answer` seconds, on the test clock.
@@ -1074,6 +1076,27 @@ mod tests {
             with_an_answer_after(1.5, script).said_since(0),
             ["processing", "cancel"]
         );
+    }
+
+    /// Else the server could still hear of a player who gave up.
+    #[test]
+    fn escape_drops_the_connection_before_the_menu_says_cancel() {
+        struct Opening(Rc<Cell<usize>>, UtteranceLog);
+        impl Drop for Opening {
+            fn drop(&mut self) {
+                self.0.set(self.1.events_from(0).len());
+            }
+        }
+        let mut h = Harness::new("en", Script::new().keep_open());
+        h.press(Key::Escape, Mods::NONE);
+        let said_before = Rc::new(Cell::new(usize::MAX));
+        let opening = Opening(said_before.clone(), h.utterance_log.clone());
+        let given_up = wait_for(&mut h.client, None, move || {
+            let _ = &opening;
+            None::<()>
+        });
+        assert_eq!((given_up, said_before.get()), (Ok(None), 0));
+        assert_eq!(h.said_since(0), ["cancel"]);
     }
 
     #[test]

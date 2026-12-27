@@ -272,7 +272,7 @@ fn a_player_who_comes_back_at_once_is_welcomed_after_the_server_took_them_out() 
     let addr = listener.local_addr().unwrap();
     let (event, events) = mpsc::channel();
     std::thread::spawn(move || {
-        for (i, stream) in listener.incoming().enumerate() {
+        for (i, stream) in listener.incoming().take(2).enumerate() {
             event.send(format!("{i} came")).unwrap();
             let event = event.clone();
             std::thread::spawn(move || {
