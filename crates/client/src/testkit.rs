@@ -1850,6 +1850,9 @@ impl Cable {
             while !shared.stop.load(SeqCst) {
                 match listener.accept() {
                     Ok((client, _)) if !shared.pulled.load(SeqCst) => {
+                        // On Windows it is as the listener is: its reads would
+                        // not wait, and the thread would never rest.
+                        client.set_nonblocking(false).expect("blocking");
                         if let Ok(server) = std::net::TcpStream::connect(server) {
                             let era = shared.era.load(SeqCst);
                             pass(&client, &server, era, &shared);

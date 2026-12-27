@@ -2155,6 +2155,11 @@ fn a_flare_on_a_server_takes_an_ally_to_its_square() {
     let mut b = bob.join_room_game("jl2");
     andrew.run_until_turn(&mut a, 3);
     bob.run_until_turn(&mut b, 3);
+    // The cursor goes to the first unit at the next animation.
+    while a.game.place.is_none() || b.game.place.is_none() {
+        andrew.step(&mut a);
+        bob.step(&mut b);
+    }
     let square = a.game.place.unwrap();
     assert_ne!(b.game.place, Some(square));
     // Four flares at once: three go, and the fourth, within ten seconds of
