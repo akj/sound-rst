@@ -444,7 +444,13 @@ fn a_mod_is_checked_with_its_campaigns_and_maps() {
 fn a_mod_with_a_comma_in_its_name_is_not_called_right() {
     let dir = tempfile::tempdir().unwrap();
     let lands = dir.path().join("my,lands");
-    write(&lands, &[("rules.txt", "def footman\nhp_max x\n")]);
+    write(
+        &lands,
+        &[
+            ("rules.txt", "def footman\nhp_max x\n"),
+            ("mod.txt", "mods bad\n"),
+        ],
+    );
     assert_eq!(
         check(lands.to_str().unwrap()),
         "not checked: \"my,lands\" cannot be the name of a mod: it has a comma, or a \
@@ -508,6 +514,13 @@ fn a_campaign_of_a_mod_is_checked_with_the_mods_it_names() {
         check("lands", &mods.join("lands/single/saga")).unwrap(),
         "the campaign saga: no mistake found.\n"
     );
+    // Not if the campaign has the words.
+    write(
+        &mods,
+        &[("lands/single/saga/text/en.txt", "of_others = the saga\n")],
+    );
+    let told = check("others", &mods.join("lands")).unwrap();
+    assert!(!told.contains("of_others"), "{told}");
     std::fs::write(
         mods.join("lands/single/tale/campaign.txt"),
         "title footman\n",

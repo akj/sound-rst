@@ -734,8 +734,8 @@ impl PackageStack {
         if matches!(name, "" | "." | "..") || name.contains(['/', '\\']) {
             return None;
         }
-        if let Some(lent) = self.lent.as_ref().filter(|p| p.name == name) {
-            return Some(lent.clone());
+        if self.lent.as_ref().is_some_and(|p| p.name == name) {
+            return self.open_mod(name);
         }
         let name = self.all.iter().rev().find_map(|p| {
             let mods = p.subpackage("mods")?;
@@ -751,6 +751,9 @@ impl PackageStack {
 
     /// The mod of this folder.
     fn open_mod(&self, name: &str) -> Option<Package> {
+        if let Some(lent) = self.lent.as_ref().filter(|p| p.name == name) {
+            return Some(lent.clone());
+        }
         let subdir = format!("mods/{name}");
         let package = self.all.iter().rev().find_map(|p| p.subpackage(&subdir))?;
         Some(package.into_mod(name))

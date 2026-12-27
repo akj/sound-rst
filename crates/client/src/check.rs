@@ -96,6 +96,12 @@ pub fn check_with(
     let mut mistakes: Vec<Problem> = Vec::new();
     let what = match &target {
         Target::Mod(p) => {
+            if p.name.is_empty() || p.name.contains(',') || p.name.trim() != p.name {
+                return Err(format!(
+                    "{:?} cannot be the name of a mod: it has a comma, or a blank at an end",
+                    p.name
+                ));
+            }
             let mut below = Below::default();
             for name in names(mods).chain(names(soundpacks)) {
                 below.add(&res, name, "");
@@ -136,12 +142,6 @@ pub fn check_with(
     let mut not_built = Vec::new();
     match &target {
         Target::Mod(p) => {
-            if p.name.is_empty() || p.name.contains(',') || p.name.trim() != p.name {
-                return Err(format!(
-                    "{:?} cannot be the name of a mod: it has a comma, or a blank at an end",
-                    p.name
-                ));
-            }
             res.packages.lend(p.clone());
             // On top of the others of its kind, as nothing else hides it.
             let with_it = |others: &str| format!("{others},{}", p.name);
@@ -256,12 +256,12 @@ fn mistakes_of_campaign(
         return Err(e);
     }
     // What is wrong without the campaign is not its mistake. It can be that of
-    // its mod, if this is checked: other mods are below it now.
-    let below = mistakes_of_layers(res, known).into_iter();
-    let of_the_mod = checked.map(|name| format!("{name}/"));
-    let is_of_the_mod =
-        |m: &Problem| (of_the_mod.as_ref()).is_some_and(|start| m.at.file.starts_with(start));
-    mistakes.extend(below.filter(is_of_the_mod));
+    // its mod, if this is checked, since other mods are below it now: then it
+    // is told below, if the campaign does not put it right.
+    let below = mistakes_of_layers(res, known);
+    if let Some(start) = checked.map(|name| format!("{name}/")) {
+        known.forget(below.iter().filter(|m| m.at.file.starts_with(&start)));
+    }
     res.set_campaign(Some(c));
     mistakes.extend(mistakes_of_layers(res, known));
     mistakes.extend(mistakes_of_recordings(res, &c.resources));
@@ -459,6 +459,14 @@ impl Known {
         }
         self.counted.extend(most.into_keys());
         new
+    }
+
+    /// Tells these again if they are still there.
+    fn forget<'a>(&mut self, problems: impl Iterator<Item = &'a Problem>) {
+        for problem in problems {
+            self.problems.remove(problem);
+            self.counted.remove(&problem.at.file);
+        }
     }
 
     /// The next map can have the same mistakes in its files, which every
