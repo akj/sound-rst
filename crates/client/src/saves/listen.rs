@@ -26,7 +26,7 @@ use soundrts_world::{Completeness, ReadError, Record};
 
 use super::{
     LoadError, MAX_SAVE_HEADER_BYTES, MAX_SAVES_LISTED, MAX_TITLE_WORD_CHARS, SaveHeader, SaveInfo,
-    SavedGame, age, list_saves, read_save_bytes, spoken_entry_with, wall_now,
+    SavedGame, age, list_saves, read_save_bytes, say_whole, spoken_entry_with, wall_now,
 };
 use crate::client::Client;
 use crate::game::GameInterface;
@@ -162,7 +162,7 @@ fn readable_name(path: &Path) -> Msg {
 pub fn listen_menu(cx: &mut Client) -> Result<(), Exit> {
     let list = list_listenable(&cx.paths.saves(), &cx.paths.records());
     if list.is_empty() {
-        cx.voice.item(&msg(Phrase::TheListIsEmpty));
+        say_whole(cx, &msg(Phrase::TheListIsEmpty));
         return Ok(());
     }
     let now = wall_now();
@@ -241,7 +241,7 @@ pub fn listen(cx: &mut Client, entry: &Listenable) -> Result<(), Exit> {
         Err(e) => {
             cx.log
                 .warning(format!("cannot listen to {}: {e}", path.display()));
-            cx.voice.item(&e.spoken());
+            say_whole(cx, &e.spoken());
             return Ok(());
         }
     };
@@ -328,7 +328,8 @@ fn play(cx: &mut Client, read: Read) -> Result<(), Exit> {
         Ok(replay) => replay,
         Err(e) => {
             cx.log.warning(format!("cannot replay the record: {e}"));
-            return super::load::cannot_load(cx);
+            say_whole(cx, &LoadError::Replay(e).spoken());
+            return Ok(());
         }
     };
     let Some(me) = replay.first_player() else {
@@ -339,7 +340,8 @@ fn play(cx: &mut Client, read: Read) -> Result<(), Exit> {
         Ok(game) => game,
         Err(e) => {
             cx.log.warning(format!("cannot replay the record: {e}"));
-            return super::load::cannot_load(cx);
+            say_whole(cx, &LoadError::Replay(e).spoken());
+            return Ok(());
         }
     };
     let intro = if mission {

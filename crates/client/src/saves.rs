@@ -26,9 +26,11 @@ use serde::{Deserialize, Serialize};
 use soundrts_world::msg::{Msg, MsgPart, Phrase, comma, msg, nb2msg};
 use soundrts_world::record::MAX_RECORD_BYTES;
 use soundrts_world::{
-    Cheat, Command, Completeness, EntityId, PlayerId, ReadError, Record, SIM_VERSION, SquareId,
+    Cheat, Command, Completeness, EntityId, PlayerId, ReadError, Record, ReplayError, SIM_VERSION,
+    SquareId,
 };
 
+use crate::client::Client;
 use crate::package::read_file;
 
 /// The name and version of the format, on a save's first line.
@@ -408,6 +410,8 @@ pub enum LoadError {
     NotASave,
     /// The record cannot be read.
     Record(ReadError),
+    /// The record reads, and its game cannot be replayed.
+    Replay(ReplayError),
 }
 
 impl std::fmt::Display for LoadError {
@@ -416,6 +420,7 @@ impl std::fmt::Display for LoadError {
             LoadError::Unreadable(e) => write!(f, "cannot read the file: {e}"),
             LoadError::NotASave => write!(f, "not a saved game"),
             LoadError::Record(e) => write!(f, "the record: {e}"),
+            LoadError::Replay(e) => write!(f, "cannot be replayed: {e}"),
         }
     }
 }
@@ -424,13 +429,26 @@ impl LoadError {
     /// What the player hears: why, in a few words.
     pub fn spoken(&self) -> Msg {
         let why = match self {
-            LoadError::Record(ReadError::OtherVersion { .. }) => Phrase::AnotherVersion,
-            LoadError::Unreadable(_) | LoadError::NotASave | LoadError::Record(_) => {
-                Phrase::FileDamaged
-            }
+            // Two builds of the game can have one version of the simulation
+            // and not refuse the same rules and maps.
+            LoadError::Record(ReadError::OtherVersion { .. })
+            | LoadError::Replay(ReplayError::Build(_)) => Phrase::AnotherVersion,
+            LoadError::Unreadable(_)
+            | LoadError::NotASave
+            | LoadError::Record(_)
+            | LoadError::Replay(_) => Phrase::FileDamaged,
         };
         [msg(Phrase::CannotLoad), comma(), msg(why)].concat()
     }
+}
+
+/// Says why nothing is loaded or listened to, or what became of a save, to
+/// its end or until a key is pressed, which is used up. The title of the
+/// menu that comes back would cut it otherwise. The keys pressed before it
+/// do not cut it either.
+fn say_whole(cx: &mut Client, m: &Msg) {
+    cx.input.clear_keydowns();
+    cx.voice.important(m);
 }
 
 /// A save read: its first line, its record, and whether the record was
