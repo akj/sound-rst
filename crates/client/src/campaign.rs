@@ -356,27 +356,24 @@ fn write_ini(sections: &[(String, Vec<(String, String)>)]) -> String {
     out
 }
 
-/// Plays a campaign: switches to its mods (they stay after), adds its
-/// resources, and runs its chapter menu once.
+/// Plays a campaign with its mods and its resources: runs its chapter menu
+/// once. The player's mods come back after it, unlike in the original.
 pub fn run_campaign(cx: &mut Client, campaign: Rc<Campaign>) -> Result<(), Exit> {
-    if let Some(mods) = &campaign.mods {
-        cx.res.set_mods(mods);
-    }
-    cx.res.set_campaign(Some(&campaign));
-    let result = (|| {
-        let mut menu = campaign_menu(cx, &campaign);
-        loop {
-            menu.run(cx)?;
-            if menu.ended() {
-                return Ok(());
+    cx.with_loaded(
+        |res| res.enter_campaign(&campaign),
+        |cx| {
+            let mut menu = campaign_menu(cx, &campaign);
+            loop {
+                menu.run(cx)?;
+                if menu.ended() {
+                    return Ok(());
+                }
+                // The level changed: its choices say the new one.
+                let new = campaign_menu(cx, &campaign);
+                menu.update_menu(cx, new);
             }
-            // The level changed: its choices say the new one.
-            let new = campaign_menu(cx, &campaign);
-            menu.update_menu(cx, new);
-        }
-    })();
-    cx.res.set_campaign(None);
-    result
+        },
+    )
 }
 
 /// Plays a chapter, then leaves the campaign's menu.
@@ -512,33 +509,33 @@ pub fn resume_mission(
     number: usize,
     saved: Saved,
 ) -> Result<(), Exit> {
-    if let Some(mods) = &campaign.mods {
-        cx.res.set_mods(mods);
-    }
-    cx.res.set_campaign(Some(&campaign));
-    let result = (|| {
-        let mission = matches!(campaign.chapters.get(number), Some(Chapter::Mission { .. }));
-        let map = match campaign.chapters.get(number) {
-            Some(Chapter::Mission { map, .. }) if map.definition == saved.record.setup().map => {
-                Some(Arc::new(map.clone()))
+    cx.with_loaded(
+        |res| res.enter_campaign(&campaign),
+        |cx| {
+            let mission = matches!(campaign.chapters.get(number), Some(Chapter::Mission { .. }));
+            let map = match campaign.chapters.get(number) {
+                Some(Chapter::Mission { map, .. })
+                    if map.definition == saved.record.setup().map =>
+                {
+                    Some(Arc::new(map.clone()))
+                }
+                _ => crate::saves::load::map_of(&saved),
+            };
+            let Some(map) = map else {
+                return crate::saves::load::cannot_load(cx);
+            };
+            let Some(game) = crate::saves::load::replayed(cx, SessionKind::Mission, map, saved)?
+            else {
+                return Ok(());
+            };
+            if mission {
+                play_mission(cx, &campaign, number, game)
+            } else {
+                let mut game = game;
+                game.run(cx)
             }
-            _ => crate::saves::load::map_of(&saved),
-        };
-        let Some(map) = map else {
-            return crate::saves::load::cannot_load(cx);
-        };
-        let Some(game) = crate::saves::load::replayed(cx, SessionKind::Mission, map, saved)? else {
-            return Ok(());
-        };
-        if mission {
-            play_mission(cx, &campaign, number, game)
-        } else {
-            let mut game = game;
-            game.run(cx)
-        }
-    })();
-    cx.res.set_campaign(None);
-    result
+        },
+    )
 }
 
 #[cfg(test)]

@@ -25,9 +25,9 @@ use soundrts_world::{
 use crate::audio::SoundBuffer;
 use crate::bindings::{Bindings, game_bindings_text};
 use crate::campaign::{Campaign, Chapter, chapter_of};
-use crate::client::{open_resources, read_help_table};
+use crate::client::open_resources;
 use crate::game::command::GameCommand;
-use crate::layers::{InterfaceFile, language_folder};
+use crate::layers::language_folder;
 use crate::log::Log;
 use crate::mapfile::Map;
 use crate::options::Options;
@@ -388,9 +388,6 @@ fn mistakes_of_layers(res: &mut Resources, known: &mut Known) -> Vec<Problem> {
     }
     res.set_language("en");
     let mut mistakes = Vec::new();
-    for help in [InterfaceFile::MENU_HELP, InterfaceFile::GAME_HELP] {
-        mistakes.extend(read_help_table(res, help).1);
-    }
     let ai = AiScripts::load(&[res.ai_text()]);
     match Rules::check(&[res.rules_text()]) {
         Ok(rules) => mistakes.extend(ai.check(&rules)),

@@ -234,3 +234,62 @@ fn campaign_at_level(level: u8) {
         format!("[campaign]\nlevel = {level}\nchapter = 1\n\n")
     );
 }
+
+/// A client with the mod `lands` on, which has help of its own, whose player
+/// installed a campaign that plays without mods.
+fn with_a_mod(script: Script) -> Harness {
+    let user = tempfile::tempdir().unwrap();
+    for (name, text) in [
+        ("mods/lands/rules.txt", "def footman\nhp_max 1\n"),
+        ("mods/lands/ui/menu_help.txt", "my_help\n"),
+        ("mods/lands/text/en.txt", "my_help = the lands have a sea\n"),
+        ("single/saga/mods.txt", ""),
+        ("single/saga/0.txt", "title chapter\n"),
+    ] {
+        let path = user.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let config = soundrts::config::Config {
+        mods: "lands".to_owned(),
+        ..Default::default()
+    };
+    Harness::with_player_folder("en", script, config, user)
+}
+
+/// The original leaves the mods of the campaign, so that the player could
+/// not join a game with the players of the mod.
+#[test]
+fn the_mods_of_the_player_come_back_after_a_campaign() {
+    let mut h = with_a_mod(Script::new().at(5.0).tap(Key::F1).at(15.0).tap(Key::Escape));
+    let content = h.client.res.content_hash();
+    let campaigns = h.client.res.campaigns();
+    let saga = campaigns.into_iter().find(|c| c.name == "saga").unwrap();
+    let result = soundrts::campaign::run_campaign(&mut h.client, std::rc::Rc::new(saga));
+    assert_eq!(result, Ok(()));
+    // In the campaign, the help is the game's.
+    assert_eq!(h.said_since(0)[1], "Tab to select");
+    assert_eq!(h.client.res.mods, "lands");
+    assert_eq!(h.client.res.content_hash(), content);
+}
+
+#[test]
+fn the_help_is_that_of_the_mods_that_are_on() {
+    let mut h = with_a_mod(Script::new());
+    let mut help = |mods: &str| {
+        h.client.res.set_mods(mods);
+        let message = h.client.help_msg("menu", 1);
+        h.client.voice.item(&message);
+    };
+    help("lands");
+    help("");
+    help("lands");
+    assert_eq!(
+        h.said_since(0),
+        [
+            "the lands have a sea",
+            "Enter to confirm",
+            "the lands have a sea"
+        ]
+    );
+}

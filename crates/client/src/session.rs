@@ -155,9 +155,7 @@ impl Session {
     /// Plays the game to its end and says the score. The map's resources,
     /// loaded by [`Session::start`], are unloaded however it ends.
     pub fn run(&mut self, cx: &mut Client) -> Result<(), Exit> {
-        let result = self.play(cx);
-        cx.res.set_map(None);
-        result
+        cx.with_loaded(|_| (), |cx| self.play(cx))
     }
 
     fn play(&mut self, cx: &mut Client) -> Result<(), Exit> {
@@ -254,10 +252,10 @@ pub fn join_server_game(cx: &mut Client, seated: &Seated) -> Option<GameInterfac
 /// its end, and says the score. The map's resources are loaded while it
 /// is played.
 pub fn play_on_server(cx: &mut Client, map: &Map, seated: &Seated) -> Result<(), Exit> {
-    cx.res.set_map(Some(map));
-    let result = play_server_game(cx, seated);
-    cx.res.set_map(None);
-    result
+    cx.with_loaded(
+        |res| res.set_map(Some(map)),
+        |cx| play_server_game(cx, seated),
+    )
 }
 
 fn play_server_game(cx: &mut Client, seated: &Seated) -> Result<(), Exit> {

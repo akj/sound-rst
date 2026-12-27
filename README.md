@@ -92,6 +92,8 @@ In the players menu of a training game, the invite items add a quiet computer, a
 
 Every player but the random computer also has an income: the share of what the player's workers gather that the player receives. It is 100 percent unless you change it to 50, 75, 150 or 200 percent, for example with "set player to 150 percent income". The menu then names the player with the income: "player, 150 percent income". An income evens out a game between players of different strength. The random computer has no income to set, because its resources are set to 1000 of each anyway.
 
+A campaign can name the mods it plays with, or say that it plays without any, as both campaigns of the game do. Your own mods come back when you leave it.
+
 In a campaign's menu, after the chapters, a choice for each other level sets the level of the computers of its missions, for example "set the computers, level 3, to level 2". The menu says the new level at once. The game keeps the level beside the campaign's bookmark, and every mission that you start from then on uses it. A saved mission keeps the level that it was played at.
 
 ### CrazyMod

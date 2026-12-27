@@ -5,14 +5,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use soundrts_world::defs::{FileProblems, Problem, code_lines};
-use soundrts_world::msg::{Msg, MsgPart, Phrase, msg, nb2msg};
+use soundrts_world::msg::{Msg, Phrase, msg, nb2msg};
 
 use crate::audio::AudioOutput;
 use crate::clock::ClockRef;
 use crate::config::Config;
 use crate::input::{Input, InputSource};
-use crate::layers::InterfaceFile;
 use crate::log::Log;
 use crate::message::{Category, News, Policy};
 use crate::parameters::Parameters;
@@ -69,38 +67,11 @@ pub struct GameSettings {
     pub hook: Option<GameHook>,
 }
 
-/// The help messages of `ui/menu_help.txt` and `ui/game_help.txt`, said one
+/// The help message said last: those of the menus or of a game are said one
 /// after the other.
 struct Help {
-    game: Vec<Msg>,
-    menu: Vec<Msg>,
     context: String,
     index: i64,
-}
-
-/// The lines of a help file, and the words that are left out: each word
-/// names a phrase or a sound, or is a count.
-pub(crate) fn read_help_table(res: &Resources, help: InterfaceFile) -> (Vec<Msg>, Vec<Problem>) {
-    let Some(file) = res.interface_files(help).pop() else {
-        return (Vec::new(), Vec::new());
-    };
-    let sounds = res.sounds();
-    let mut problems = FileProblems::of(&file.path);
-    let mut lines = Vec::new();
-    for (number, line) in code_lines(&file.text) {
-        let mut msg = Vec::new();
-        for word in line.split_whitespace() {
-            match MsgPart::named(word) {
-                Some(MsgPart::Name(n)) if !sounds.has(&n) => {
-                    problems.add(number, format!("{n} names no phrase and no sound"));
-                }
-                Some(part) => msg.push(part),
-                None => problems.add(number, format!("{word} is not a name or a count")),
-            }
-        }
-        lines.push(msg);
-    }
-    (lines, problems.list())
 }
 
 /// The client: settings, resources, sound, voice and keyboard.
@@ -194,14 +165,7 @@ impl Client {
         res.register(Box::new(move |mods, soundpacks| {
             title_desktop.set_title(&app_title(mods, soundpacks));
         }));
-        let read = |help| {
-            let (lines, problems) = read_help_table(&res, help);
-            log.problems(&problems);
-            lines
-        };
         let help = Help {
-            game: read(InterfaceFile::GAME_HELP),
-            menu: read(InterfaceFile::MENU_HELP),
             context: String::new(),
             index: -1,
         };
@@ -224,6 +188,20 @@ impl Client {
             fullscreen: false,
             help,
         }
+    }
+
+    /// Runs `run` with what `load` loads, then puts back what was loaded
+    /// before, however it ends.
+    pub fn with_loaded<T>(
+        &mut self,
+        load: impl FnOnce(&mut Resources),
+        run: impl FnOnce(&mut Client) -> T,
+    ) -> T {
+        let before = self.res.loaded();
+        load(&mut self.res);
+        let result = run(self);
+        self.res.restore(before);
+        result
     }
 
     /// The window title for the active mods and soundpacks.
@@ -320,7 +298,10 @@ impl Client {
             h.index = -1;
             h.context = context.to_owned();
         }
-        let table = if context == "game" { &h.game } else { &h.menu };
+        let table = match context {
+            "game" => self.res.game_help(),
+            _ => self.res.menu_help(),
+        };
         if table.is_empty() {
             return Vec::new();
         }
