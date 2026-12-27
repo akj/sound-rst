@@ -187,14 +187,14 @@ fn a_connection_to_a_server_that_stops_reading_closes_in_time() {
     });
     let (mut conn, _) = conn::open(&addr.into(), hello(), Duration::from_secs(5)).unwrap();
     // Far more than the socket's buffers hold.
-    let text = ChatText::clean(&"y".repeat(400)).unwrap();
-    for _ in 0..200_000 {
-        conn.send(ClientMsg::Chat {
-            channel: Channel::Lobby,
-            text: text.clone(),
-        });
-    }
+    conn.send(ClientMsg::Map {
+        map: MapData {
+            file_name: MapFileName::new("large.zip").unwrap(),
+            bytes: MapBytes::new(vec![7; 15_000_000]).unwrap(),
+        },
+    });
     std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(conn.poll(), None);
     let start = Instant::now();
     drop(conn);
     assert!(

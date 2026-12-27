@@ -16,10 +16,10 @@
 //! - A player's [`Command`], from its client.
 //!
 //! On a server, the start, each message, change and end travel as one
-//! binary WebSocket frame each, a [`SeatFrame`], beside the lobby's JSON
-//! text frames. The server's frames to one client are compressed as one
+//! binary WebSocket message each, a [`SeatFrame`], beside the lobby's JSON
+//! text messages. What the server sends to one client is compressed as one
 //! stream ([`Deflater`], [`Inflater`]). A command travels as one binary
-//! frame from the client, a few bytes and not compressed.
+//! message from the client, a few bytes and not compressed.
 //!
 //! Each is encoded with postcard, a compact binary form of serde's data
 //! model: field values in order, integers as variable-length numbers, no
