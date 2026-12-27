@@ -18,6 +18,7 @@ use crate::known::KnownEntity;
 use crate::map::MapDef;
 use crate::pathfinding::{Graphs, PathCache};
 use crate::player::{EndOfTurn, Player};
+use crate::playerlogic::Lookouts;
 use crate::pyrandom::PyRandom;
 use crate::rules::{AiScripts, AirGround, HarmTarget, Rules, TypeId, VIRTUAL_TIME_INTERVAL};
 use crate::square::Square;
@@ -208,7 +209,10 @@ pub struct World {
     entities: Entities,
     /// Entities that left the map since the last turn began, or were kept
     /// then because something named them: what the next turn may free.
-    left_the_map: BTreeSet<EntityId>,
+    /// Every entity that is nowhere is here, and some that came back.
+    pub(crate) left_the_map: BTreeSet<EntityId>,
+    /// How many times an entity has left the map.
+    pub(crate) departures: u64,
     pub(crate) active_objects: Vec<EntityId>,
     players_arena: Vec<Player>,
     /// The players still in the game, in creation order.
@@ -224,6 +228,7 @@ pub struct World {
     pub(crate) path_cache: PathCache,
     /// The squares each unit observes, during one player's perception update.
     pub(crate) observed_cache: Option<BTreeMap<(EntityId, bool), Vec<SquareId>>>,
+    pub(crate) lookouts: Lookouts,
     previous_slow_update: i64,
     /// Groups joined with `join_group`, shared by all players as in the
     /// original (where the dict is a class attribute).
@@ -264,6 +269,7 @@ impl Hash for World {
             square_by_obj: _,
             entities,
             left_the_map: _,
+            departures: _,
             active_objects,
             players_arena,
             players,
@@ -275,6 +281,7 @@ impl Hash for World {
             graphs: _,
             path_cache: _,
             observed_cache: _,
+            lookouts: _,
             previous_slow_update,
             groups,
             pending_commands: _,
@@ -413,6 +420,7 @@ impl World {
             square_by_obj: BTreeMap::new(),
             entities: Entities::default(),
             left_the_map: BTreeSet::new(),
+            departures: 0,
             active_objects: Vec::new(),
             players_arena: Vec::new(),
             players: Vec::new(),
@@ -424,6 +432,7 @@ impl World {
             graphs: Graphs::default(),
             path_cache: PathCache::default(),
             observed_cache: None,
+            lookouts: Lookouts::default(),
             previous_slow_update: 0,
             groups: Vec::new(),
             pending_commands: Vec::new(),
@@ -918,6 +927,7 @@ impl World {
             if new_place.is_none() {
                 self.unregister_entity(id);
                 self.left_the_map.insert(id);
+                self.departures += 1;
             }
         }
         {
@@ -1168,6 +1178,13 @@ impl World {
     /// [`VIRTUAL_TIME_INTERVAL`]. The commands of a player who has left the
     /// game are dropped, including a player who left earlier in this turn.
     pub fn update(&mut self) {
+        self.update_telling(&self.players.clone());
+    }
+
+    /// As [`World::update`], but the end of the turn is told only to those
+    /// of `seats` who are local humans. A turn that nobody hears, as when a
+    /// saved game is replayed, builds no message.
+    pub(crate) fn update_telling(&mut self, seats: &[PlayerId]) {
         self.free_unnamed();
         for (p, cmd) in std::mem::take(&mut self.pending_commands) {
             if !self.players.contains(&p) {
@@ -1178,10 +1195,10 @@ impl World {
                 self.warn(format!("command {cmd:?} of {who} stopped: {e}"));
             }
         }
-        self.tick();
+        self.tick(seats);
     }
 
-    fn tick(&mut self) {
+    fn tick(&mut self, told: &[PlayerId]) {
         self.update_terrain_of_squares();
         self.update_buckets();
         self.update_cloaking();
@@ -1234,7 +1251,7 @@ impl World {
         }
         self.time += VIRTUAL_TIME_INTERVAL;
         for p in self.players.clone() {
-            if self.pl(p).is_local_human() {
+            if told.contains(&p) && self.pl(p).is_local_human() {
                 let end = EndOfTurn {
                     after_events: self.pl(p).events.len(),
                     message: self.turn_message(p, Vec::new()),

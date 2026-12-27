@@ -616,6 +616,31 @@ fn a_plan_line_that_recurses_is_skipped_with_a_warning() {
     );
 }
 
+/// A mod's upgrade adds to the largest range that a unit can have, and the
+/// square of the sum is past what a whole number holds.
+#[test]
+fn a_unit_that_sees_absurdly_far_does_not_end_the_game() {
+    let range = "sight_range 2000000\n";
+    let rules = format!(
+        "def farsight\nclass upgrade\neffect bonus {range}def footman\n{range}can_use farsight\n"
+    );
+    let units = "starting_units townhall farm peasant";
+    let map = common::read(PLAYED_MAP).replace(units, &format!("{units} footman farsight"));
+    let mut w = World::new(
+        Rules::load(&[common::read("res/rules.txt"), rules]).unwrap(),
+        AiScripts::load(&[common::read("res/ai.txt")]),
+        multiplayer_default_triggers(),
+        0,
+    );
+    w.load_and_build_map(&map).unwrap();
+    let humans = ["a", "b"].map(|login| Controller::human(login, true));
+    w.populate_map(&humans, true, true).unwrap();
+    for _ in 0..3 {
+        w.update();
+    }
+    assert_eq!(w.time, 900);
+}
+
 /// A stale or hostile client names entities that were freed long ago: a
 /// player who left the game took its units with it. Each command is
 /// carried out as for an entity that no longer exists: the selection
