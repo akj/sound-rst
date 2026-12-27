@@ -47,6 +47,12 @@ def main():
     target = here / "target/debug"
     if checkout.resolve() == here.resolve():
         sys.exit("This is the main checkout. Run this in a worktree.")
+    # The build script of tolk-sys copies the DLLs that reach the screen reader
+    # next to the program, outside its own folder, so it has to run here. An
+    # earlier version of this script shared the crate without them: forget it.
+    if not all((target / dll).exists() for dll in ("nvdaControllerClient64.dll", "SAAPI64.dll")):
+        for unit in (target / ".fingerprint").glob("tolk-sys-*"):
+            shutil.rmtree(unit)
     if not (source / ".fingerprint").is_dir():
         print(f"Nothing to share: {checkout} has no debug build.")
         return
@@ -55,12 +61,6 @@ def main():
         output("cargo", "metadata", "--no-deps", "--format-version=1", "--manifest-path", str(here / "Cargo.toml"))
     )
     ours = {package["name"] for package in metadata["packages"]}
-    # The build script of tolk-sys copies the DLLs that reach the screen reader
-    # next to the program, outside its own folder, so it has to run here. An
-    # earlier version of this script shared the crate without them: forget it.
-    if not (target / "nvdaControllerClient64.dll").exists():
-        for unit in (target / ".fingerprint").glob("tolk-sys-*"):
-            shutil.rmtree(unit)
 
     # A compiled file's name ends in the id of its unit: libserde-<id>.rlib.
     files = defaultdict(list)
