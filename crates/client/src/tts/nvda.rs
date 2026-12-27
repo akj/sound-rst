@@ -937,6 +937,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_carried_out_while_the_game_closes_is_not_sent_again() {
+        let mut s = setup(FakeNvda::new(AsTheCallArrives), Duration::ZERO, NEVER);
+        s.say("a");
+        s.nvda_is_asked(&["a"]);
+        s.nvda.run_queue();
+        s.speech.stop().unwrap();
+        s.nvda_is_asked(&["a", "(cancel)"]);
+        let Setup { speech, nvda, .. } = s;
+        let main_thread = {
+            let nvda = nvda.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(10));
+                nvda.run_queue();
+            })
+        };
+        drop(speech);
+        main_thread.join().unwrap();
+        // Another would cut what NVDA says next.
+        assert_eq!(nvda.asked(), ["a", "(cancel)"]);
+    }
+
+    #[test]
     fn once_older_nvda_loses_a_call_the_game_cuts_what_nvda_says_by_itself() {
         let mut s = setup(FakeNvda::new(AsItsWordsBegin), Duration::ZERO, GRACE);
         s.nvda.says("s");

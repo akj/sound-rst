@@ -1,6 +1,6 @@
 //! The speech thread: screen reader calls run there, so a slow one never
 //! delays a key or a sound. The game's side sends commands and reads end
-//! reports; it never waits for the thread.
+//! reports; it waits for the thread only when it closes.
 
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -182,21 +182,30 @@ fn serve(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
             .iter()
             .rposition(|c| matches!(c, Command::Speak(..)))
             .unwrap_or(0);
+        let mut quit = false;
         for (i, command) in batch.into_iter().enumerate() {
             match command {
                 Command::Returned(id, code) => speaker.returned(id, code),
-                Command::Quit => {
-                    // A stop may wait for its time.
-                    if let Some(wait) = speaker.wait() {
-                        std::thread::sleep(wait);
-                        speaker.tick();
-                    }
-                    return;
-                }
+                Command::Quit => quit = true,
                 _ if i < last_speak => {}
                 Command::Speak(id, text) => speaker.speak(id, &text),
                 Command::Stop => speaker.stop(),
             }
+        }
+        if quit {
+            return send_last_stop(commands, speaker);
+        }
+    }
+}
+
+/// A stop may still wait for its time. It is sent then, unless the speech
+/// ends before.
+fn send_last_stop(commands: &Receiver<Command>, speaker: &mut dyn Speaker) {
+    while let Some(wait) = speaker.wait() {
+        match commands.recv_timeout(wait) {
+            Ok(Command::Returned(id, code)) => speaker.returned(id, code),
+            Ok(_) => {}
+            Err(_) => return speaker.tick(),
         }
     }
 }
