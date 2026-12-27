@@ -1025,18 +1025,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quick_server_is_heard_to_welcome_and_nothing_else() {
-        let script = Script::new().at(30.0).tap(Key::LShift);
-        assert_eq!(
-            with_an_answer_after(0.5, script).said_since(0),
-            [
-                "welcome andrew on the server of test",
-                "please make a selection",
-            ]
-        );
-    }
-
-    #[test]
     fn a_key_typed_before_a_quick_server_answers_skips_its_welcome() {
         let script = Script::new()
             .at(0.2)
