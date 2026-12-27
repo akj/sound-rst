@@ -90,7 +90,7 @@ The speed you choose in the game menu of a single-player game is also the speed 
 
 The map lists remember the map you chose last and open on it: press Down to hear it. A letter goes to the next item that starts with it, from where you are, and wraps around.
 
-A campaign can name the mods it plays with, or say that it plays without any, as both campaigns of the game do. Your own mods come back when you leave it.
+A campaign can name the mods it plays with, or say that it plays without any, as both campaigns of the game do. If it leaves out every mod that you have on, the game says "this campaign plays without your mods" as you open it, before the title of its menu. If it leaves out only some of them, the game says "this campaign plays without some of your mods". Your own mods come back when you leave it.
 
 ### Levels and income
 

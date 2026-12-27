@@ -443,6 +443,11 @@ phrases! {
         /// Every computer of a campaign's missions, as in "set the computers,
         /// level 3, to level 2".
         TheComputers = "the computers",
+        /// Said as a campaign opens that leaves out every mod that is on.
+        CampaignWithoutYourMods = "this campaign plays without your mods",
+        /// Said as a campaign opens that leaves out some of the mods that are
+        /// on, and keeps the others.
+        CampaignWithoutSomeOfYourMods = "this campaign plays without some of your mods",
         IsNowTheOrganizer = "is now the organizer",
         YouHaveBeenRemoved = "you have been removed from the game",
         ShareAddress = "the address to give to the other players is",

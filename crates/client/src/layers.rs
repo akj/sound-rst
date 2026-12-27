@@ -286,6 +286,12 @@ impl Layers {
             .filter(|l| !matches!(l, Layer::Port | Layer::Player(_)))
     }
 
+    /// Whether the mod in the folder `name` is one of them.
+    pub fn has_mod(&self, name: &str) -> bool {
+        let is_it = |l: &Layer| matches!(l, Layer::Mod(m) if m.name == name);
+        self.0.iter().any(is_it)
+    }
+
     /// The packages of the game, its mods and soundpacks, the campaign and
     /// the map, lowest first.
     pub fn packages(&self) -> impl Iterator<Item = &Package> {
