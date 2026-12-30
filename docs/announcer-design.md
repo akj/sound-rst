@@ -1,6 +1,6 @@
 # News said while it is fresh
 
-Status: phase 1 built, 18 November 2026, in the recorded speech tests; not yet heard through NVDA. Phase 2 is a proposal.
+Status: phase 1 is built, and Andrew heard it. On 30 December 2026 Andrew reported that all nine steps of the listening script pass, with `nvda_direct` on and off. Phase 2 is not needed and is not built, because step 7 passed: no old news was said after five minutes of fast play. The script does not cover a game on a server or section 5.
 
 ## The problem
 
@@ -24,7 +24,7 @@ Sounds already play at the moment of their event: a finished building, a unit tr
 
 ## Two phases
 
-Phase 1 fixes what the game of 17 November showed. Phase 2 adds freshness and the joining of news of the same kind. Build phase 2 only if a listener still hears old news after phase 1 (step 7 of the listening script). Without the rule that says a cut message again, the queue drains by one message at each key, so a backlog may never build.
+Phase 1 fixes what the game of 17 November showed. Phase 2 adds freshness and the joining of news of the same kind. Phase 2 was to be built only if a listener still heard old news after phase 1 (step 7 of the listening script), and the listener did not. Without the rule that says a cut message again, the queue drains by one message at each key, so a backlog may never build.
 
 ## What stays
 
@@ -97,7 +97,9 @@ A watcher who follows another player, and a seat that comes back after a lost co
 
 As built: a seat that comes back to the same seat calls `new_side` before "back in the game" is said (`back` in `crates/client/src/game/server.rs`); one moved to another player calls it again when it follows that player. News that belongs to no side, system news, the story and chat, the categories that `end_game` keeps, is still said. The message being said goes on; an old side's alert being said is marked cut, so it is not said again if it is cut off.
 
-## Phase 2, only if a listener still hears old news
+## Phase 2, not built
+
+Kept as the plan to start from if a listener reports old news later.
 
 ### 6. Freshness
 
@@ -132,7 +134,7 @@ A separate announcer queue beside the log is not proposed. It would hold a copy 
 
 ## Every way to play
 
-- **Single-player:** the story keeps its own keys. Phase 2's fresh clock stops while the world waits.
+- **Single-player:** the story keeps its own keys. Phase 2's fresh clock would stop while the world waits.
 - **A game on a server:** the same rules.
 - **Seats:** a watcher hears the news of the player that it follows. A change of player and a seat that comes back give up the waiting news (section 5).
 - **Input from strangers:** no new input. A map, a message or a package cannot change the order or the freshness.
@@ -182,6 +184,6 @@ Play the training game on jl1 against an aggressive computer, with `nvda_direct 
 ## Decisions for the developer
 
 1. The key for examine: Shift C as proposed, or another key the original leaves free.
-2. Build phase 1 alone first, and phase 2 only if step 7 of the listening script fails.
+2. Build phase 1 alone first, and phase 2 only if step 7 of the listening script fails. It passed, so phase 2 is not built.
 
 Decided on 18 November: Alt alone silences, as Control does. Shift alone does nothing.
